@@ -22,29 +22,29 @@ class FakeResp:
 # --- _get / _post: разбор ответа и ошибки -------------------------------------
 
 def test_get_success(monkeypatch):
-    monkeypatch.setattr(u.requests, "get",
-                        lambda url, timeout: FakeResp({"status": "success", "data": {"x": 1}}))
+    monkeypatch.setattr(u.requests, "request",
+                        lambda method, url, json, timeout: FakeResp({"status": "success", "data": {"x": 1}}))
     assert u._get("/list")["data"] == {"x": 1}
 
 
 def test_get_status_error_raises(monkeypatch):
-    monkeypatch.setattr(u.requests, "get",
-                        lambda url, timeout: FakeResp({"status": "error", "data": {}}))
+    monkeypatch.setattr(u.requests, "request",
+                        lambda method, url, json, timeout: FakeResp({"status": "error", "data": {}}))
     with pytest.raises(u.UndetectableError):
         u._get("/x")
 
 
 def test_get_network_error_raises(monkeypatch):
-    def boom(url, timeout):
+    def boom(method, url, json, timeout):
         raise u.requests.RequestException("connection refused")
-    monkeypatch.setattr(u.requests, "get", boom)
+    monkeypatch.setattr(u.requests, "request", boom)
     with pytest.raises(u.UndetectableError):
         u._get("/x")
 
 
 def test_get_non_json_raises(monkeypatch):
-    monkeypatch.setattr(u.requests, "get",
-                        lambda url, timeout: FakeResp(text="<html>", raise_json=True))
+    monkeypatch.setattr(u.requests, "request",
+                        lambda method, url, json, timeout: FakeResp(text="<html>", raise_json=True))
     with pytest.raises(u.UndetectableError):
         u._get("/x")
 
@@ -52,13 +52,15 @@ def test_get_non_json_raises(monkeypatch):
 def test_post_sends_json_and_parses(monkeypatch):
     captured = {}
 
-    def fake_post(url, json, timeout):
+    def fake_request(method, url, json, timeout):
+        captured["method"] = method
         captured["url"] = url
         captured["json"] = json
         return FakeResp({"status": "success", "data": {"ok": True}})
 
-    monkeypatch.setattr(u.requests, "post", fake_post)
+    monkeypatch.setattr(u.requests, "request", fake_request)
     assert u._post("/profile/create", {"name": "x"})["data"] == {"ok": True}
+    assert captured["method"] == "POST"
     assert captured["json"] == {"name": "x"}
     assert captured["url"].endswith("/profile/create")
 

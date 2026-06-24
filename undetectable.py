@@ -21,10 +21,11 @@ class UndetectableError(RuntimeError):
     """Любая ошибка при работе с Local API Undetectable."""
 
 
-def _get(path: str) -> dict:
+def _request(method: str, path: str, body: dict | None = None) -> dict:
+    """Единый HTTP-вызов к Local API: запрос → разбор JSON → проверка status."""
     url = f"{BASE_URL}{path}"
     try:
-        resp = requests.get(url, timeout=TIMEOUT)
+        resp = requests.request(method, url, json=body, timeout=TIMEOUT)
     except requests.RequestException as exc:
         raise UndetectableError(
             f"Не удалось обратиться к Undetectable по {url}. "
@@ -42,24 +43,12 @@ def _get(path: str) -> dict:
     return payload
 
 
+def _get(path: str) -> dict:
+    return _request("GET", path)
+
+
 def _post(path: str, body: dict) -> dict:
-    url = f"{BASE_URL}{path}"
-    try:
-        resp = requests.post(url, json=body, timeout=TIMEOUT)
-    except requests.RequestException as exc:
-        raise UndetectableError(
-            f"Не удалось обратиться к Undetectable по {url}. "
-            f"Запущена ли программа и верный ли порт? Причина: {exc}"
-        ) from exc
-
-    try:
-        payload = resp.json()
-    except ValueError as exc:
-        raise UndetectableError(f"Ответ {url} не является JSON: {resp.text[:200]}") from exc
-
-    if str(payload.get("status")).lower() not in ("success", "ok"):
-        raise UndetectableError(f"Undetectable вернул ошибку на {path}: {payload}")
-    return payload
+    return _request("POST", path, body)
 
 
 def list_profiles() -> list[dict]:

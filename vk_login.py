@@ -139,43 +139,38 @@ def _login_field_visible(page) -> bool:
     return False
 
 
-def _wait_for_next_step(page, context, attempts: int = 40, interval_ms: int = 500) -> str:
-    """После отправки логина ждём следующий экран (через прокси грузится дольше).
+def _poll(page, context, attempts: int, interval_ms: int, check_password: bool) -> str:
+    """Общий цикл ожидания экрана VK ID (медленный прокси = долгий спиннер).
 
-    Возвращает: 'logged_in' | 'password' | 'flood' | '2fa' | 'timeout'.
+    Возвращает: 'logged_in' | 'password' (только если check_password) |
+    'flood' | '2fa' | ('timeout' если ждали пароль, иначе 'failed').
     Поле пароля приоритетнее текстовых маркеров, чтобы не спутать экраны.
     """
     for _ in range(attempts):
         if _has_auth_cookie(context):
             return "logged_in"
-        for sel in PASSWORD_SELECTORS:
-            el = page.query_selector(sel)
-            if el and el.is_visible():
-                return "password"
+        if check_password:
+            for sel in PASSWORD_SELECTORS:
+                el = page.query_selector(sel)
+                if el and el.is_visible():
+                    return "password"
         body = _body_text(page)
         if any(w in body for w in FLOOD_MARKERS):
             return "flood"
         if any(w in body for w in TWOFA_MARKERS):
             return "2fa"
         page.wait_for_timeout(interval_ms)
-    return "timeout"
+    return "timeout" if check_password else "failed"
+
+
+def _wait_for_next_step(page, context, attempts: int = 40, interval_ms: int = 500) -> str:
+    """После отправки логина ждём следующий экран: пароль / cookie / 2fa / flood."""
+    return _poll(page, context, attempts, interval_ms, check_password=True)
 
 
 def _wait_for_auth(page, context, attempts: int = 30, interval_ms: int = 500) -> str:
-    """После отправки пароля ждём авторизации либо причину неуспеха.
-
-    Возвращает: 'logged_in' | 'flood' | '2fa' | 'failed'.
-    """
-    for _ in range(attempts):
-        if _has_auth_cookie(context):
-            return "logged_in"
-        body = _body_text(page)
-        if any(w in body for w in FLOOD_MARKERS):
-            return "flood"
-        if any(w in body for w in TWOFA_MARKERS):
-            return "2fa"
-        page.wait_for_timeout(interval_ms)
-    return "failed"
+    """После отправки пароля ждём авторизацию (cookie) либо причину неуспеха."""
+    return _poll(page, context, attempts, interval_ms, check_password=False)
 
 
 def ensure_logged_in(context, page, vk_login: str, vk_password: str) -> str:
