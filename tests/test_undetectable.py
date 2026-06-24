@@ -1,0 +1,250 @@
+"""Тесты обёртки Local API Undetactable — всё на моках, без реальной сети."""
+
+import pytest
+
+import undetectable as u
+
+
+# --- фейковый ответ requests ---------------------------------------------------
+
+class FakeResp:
+    def __init__(self, payload=None, text="", raise_json=False):
+        self._payload = payload
+        self.text = text
+        self._raise_json = raise_json
+
+    def json(self):
+        if self._raise_json:
+            raise ValueError("not json")
+        return self._payload
+
+
+# --- _get / _post: разбор ответа и ошибки -------------------------------------
+
+def test_get_success(monkeypatch):
+    monkeypatch.setattr(u.requests, "get",
+                        lambda url, timeout: FakeResp({"status": "success", "data": {"x": 1}}))
+    assert u._get("/list")["data"] == {"x": 1}
+
+
+def test_get_status_error_raises(monkeypatch):
+    monkeypatch.setattr(u.requests, "get",
+                        lambda url, timeout: FakeResp({"status": "error", "data": {}}))
+    with pytest.raises(u.UndetectableError):
+        u._get("/x")
+
+
+def test_get_network_error_raises(monkeypatch):
+    def boom(url, timeout):
+        raise u.requests.RequestException("connection refused")
+    monkeypatch.setattr(u.requests, "get", boom)
+    with pytest.raises(u.UndetectableError):
+        u._get("/x")
+
+
+def test_get_non_json_raises(monkeypatch):
+    monkeypatch.setattr(u.requests, "get",
+                        lambda url, timeout: FakeResp(text="<html>", raise_json=True))
+    with pytest.raises(u.UndetectableError):
+        u._get("/x")
+
+
+def test_post_sends_json_and_parses(monkeypatch):
+    captured = {}
+
+    def fake_post(url, json, timeout):
+        captured["url"] = url
+        captured["json"] = json
+        return FakeResp({"status": "success", "data": {"ok": True}})
+
+    monkeypatch.setattr(u.requests, "post", fake_post)
+    assert u._post("/profile/create", {"name": "x"})["data"] == {"ok": True}
+    assert captured["json"] == {"name": "x"}
+    assert captured["url"].endswith("/profile/create")
+
+
+# --- list_profiles: разбор словаря, где ключ = ID ------------------------------
+
+SAMPLE_LIST = {
+    "status": "success",
+    "data": {
+        "ID1": {"name": "alpha", "status": "Available", "cloud_id": "c-1", "folder": "1"},
+        "ID2": {"name": "beta", "status": "Started", "folder": ""},
+        "ID3": {"name": "alpha", "status": "Available"},  # дубль имени
+    },
+}
+
+
+def _patch_list(monkeypatch, payload=SAMPLE_LIST):
+    monkeypatch.setattr(u, "_get", lambda path: payload if path == "/list" else {"data": {}})
+
+
+def test_list_profiles_injects_id_from_key(monkeypatch):
+    _patch_list(monkeypatch)
+    profs = u.list_profiles()
+    assert {p["id"] for p in profs} == {"ID1", "ID2", "ID3"}
+    assert {p["name"] for p in profs} == {"alpha", "beta"}
+
+
+def test_list_profiles_wrapped_in_list(monkeypatch):
+    payload = {"status": "success", "data": {"profiles": [{"id": "X", "name": "n"}]}}
+    monkeypatch.setattr(u, "_get", lambda path: payload)
+    assert u.list_profiles() == [{"id": "X", "name": "n"}]
+
+
+# --- resolve_profile_id --------------------------------------------------------
+
+def test_resolve_by_id_name_cloudid(monkeypatch):
+    _patch_list(monkeypatch)
+    assert u.resolve_profile_id("ID1") == "ID1"
+    assert u.resolve_profile_id("beta") == "ID2"
+    assert u.resolve_profile_id("c-1") == "ID1"
+
+
+def test_resolve_miss_raises(monkeypatch):
+    _patch_list(monkeypatch)
+    with pytest.raises(u.UndetectableError):
+        u.resolve_profile_id("does-not-exist")
+
+
+# --- get_profile / find_by_name / папки ---------------------------------------
+
+def test_get_profile(monkeypatch):
+    _patch_list(monkeypatch)
+    assert u.get_profile("ID2")["name"] == "beta"
+    assert u.get_profile("nope") == {}
+
+
+def test_find_profiles_by_name_dups(monkeypatch):
+    _patch_list(monkeypatch)
+    assert len(u.find_profiles_by_name("alpha")) == 2
+    assert u.find_profiles_by_name("beta")[0]["id"] == "ID2"
+
+
+def test_list_folders(monkeypatch):
+    _patch_list(monkeypatch)
+    assert u.list_folders() == {"1": 1, "": 2}
+
+
+def test_find_profiles_by_folder(monkeypatch):
+    _patch_list(monkeypatch)
+    assert [p["id"] for p in u.find_profiles_by_folder("1")] == ["ID1"]
+    assert {p["id"] for p in u.find_profiles_by_folder("")} == {"ID2", "ID3"}
+
+
+# --- start_profile: обычный + уже запущен -------------------------------------
+
+def test_start_profile_normal(monkeypatch):
+    monkeypatch.setattr(u, "_get", lambda path: {"data": {"debug_port": "6000"}})
+    assert u.start_profile("ID1")["debug_port"] == "6000"
+
+
+def test_start_profile_already_started_falls_back_to_list(monkeypatch):
+    def fake_get(path):
+        if path.startswith("/profile/start/"):
+            raise u.UndetectableError("Profile already started")
+        if path == "/list":
+            return {"status": "success",
+                    "data": {"ID1": {"debug_port": "5000", "websocket_link": "ws://x",
+                                     "name": "a", "status": "Started"}}}
+        raise AssertionError(path)
+    monkeypatch.setattr(u, "_get", fake_get)
+    assert u.start_profile("ID1")["debug_port"] == "5000"
+
+
+def test_start_profile_no_endpoint_raises(monkeypatch):
+    monkeypatch.setattr(u, "_get", lambda path: {"data": {}})
+    with pytest.raises(u.UndetectableError):
+        u.start_profile("ID1")
+
+
+# --- create / cloud ------------------------------------------------------------
+
+def test_create_profile_returns_id(monkeypatch):
+    monkeypatch.setattr(u, "_post", lambda path, body: {"data": {"profile_id": "NEW"}})
+    assert u.create_profile({"name": "x"}) == "NEW"
+
+
+def test_create_profile_missing_id_raises(monkeypatch):
+    monkeypatch.setattr(u, "_post", lambda path, body: {"data": {}})
+    with pytest.raises(u.UndetectableError):
+        u.create_profile({"name": "x"})
+
+
+def test_to_cloud_body_with_group(monkeypatch):
+    cap = {}
+    monkeypatch.setattr(u, "_post", lambda path, body: cap.update(path=path, body=body) or {"data": {}})
+    u.to_cloud(["A", "B"], group="g")
+    assert cap["path"] == "/profile/tocloud"
+    assert cap["body"] == {"profiles": ["A", "B"], "group": "g"}
+
+
+def test_to_cloud_body_without_group(monkeypatch):
+    cap = {}
+    monkeypatch.setattr(u, "_post", lambda path, body: cap.update(body=body) or {"data": {}})
+    u.to_cloud(["A"])
+    assert cap["body"] == {"profiles": ["A"]}
+
+
+def test_to_local_body(monkeypatch):
+    cap = {}
+    monkeypatch.setattr(u, "_post", lambda path, body: cap.update(path=path, body=body) or {"data": {}})
+    u.to_local(["A", "B"])
+    assert cap["path"] == "/profile/tolocal"
+    assert cap["body"] == {"profiles": ["A", "B"]}
+
+
+# --- delete_profile_by_name: предохранители -----------------------------------
+
+def _patch_profiles(monkeypatch, profs):
+    monkeypatch.setattr(u, "list_profiles", lambda: profs)
+
+
+def test_delete_by_name_not_found_raises(monkeypatch):
+    _patch_profiles(monkeypatch, [])
+    with pytest.raises(u.UndetectableError):
+        u.delete_profile_by_name("z", confirm=True)
+
+
+def test_delete_by_name_ambiguous_raises(monkeypatch):
+    _patch_profiles(monkeypatch, [
+        {"id": "A", "name": "dup", "status": "Available"},
+        {"id": "B", "name": "dup", "status": "Available"},
+    ])
+    with pytest.raises(u.UndetectableError):
+        u.delete_profile_by_name("dup", confirm=True)
+
+
+def test_delete_by_name_started_refuses(monkeypatch):
+    _patch_profiles(monkeypatch, [{"id": "A", "name": "run", "status": "Started"}])
+    called = []
+    monkeypatch.setattr(u, "delete_profile", lambda pid: called.append(pid))
+    with pytest.raises(u.UndetectableError):
+        u.delete_profile_by_name("run", confirm=True)
+    assert called == []  # ничего не удалили
+
+
+def test_delete_by_name_dry_run_does_not_delete(monkeypatch):
+    _patch_profiles(monkeypatch, [{"id": "A", "name": "ok", "status": "Available"}])
+    called = []
+    monkeypatch.setattr(u, "delete_profile", lambda pid: called.append(pid))
+    assert u.delete_profile_by_name("ok") == "A"  # confirm=False
+    assert called == []
+
+
+def test_delete_by_name_confirm_deletes(monkeypatch):
+    _patch_profiles(monkeypatch, [{"id": "A", "name": "ok", "status": "Available"}])
+    called = []
+    monkeypatch.setattr(u, "delete_profile", lambda pid: called.append(pid))
+    assert u.delete_profile_by_name("ok", confirm=True) == "A"
+    assert called == ["A"]
+
+
+# --- cdp_endpoint --------------------------------------------------------------
+
+def test_cdp_endpoint_prefers_debug_port():
+    assert u.cdp_endpoint({"debug_port": "5000"}) == "http://127.0.0.1:5000"
+
+
+def test_cdp_endpoint_falls_back_to_ws():
+    assert u.cdp_endpoint({"websocket_link": "ws://x/y"}) == "ws://x/y"

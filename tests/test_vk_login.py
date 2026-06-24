@@ -1,0 +1,197 @@
+"""Тесты логики входа в VK — на фейковых page/context, без реального браузера."""
+
+import vk_login as v
+
+
+# --- фейки Playwright ----------------------------------------------------------
+
+class FakeElement:
+    def __init__(self):
+        self.typed = ""
+        self.clicked = False
+        self.filled = None
+
+    def is_visible(self):
+        return True
+
+    def click(self):
+        self.clicked = True
+
+    def fill(self, value):
+        self.filled = value
+
+    def type(self, ch, delay=0):
+        self.typed += ch
+
+
+class FakePage:
+    def __init__(self, visible=None, body=""):
+        self._visible = set(visible or [])
+        self._els = {}
+        self._body = body
+        self.shots = []
+
+    def goto(self, *a, **k):
+        pass
+
+    def wait_for_timeout(self, ms):
+        pass
+
+    def query_selector(self, sel):
+        if sel in self._visible:
+            return self._els.setdefault(sel, FakeElement())
+        return None
+
+    def inner_text(self, sel):
+        return self._body
+
+    def screenshot(self, path):
+        self.shots.append(path)
+
+
+class FakeContext:
+    def __init__(self, cookies=None):
+        self._cookies = cookies or []
+
+    def cookies(self):
+        return self._cookies
+
+
+def ctx_logged_in():
+    return FakeContext([{"name": "remixsid", "value": "abc"}])
+
+
+def ctx_anon():
+    return FakeContext([])
+
+
+# --- _has_auth_cookie ----------------------------------------------------------
+
+def test_has_auth_cookie_true():
+    assert v._has_auth_cookie(ctx_logged_in()) is True
+
+
+def test_has_auth_cookie_empty_value_false():
+    assert v._has_auth_cookie(FakeContext([{"name": "remixsid", "value": ""}])) is False
+
+
+def test_has_auth_cookie_absent_false():
+    assert v._has_auth_cookie(ctx_anon()) is False
+
+
+# --- _login_field_visible / _fill_first ---------------------------------------
+
+def test_login_field_visible():
+    assert v._login_field_visible(FakePage(visible={'input[name="login"]'})) is True
+    assert v._login_field_visible(FakePage(visible=set())) is False
+
+
+def test_fill_first_types_char_by_char():
+    page = FakePage(visible={'input[name="login"]'})
+    assert v._fill_first(page, v.LOGIN_SELECTORS, "+123") is True
+    el = page.query_selector('input[name="login"]')
+    assert el.typed == "+123"
+    assert el.clicked is True
+
+
+def test_fill_first_no_field_returns_false():
+    assert v._fill_first(FakePage(visible=set()), v.LOGIN_SELECTORS, "x") is False
+
+
+# --- _wait_for_next_step -------------------------------------------------------
+
+def test_wait_next_step_logged_in():
+    assert v._wait_for_next_step(FakePage(), ctx_logged_in()) == "logged_in"
+
+
+def test_wait_next_step_password():
+    page = FakePage(visible={'input[name="password"]'})
+    assert v._wait_for_next_step(page, ctx_anon()) == "password"
+
+
+def test_wait_next_step_flood():
+    page = FakePage(body="error: too many attempts. please try again later. [9]")
+    assert v._wait_for_next_step(page, ctx_anon()) == "flood"
+
+
+def test_wait_next_step_2fa():
+    page = FakePage(body="enter the code we sent via sms")
+    assert v._wait_for_next_step(page, ctx_anon()) == "2fa"
+
+
+def test_wait_next_step_timeout():
+    page = FakePage(body="")
+    assert v._wait_for_next_step(page, ctx_anon(), attempts=2) == "timeout"
+
+
+def test_wait_next_step_password_beats_flood_text():
+    # поле пароля приоритетнее текстовых маркеров
+    page = FakePage(visible={'input[name="password"]'}, body="too many requests")
+    assert v._wait_for_next_step(page, ctx_anon()) == "password"
+
+
+# --- _wait_for_auth ------------------------------------------------------------
+
+def test_wait_auth_logged_in():
+    assert v._wait_for_auth(FakePage(), ctx_logged_in()) == "logged_in"
+
+
+def test_wait_auth_flood():
+    assert v._wait_for_auth(FakePage(body="flood control"), ctx_anon()) == "flood"
+
+
+def test_wait_auth_2fa():
+    assert v._wait_for_auth(FakePage(body="подтвердите код"), ctx_anon()) == "2fa"
+
+
+def test_wait_auth_failed():
+    assert v._wait_for_auth(FakePage(body="wrong password"), ctx_anon(), attempts=2) == "failed"
+
+
+# --- ensure_logged_in: ветки результата ---------------------------------------
+
+LOGIN = '+79990000000'
+PWD = 'secret'
+
+
+def test_ensure_already_logged_in():
+    assert v.ensure_logged_in(ctx_logged_in(), FakePage(), LOGIN, PWD) == v.VkLoginResult.ALREADY
+
+
+def test_ensure_failed_no_login_field():
+    # ни поля логина, ни кнопки «другой способ» — не можем ввести логин
+    page = FakePage(visible=set())
+    assert v.ensure_logged_in(ctx_anon(), page, LOGIN, PWD) == v.VkLoginResult.FAILED
+
+
+def test_ensure_logged_in_password_path(monkeypatch):
+    monkeypatch.setattr(v, "_wait_for_next_step", lambda p, c: "password")
+    monkeypatch.setattr(v, "_wait_for_auth", lambda p, c: "logged_in")
+    page = FakePage(visible={'input[name="login"]', 'input[name="password"]',
+                             'button[type="submit"]'})
+    assert v.ensure_logged_in(ctx_anon(), page, LOGIN, PWD) == v.VkLoginResult.LOGGED_IN
+
+
+def test_ensure_needs_2fa(monkeypatch):
+    monkeypatch.setattr(v, "_wait_for_next_step", lambda p, c: "2fa")
+    page = FakePage(visible={'input[name="login"]', 'button[type="submit"]'})
+    assert v.ensure_logged_in(ctx_anon(), page, LOGIN, PWD) == v.VkLoginResult.NEEDS_2FA
+
+
+def test_ensure_flood(monkeypatch):
+    monkeypatch.setattr(v, "_wait_for_next_step", lambda p, c: "flood")
+    page = FakePage(visible={'input[name="login"]', 'button[type="submit"]'})
+    assert v.ensure_logged_in(ctx_anon(), page, LOGIN, PWD) == v.VkLoginResult.FLOOD
+
+
+def test_ensure_timeout_is_failed(monkeypatch):
+    monkeypatch.setattr(v, "_wait_for_next_step", lambda p, c: "timeout")
+    page = FakePage(visible={'input[name="login"]', 'button[type="submit"]'})
+    assert v.ensure_logged_in(ctx_anon(), page, LOGIN, PWD) == v.VkLoginResult.FAILED
+
+
+def test_ensure_password_field_missing_is_failed(monkeypatch):
+    # дошли до экрана пароля, но поля пароля нет → FAILED
+    monkeypatch.setattr(v, "_wait_for_next_step", lambda p, c: "password")
+    page = FakePage(visible={'input[name="login"]', 'button[type="submit"]'})
+    assert v.ensure_logged_in(ctx_anon(), page, LOGIN, PWD) == v.VkLoginResult.FAILED

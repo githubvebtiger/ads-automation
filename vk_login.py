@@ -1,0 +1,239 @@
+"""Логика входа в VK через уже открытый браузер Undetectable (Playwright по CDP).
+
+Самая хрупкая часть — вёрстка формы VK ID меняется, поэтому:
+  * факт авторизации определяем по куке `remixsid` (ставится только после входа) —
+    это не зависит от вёрстки;
+  * сам ввод логина/пароля пробуем по нескольким селекторам;
+  * на каждом шаге делаем скриншот в logs/ для отладки.
+
+Актуальный поток VK ID (июнь 2026):
+  1. Лендинг показывает вход по QR. Поля логина нет — сначала жмём
+     «Other sign-in options» / «Другой способ входа».
+  2. Появляется поле телефона (вкладки Phone / Email) и кнопка «Sign in».
+  3. Дальше либо экран пароля, либо «no password flow» — VK шлёт SMS-код
+     (в MVP не обрабатываем, возвращаем NEEDS_2FA).
+"""
+
+import random
+from pathlib import Path
+
+LOGS_DIR = Path(__file__).parent / "logs"
+
+# Кнопка, открывающая ввод логина вместо QR-кода (EN + RU).
+OTHER_OPTIONS_SELECTORS = [
+    'button:has-text("Other sign-in options")',
+    'button:has-text("Другой способ входа")',
+    'button:has-text("Другой способ")',
+    'button:has-text("другим способом")',
+]
+# Вкладка/радио «Email or login» — нужна, если логинимся почтой, а не телефоном.
+EMAIL_TAB_SELECTORS = [
+    'button:has-text("Email")',
+    'input[name="login-view"][placeholder*="mail" i]',
+    'label:has-text("Email")',
+]
+# Возможные селекторы — пробуем по очереди, т.к. VK ID меняет разметку.
+LOGIN_SELECTORS = [
+    'input[name="login"]',
+    'input[name="email"]',
+    'input[type="tel"]',
+    'input[inputmode="email"]',
+    'input[data-test-id="username"]',
+]
+PASSWORD_SELECTORS = [
+    'input[name="password"]',
+    'input[type="password"]',
+    'input[data-test-id="password"]',
+]
+SUBMIT_SELECTORS = [
+    'button[type="submit"]',
+    'button:has-text("Sign in")',
+    'button:has-text("Continue")',
+    'button:has-text("Log in")',
+    'button:has-text("Next")',
+    'button:has-text("Продолжить")',
+    'button:has-text("Войти")',
+    'button:has-text("Далее")',
+]
+
+# Текстовые маркеры на странице — помогают отличить причину неуспеха.
+TWOFA_MARKERS = ("код", "sms", "подтверд", "code", "no password", "confirmation")
+FLOOD_MARKERS = (
+    "flood control",
+    "too many requests",
+    "too many attempts",
+    "try again later",
+    "слишком много",
+    "слишком частые",
+    "попробуйте позже",
+    "повторите попытку позже",
+)
+
+
+class VkLoginResult:
+    ALREADY = "already_logged_in"
+    LOGGED_IN = "logged_in"
+    NEEDS_2FA = "needs_2fa"        # требуется SMS/подтверждение — в MVP не обрабатываем
+    FLOOD = "flood_control"        # VK временно ограничил частые попытки входа
+    FAILED = "failed"
+
+
+def _pause(page, min_ms: int, max_ms: int) -> None:
+    """Случайная пауза — чтобы поведение не выглядело роботизированным."""
+    page.wait_for_timeout(random.randint(min_ms, max_ms))
+
+
+def _screenshot(page, name: str) -> None:
+    LOGS_DIR.mkdir(exist_ok=True)
+    try:
+        page.screenshot(path=str(LOGS_DIR / f"{name}.png"))
+    except Exception:
+        pass  # скриншот — вспомогательный, не должен ронять логин
+
+
+def _has_auth_cookie(context) -> bool:
+    """remixsid выставляется VK только для авторизованной сессии."""
+    for c in context.cookies():
+        if c.get("name") == "remixsid" and c.get("value"):
+            return True
+    return False
+
+
+def _body_text(page) -> str:
+    try:
+        return (page.inner_text("body") or "").lower()
+    except Exception:
+        return ""
+
+
+def _fill_first(page, selectors: list[str], value: str) -> bool:
+    """Вводит value в первое подходящее поле, имитируя ручной набор:
+    клик по полю, очистка, затем посимвольная печать со случайной задержкой."""
+    for sel in selectors:
+        el = page.query_selector(sel)
+        if el and el.is_visible():
+            el.click()
+            _pause(page, 150, 400)
+            el.fill("")  # на случай автоподстановки
+            for ch in value:
+                el.type(ch, delay=random.randint(80, 180))
+            _pause(page, 200, 600)  # «человек» дочитал поле перед кликом
+            return True
+    return False
+
+
+def _click_first(page, selectors: list[str]) -> bool:
+    for sel in selectors:
+        el = page.query_selector(sel)
+        if el and el.is_visible():
+            el.click()
+            return True
+    return False
+
+
+def _login_field_visible(page) -> bool:
+    for sel in LOGIN_SELECTORS:
+        el = page.query_selector(sel)
+        if el and el.is_visible():
+            return True
+    return False
+
+
+def _wait_for_next_step(page, context, attempts: int = 40, interval_ms: int = 500) -> str:
+    """После отправки логина ждём следующий экран (через прокси грузится дольше).
+
+    Возвращает: 'logged_in' | 'password' | 'flood' | '2fa' | 'timeout'.
+    Поле пароля приоритетнее текстовых маркеров, чтобы не спутать экраны.
+    """
+    for _ in range(attempts):
+        if _has_auth_cookie(context):
+            return "logged_in"
+        for sel in PASSWORD_SELECTORS:
+            el = page.query_selector(sel)
+            if el and el.is_visible():
+                return "password"
+        body = _body_text(page)
+        if any(w in body for w in FLOOD_MARKERS):
+            return "flood"
+        if any(w in body for w in TWOFA_MARKERS):
+            return "2fa"
+        page.wait_for_timeout(interval_ms)
+    return "timeout"
+
+
+def _wait_for_auth(page, context, attempts: int = 30, interval_ms: int = 500) -> str:
+    """После отправки пароля ждём авторизации либо причину неуспеха.
+
+    Возвращает: 'logged_in' | 'flood' | '2fa' | 'failed'.
+    """
+    for _ in range(attempts):
+        if _has_auth_cookie(context):
+            return "logged_in"
+        body = _body_text(page)
+        if any(w in body for w in FLOOD_MARKERS):
+            return "flood"
+        if any(w in body for w in TWOFA_MARKERS):
+            return "2fa"
+        page.wait_for_timeout(interval_ms)
+    return "failed"
+
+
+def ensure_logged_in(context, page, vk_login: str, vk_password: str) -> str:
+    """Гарантирует вход в VK. Возвращает один из VkLoginResult.*"""
+    page.goto("https://vk.com/", wait_until="domcontentloaded")
+    _pause(page, 1800, 3000)
+
+    if _has_auth_cookie(context):
+        _screenshot(page, "already_logged_in")
+        return VkLoginResult.ALREADY
+
+    _screenshot(page, "01_login_page")
+
+    # Шаг 0 — лендинг показывает QR-вход. Раскрываем форму логина.
+    if not _login_field_visible(page):
+        _click_first(page, OTHER_OPTIONS_SELECTORS)
+        _pause(page, 1200, 2200)
+        _screenshot(page, "01b_login_form")
+
+    # Если логинимся почтой — переключаемся на вкладку Email.
+    if "@" in vk_login:
+        _click_first(page, EMAIL_TAB_SELECTORS)
+        _pause(page, 400, 900)
+
+    # Шаг 1 — логин (почта/телефон).
+    if not _fill_first(page, LOGIN_SELECTORS, vk_login):
+        _screenshot(page, "02_no_login_field")
+        return VkLoginResult.FAILED
+    _click_first(page, SUBMIT_SELECTORS)
+    _pause(page, 1000, 1800)
+
+    # Шаг 2 — ждём появления следующего экрана (медленный прокси = долгий спиннер).
+    step = _wait_for_next_step(page, context)
+    _screenshot(page, "03_after_login")
+    if step == "logged_in":
+        return VkLoginResult.LOGGED_IN
+    if step == "flood":
+        return VkLoginResult.FLOOD
+    if step == "2fa":
+        # Пароля нет — VK ушёл на подтверждение по SMS (no-password flow).
+        return VkLoginResult.NEEDS_2FA
+    if step == "timeout":
+        _screenshot(page, "04_timeout_no_next_step")
+        return VkLoginResult.FAILED
+
+    # step == "password" — поле пароля появилось, вводим.
+    if not _fill_first(page, PASSWORD_SELECTORS, vk_password):
+        _screenshot(page, "04_no_password_field")
+        return VkLoginResult.FAILED
+    _click_first(page, SUBMIT_SELECTORS)
+    _pause(page, 1000, 1800)
+
+    # Шаг 3 — ждём авторизацию (cookie remixsid) либо причину неуспеха.
+    result = _wait_for_auth(page, context)
+    _screenshot(page, "05_after_password")
+    return {
+        "logged_in": VkLoginResult.LOGGED_IN,
+        "flood": VkLoginResult.FLOOD,
+        "2fa": VkLoginResult.NEEDS_2FA,
+        "failed": VkLoginResult.FAILED,
+    }[result]

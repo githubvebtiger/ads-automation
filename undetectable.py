@@ -1,0 +1,258 @@
+"""Обёртка над Local API Undetectable.
+
+Документация: https://docs.undetectable.io/en/api/
+По умолчанию локальный сервер слушает 127.0.0.1:25325 (программа должна быть запущена).
+Эндпоинты:
+    GET /list                       — список профилей
+    GET /profile/start/{profileID}  — запуск, в data: websocket_link, debug_port, ...
+    GET /profile/stop/{profileID}   — остановка
+Формат ответа: {"code": ..., "status": "...", "data": ...}
+"""
+
+import os
+
+import requests
+
+BASE_URL = os.environ.get("UNDETECTABLE_BASE_URL", "http://127.0.0.1:25325")
+TIMEOUT = 30
+
+
+class UndetectableError(RuntimeError):
+    """Любая ошибка при работе с Local API Undetectable."""
+
+
+def _get(path: str) -> dict:
+    url = f"{BASE_URL}{path}"
+    try:
+        resp = requests.get(url, timeout=TIMEOUT)
+    except requests.RequestException as exc:
+        raise UndetectableError(
+            f"Не удалось обратиться к Undetectable по {url}. "
+            f"Запущена ли программа и верный ли порт? Причина: {exc}"
+        ) from exc
+
+    try:
+        payload = resp.json()
+    except ValueError as exc:
+        raise UndetectableError(f"Ответ {url} не является JSON: {resp.text[:200]}") from exc
+
+    # API кладёт смысловой статус в поле "status"; ошибки приходят с status != "success".
+    if str(payload.get("status")).lower() not in ("success", "ok"):
+        raise UndetectableError(f"Undetectable вернул ошибку на {path}: {payload}")
+    return payload
+
+
+def _post(path: str, body: dict) -> dict:
+    url = f"{BASE_URL}{path}"
+    try:
+        resp = requests.post(url, json=body, timeout=TIMEOUT)
+    except requests.RequestException as exc:
+        raise UndetectableError(
+            f"Не удалось обратиться к Undetectable по {url}. "
+            f"Запущена ли программа и верный ли порт? Причина: {exc}"
+        ) from exc
+
+    try:
+        payload = resp.json()
+    except ValueError as exc:
+        raise UndetectableError(f"Ответ {url} не является JSON: {resp.text[:200]}") from exc
+
+    if str(payload.get("status")).lower() not in ("success", "ok"):
+        raise UndetectableError(f"Undetectable вернул ошибку на {path}: {payload}")
+    return payload
+
+
+def list_profiles() -> list[dict]:
+    """Список профилей. Каждый элемент содержит как минимум id/name/status.
+
+    ВАЖНО: основной формат /list — словарь, где КЛЮЧ = ID профиля, а само
+    значение (name/status/cloud_id/...) ID не содержит. Поэтому ключ нужно
+    переложить в поле id, иначе поиск по id работать не будет.
+    """
+    data = _get("/list").get("data", {})
+    if isinstance(data, dict):
+        # Иногда API заворачивает список в {"profiles": [...]} / {"data": [...]}.
+        for wrapper_key in ("profiles", "data"):
+            inner = data.get(wrapper_key)
+            if isinstance(inner, list):
+                return inner
+        # Базовый случай: словарь, ключ которого — это ID профиля.
+        profiles = []
+        for key, value in data.items():
+            if isinstance(value, dict):
+                p = dict(value)
+                p.setdefault("id", key)
+                profiles.append(p)
+        return profiles
+    return data
+
+
+def resolve_profile_id(profile_ref: str) -> str:
+    """Принимает ID, имя или cloud_id профиля, возвращает реальный ID из /list."""
+    profiles = list_profiles()
+    ref = str(profile_ref)
+    for p in profiles:
+        if not isinstance(p, dict):
+            continue
+        if ref in (str(p.get("id")), str(p.get("name")), str(p.get("cloud_id"))):
+            return str(p.get("id"))
+    examples = ", ".join(
+        f"{p.get('name')}={p.get('id')}" for p in profiles[:5] if isinstance(p, dict)
+    )
+    raise UndetectableError(
+        f"Профиль '{profile_ref}' не найден в Undetectable. "
+        f"Доступно профилей: {len(profiles)}. Примеры: {examples or '—'}."
+    )
+
+
+def get_profile(profile_id: str) -> dict:
+    """Возвращает запись профиля из /list по его ID (или None-словарь)."""
+    for p in list_profiles():
+        if isinstance(p, dict) and str(p.get("id")) == str(profile_id):
+            return p
+    return {}
+
+
+def find_profiles_by_name(name: str) -> list[dict]:
+    """Возвращает ВСЕ профили с указанным именем (имена не уникальны!)."""
+    return [
+        p for p in list_profiles()
+        if isinstance(p, dict) and p.get("name") == name
+    ]
+
+
+def list_folders() -> dict[str, int]:
+    """Папки и число профилей в них. Отдельного API нет — собираем из /list.
+    Ключ "" означает «без папки». Папка существует, пока в ней есть профили.
+    """
+    folders: dict[str, int] = {}
+    for p in list_profiles():
+        if isinstance(p, dict):
+            name = p.get("folder") or ""
+            folders[name] = folders.get(name, 0) + 1
+    return folders
+
+
+def find_profiles_by_folder(folder: str) -> list[dict]:
+    """Все профили в указанной папке (folder='' — профили без папки)."""
+    return [
+        p for p in list_profiles()
+        if isinstance(p, dict) and (p.get("folder") or "") == folder
+    ]
+
+
+def start_profile(profile_id: str) -> dict:
+    """Запускает профиль и возвращает data с debug_port и websocket_link.
+
+    Если профиль уже запущен (частый случай — окно открыто вручную),
+    Undetectable отдаёт ошибку 'Profile already started'. В этом случае
+    берём точку подключения из /list, где для запущенного профиля уже
+    лежат debug_port и websocket_link.
+    """
+    try:
+        data = _get(f"/profile/start/{profile_id}").get("data", {})
+    except UndetectableError as exc:
+        if "already started" not in str(exc).lower():
+            raise
+        data = get_profile(profile_id)
+
+    if not data.get("debug_port") and not data.get("websocket_link"):
+        raise UndetectableError(
+            f"Профиль {profile_id} запущен, но в ответе нет debug_port/websocket_link: {data}"
+        )
+    return data
+
+
+def stop_profile(profile_id: str) -> None:
+    _get(f"/profile/stop/{profile_id}")
+
+
+def create_profile(config: dict | None = None) -> str:
+    """Создаёт новый профиль и возвращает его ID.
+
+    Все поля config опциональны. Полезные: name, os, browser, proxy, tags,
+    folder, notes, timezone, geolocation, language. Без config создастся
+    профиль с настройками по умолчанию.
+    """
+    data = _post("/profile/create", config or {}).get("data", {})
+    profile_id = data.get("profile_id") or data.get("id")
+    if not profile_id:
+        raise UndetectableError(f"Профиль создан, но в ответе нет ID: {data}")
+    return str(profile_id)
+
+
+def update_profile(profile_id: str, config: dict) -> dict:
+    """Меняет настройки существующего профиля (proxy, tags, и т.д.)."""
+    return _post(f"/profile/update/{profile_id}", config).get("data", {})
+
+
+def to_cloud(profile_ids: list[str], group: str | None = None) -> dict:
+    """Переносит профили в облако (видны другим операторам).
+
+    После переноса профиль появляется в общей облачной папке/группе.
+    """
+    body: dict = {"profiles": list(profile_ids)}
+    if group:
+        body["group"] = group
+    return _post("/profile/tocloud", body).get("data", {})
+
+
+def to_local(profile_ids: list[str]) -> dict:
+    """Возвращает облачные профили в локальную среду."""
+    return _post("/profile/tolocal", {"profiles": list(profile_ids)}).get("data", {})
+
+
+def delete_profile(profile_id: str) -> None:
+    """Удаляет профиль безвозвратно по его ID."""
+    _get(f"/profile/delete/{profile_id}")
+
+
+def delete_profile_by_name(name: str, confirm: bool = False) -> str:
+    """Удаляет профиль по имени. Возвращает ID профиля (кандидата на удаление).
+
+    Предохранители:
+      * удаляет только при РОВНО одном совпадении имени (дубли → ошибка);
+      * не удаляет запущенный (Started) профиль — сначала stop_profile();
+      * без confirm=True ничего не удаляет, только показывает кандидата
+        (печатает имя/ID/статус и возвращает ID — это «сухой прогон»).
+    """
+    matches = find_profiles_by_name(name)
+    if not matches:
+        raise UndetectableError(f"Профиль с именем '{name}' не найден — удалять нечего.")
+    if len(matches) > 1:
+        ids = ", ".join(str(p.get("id")) for p in matches)
+        raise UndetectableError(
+            f"Имя '{name}' не уникально ({len(matches)} профиля: {ids}). "
+            f"Удали по ID через delete_profile(), чтобы не снести лишнее."
+        )
+
+    profile = matches[0]
+    profile_id = str(profile.get("id"))
+    status = str(profile.get("status"))
+
+    if str(status).lower() == "started":
+        raise UndetectableError(
+            f"Профиль '{name}' ({profile_id}) запущен. "
+            f"Сначала останови его: stop_profile('{profile_id}')."
+        )
+
+    if not confirm:
+        print(
+            f"[сухой прогон] Кандидат на удаление: name='{name}' id={profile_id} "
+            f"status={status}. Передай confirm=True, чтобы удалить."
+        )
+        return profile_id
+
+    delete_profile(profile_id)
+    return profile_id
+
+
+def cdp_endpoint(start_data: dict) -> str:
+    """Точка подключения для Playwright connect_over_cdp.
+
+    Предпочитаем http-эндпоинт по debug_port; если его нет — websocket_link.
+    """
+    debug_port = start_data.get("debug_port")
+    if debug_port:
+        return f"http://127.0.0.1:{debug_port}"
+    return start_data["websocket_link"]

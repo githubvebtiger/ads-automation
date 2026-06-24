@@ -1,0 +1,12 @@
+{
+  "proxy_type": "http",
+  "accounts": [
+    {
+      "name": "vk-79990000000",
+      "profile_id": null,
+      "vk_login": "+79990000000",
+      "vk_password": "пароль_от_vk",
+      "proxy": "1.2.3.4:11223:proxy_login:proxy_pass"
+    }
+  ]
+}
