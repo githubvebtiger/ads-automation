@@ -31,6 +31,15 @@ def test_load_account_by_profile_id(tmp_path, monkeypatch):
     assert main.load_account("B")["vk_login"] == "b"
 
 
+def test_load_account_by_name(tmp_path, monkeypatch):
+    f = _write_accounts(tmp_path, {"accounts": [
+        {"profile_id": "A", "name": "alpha", "vk_login": "a"},
+        {"profile_id": "B", "name": "beta", "vk_login": "b"},
+    ]})
+    monkeypatch.setattr(main, "ACCOUNTS_FILE", f)
+    assert main.load_account("beta")["profile_id"] == "B"
+
+
 def test_load_account_unknown_exits(tmp_path, monkeypatch):
     f = _write_accounts(tmp_path, {"accounts": [{"profile_id": "A"}]})
     monkeypatch.setattr(main, "ACCOUNTS_FILE", f)

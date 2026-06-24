@@ -45,10 +45,11 @@ def load_account(profile_ref: str | None) -> dict:
         sys.exit("В accounts.json нет ни одного аккаунта.")
     if profile_ref is None:
         return accounts[0]
+    # Сопоставляем с profile_id ИЛИ name — как обещает докстринг («по имени или ID»).
     for acc in accounts:
-        if acc["profile_id"] == profile_ref:
+        if profile_ref in (acc.get("profile_id"), acc.get("name")):
             return acc
-    sys.exit(f"Аккаунт с profile_id '{profile_ref}' не найден в accounts.json.")
+    sys.exit(f"Аккаунт '{profile_ref}' не найден в accounts.json (искал по profile_id и name).")
 
 
 def main() -> None:
