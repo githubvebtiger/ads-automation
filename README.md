@@ -37,6 +37,31 @@ python main.py                 # первый аккаунт из accounts.json
 python main.py "Имя профиля"   # конкретный профиль
 ```
 
+## Батч-вход (несколько аккаунтов)
+
+```bash
+python batch_login.py     # все аккаунты с profile_id из accounts.json
+```
+
+Аккаунты обрабатываются **последовательно с паузой** (VK ставит flood control при
+частых попытках), при flood — повтор после паузы. Статусы пишутся в `logs/results.jsonl`.
+Аккаунты без `profile_id` пропускаются. Настройка через переменные окружения:
+
+| Переменная | Назначение | По умолчанию |
+|------------|------------|--------------|
+| `VK_PAUSE_BETWEEN_SEC` | пауза между аккаунтами | `1500` (25 мин) |
+| `VK_FLOOD_RETRY_SEC` | пауза перед повтором при flood | `1500` |
+| `VK_FLOOD_RETRIES` | сколько раз повторять при flood | `1` |
+| `VK_RESULTS_FILE` | файл со статусами (JSONL) | `logs/results.jsonl` |
+| `UNDETECTABLE_BASE_URL` | адрес Local API | `http://127.0.0.1:25325` |
+
+## Тесты
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest -q
+```
+
 ## Что увидишь
 
 - `✅ Успешно залогинился` / `✅ Уже был залогинен`

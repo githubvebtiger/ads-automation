@@ -52,30 +52,40 @@ def load_account(profile_ref: str | None) -> dict:
     sys.exit(f"Аккаунт '{profile_ref}' не найден в accounts.json (искал по profile_id и name).")
 
 
-def main() -> None:
-    profile_ref = sys.argv[1] if len(sys.argv) > 1 else None
-    account = load_account(profile_ref)
+def login_account(account: dict, verbose: bool = False) -> str:
+    """Запускает профиль аккаунта и логинит его в VK. Возвращает VkLoginResult.*
 
-    print(f"→ Профиль: {account['profile_id']}")
-    profile_id = undetectable.resolve_profile_id(account["profile_id"])
+    profile_id берём из аккаунта (или name как запасной вариант — resolve_profile_id
+    понимает оба). Браузер не закрываем: профиль должен остаться залогиненным.
+    """
+    def log(msg: str) -> None:
+        if verbose:
+            print(msg)
 
-    print("→ Запускаю профиль в Undetectable...")
+    profile_ref = account.get("profile_id") or account.get("name")
+    log(f"→ Профиль: {profile_ref}")
+    profile_id = undetectable.resolve_profile_id(profile_ref)
+
+    log("→ Запускаю профиль в Undetectable...")
     start_data = undetectable.start_profile(profile_id)
     endpoint = undetectable.cdp_endpoint(start_data)
-    print(f"→ Браузер поднят, подключаюсь по CDP: {endpoint}")
+    log(f"→ Браузер поднят, подключаюсь по CDP: {endpoint}")
 
     with sync_playwright() as p:
         browser = p.chromium.connect_over_cdp(endpoint)
         context = browser.contexts[0] if browser.contexts else browser.new_context()
         page = context.pages[0] if context.pages else context.new_page()
 
-        print("→ Захожу в VK...")
-        result = ensure_logged_in(context, page, account["vk_login"], account["vk_password"])
-        print(RESULT_MESSAGES.get(result, result))
+        log("→ Захожу в VK...")
+        return ensure_logged_in(context, page, account["vk_login"], account["vk_password"])
 
-        # ВАЖНО: не закрываем браузер — профиль должен остаться залогиненным.
-        # browser.close() закрыл бы окно Undetectable, поэтому только отключаемся.
 
+def main() -> None:
+    profile_ref = sys.argv[1] if len(sys.argv) > 1 else None
+    account = load_account(profile_ref)
+
+    result = login_account(account, verbose=True)
+    print(RESULT_MESSAGES.get(result, result))
     print("→ Готово. Профиль остаётся открытым и залогиненным.")
 
 

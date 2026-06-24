@@ -1,0 +1,154 @@
+"""Тесты оркестрации батч-входа — login_one и sleep инъектируются (без браузера)."""
+
+import json
+
+import batch_login as b
+from vk_login import VkLoginResult
+
+
+def acc(pid=None, name="n"):
+    return {"profile_id": pid, "name": name, "vk_login": "+1", "vk_password": "p"}
+
+
+def test_skip_account_without_profile_id(tmp_path):
+    calls = []
+    results = b.run_batch(
+        [acc(pid=None, name="x")],
+        login_one=lambda a: calls.append(a) or VkLoginResult.LOGGED_IN,
+        sleep=lambda s: None,
+        results_file=tmp_path / "r.jsonl",
+        now=lambda: "T",
+    )
+    assert results[0]["result"] == "skipped_no_profile"
+    assert calls == []  # вход не вызывался
+
+
+def test_pause_between_real_logins_only(tmp_path):
+    slept = []
+    b.run_batch(
+        [acc(pid="A"), acc(pid="B"), acc(pid="C")],
+        login_one=lambda a: VkLoginResult.LOGGED_IN,
+        sleep=lambda s: slept.append(s),
+        pause_between=999,
+        results_file=tmp_path / "r.jsonl",
+        now=lambda: "T",
+    )
+    # пауза только МЕЖДУ аккаунтами: 3 аккаунта → 2 паузы, не перед первым
+    assert slept == [999, 999]
+
+
+def test_skipped_accounts_do_not_trigger_pause(tmp_path):
+    slept = []
+    b.run_batch(
+        [acc(pid=None), acc(pid="A"), acc(pid=None), acc(pid="B")],
+        login_one=lambda a: VkLoginResult.LOGGED_IN,
+        sleep=lambda s: slept.append(s),
+        pause_between=10,
+        results_file=tmp_path / "r.jsonl",
+        now=lambda: "T",
+    )
+    assert slept == [10]  # только одна пауза между двумя реальными входами
+
+
+def test_flood_retry_then_success(tmp_path):
+    seq = iter([VkLoginResult.FLOOD, VkLoginResult.LOGGED_IN])
+    slept = []
+    results = b.run_batch(
+        [acc(pid="A")],
+        login_one=lambda a: next(seq),
+        sleep=lambda s: slept.append(s),
+        results_file=tmp_path / "r.jsonl",
+        now=lambda: "T",
+    )
+    assert results[0]["result"] == VkLoginResult.LOGGED_IN
+    assert slept == [b.FLOOD_RETRY_SEC]  # одна пауза-ретрай при flood
+
+
+def test_flood_retries_exhausted(tmp_path):
+    calls = []
+    result = b.login_with_retry(
+        acc(pid="A"),
+        login_one=lambda a: calls.append(1) or VkLoginResult.FLOOD,
+        sleep=lambda s: None,
+        flood_retries=1,
+        flood_wait=0,
+    )
+    assert result == VkLoginResult.FLOOD
+    assert len(calls) == 2  # первая попытка + 1 ретрай
+
+
+def test_no_flood_no_retry_no_sleep():
+    slept = []
+    result = b.login_with_retry(
+        acc(pid="A"),
+        login_one=lambda a: VkLoginResult.LOGGED_IN,
+        sleep=lambda s: slept.append(s),
+        flood_retries=3,
+    )
+    assert result == VkLoginResult.LOGGED_IN
+    assert slept == []
+
+
+def test_exception_isolated_per_account(tmp_path):
+    def login_one(a):
+        if a["profile_id"] == "A":
+            raise RuntimeError("boom")
+        return VkLoginResult.LOGGED_IN
+
+    results = b.run_batch(
+        [acc(pid="A"), acc(pid="B")],
+        login_one=login_one,
+        sleep=lambda s: None,
+        pause_between=0,
+        results_file=tmp_path / "r.jsonl",
+        now=lambda: "T",
+    )
+    assert results[0]["result"].startswith("error: RuntimeError")
+    assert results[1]["result"] == VkLoginResult.LOGGED_IN  # батч не упал
+
+
+def test_env_int_fallback(monkeypatch):
+    monkeypatch.delenv("VK_PAUSE_BETWEEN_SEC", raising=False)
+    assert b._env_int("VK_PAUSE_BETWEEN_SEC", 1500) == 1500
+    monkeypatch.setenv("VK_PAUSE_BETWEEN_SEC", "42")
+    assert b._env_int("VK_PAUSE_BETWEEN_SEC", 1500) == 42
+    monkeypatch.setenv("VK_PAUSE_BETWEEN_SEC", "25m")  # мусор → откат
+    assert b._env_int("VK_PAUSE_BETWEEN_SEC", 1500) == 1500
+
+
+def test_record_result_io_error_does_not_raise(tmp_path):
+    # родитель — файл, а не папка → mkdir упадёт; запись не должна бросать
+    blocker = tmp_path / "blocker"
+    blocker.write_text("x", encoding="utf-8")
+    bad = blocker / "r.jsonl"
+    b.record_result({"ts": "T", "account": "A", "result": "x"}, results_file=bad)  # не бросает
+
+
+def test_batch_survives_record_failure(tmp_path):
+    blocker = tmp_path / "blocker"
+    blocker.write_text("x", encoding="utf-8")
+    results = b.run_batch(
+        [acc(pid="A"), acc(pid="B")],
+        login_one=lambda a: VkLoginResult.LOGGED_IN,
+        sleep=lambda s: None,
+        pause_between=0,
+        results_file=blocker / "r.jsonl",  # запись будет падать
+        now=lambda: "T",
+    )
+    assert [r["result"] for r in results] == [VkLoginResult.LOGGED_IN, VkLoginResult.LOGGED_IN]
+
+
+def test_results_written_to_jsonl(tmp_path):
+    rf = tmp_path / "r.jsonl"
+    b.run_batch(
+        [acc(pid="A"), acc(pid="B")],
+        login_one=lambda a: VkLoginResult.LOGGED_IN,
+        sleep=lambda s: None,
+        pause_between=0,
+        results_file=rf,
+        now=lambda: "T",
+    )
+    lines = rf.read_text(encoding="utf-8").strip().splitlines()
+    assert len(lines) == 2
+    rec = json.loads(lines[0])
+    assert rec == {"ts": "T", "account": "A", "result": VkLoginResult.LOGGED_IN}
