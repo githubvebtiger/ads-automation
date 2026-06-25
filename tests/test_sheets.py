@@ -1,0 +1,107 @@
+"""Тесты чистой логики sheets.py — без gspread и сети (фейковый worksheet)."""
+
+import sheets as s
+
+
+MAPPING = {
+    "name": "name", "vk_login": "login", "vk_password": "password",
+    "proxy": "proxy", "cloud_id": "cloud_id", "profile_id": "profile_id",
+}
+
+
+class FakeWS:
+    def __init__(self, headers, values_rows=None):
+        self._headers = headers
+        self._rows = values_rows or []     # строки данных (без заголовка)
+        self.updates = []                  # список (row, col, value)
+
+    def row_values(self, n):
+        return self._headers
+
+    def get_all_values(self):
+        return [self._headers] + self._rows
+
+    def update_cell(self, row, col, value):
+        self.updates.append((row, col, value))
+
+
+# --- row_to_account -----------------------------------------------------------
+
+def test_row_to_account_maps_and_drops_empty():
+    row = {"name": "vk-1", "login": "+79990000000", "password": "p",
+           "proxy": "", "cloud_id": "CID", "profile_id": ""}
+    acc = s.row_to_account(row, 5, MAPPING)
+    assert acc["name"] == "vk-1"
+    assert acc["vk_login"] == "+79990000000"
+    assert acc["cloud_id"] == "CID"
+    assert "proxy" not in acc           # пустое отброшено
+    assert "profile_id" not in acc
+    assert acc["_row"] == 5
+
+
+def test_row_to_account_strips_and_drops_whitespace_only():
+    acc = s.row_to_account({"login": "  +7  ", "proxy": "   "}, 2, MAPPING)
+    assert acc["vk_login"] == "+7"
+    assert "proxy" not in acc           # только пробелы -> отброшено
+
+
+# --- values_to_accounts: точные номера строк даже с пустой строкой в середине -
+
+def test_values_to_accounts_row_numbers_with_blank_row():
+    headers = ["name", "login", "password"]
+    rows = [
+        ["a", "+71", "p"],     # строка 2
+        ["", "", ""],          # строка 3 — пустая, пропускается, но НЕ сдвигает нумерацию
+        ["b", "+72", "p"],     # строка 4
+    ]
+    accs = s.values_to_accounts([headers] + rows, MAPPING)
+    assert [a["vk_login"] for a in accs] == ["+71", "+72"]
+    assert accs[0]["_row"] == 2
+    assert accs[1]["_row"] == 4         # верная строка, несмотря на пропуск строки 3
+
+
+def test_values_to_accounts_empty():
+    assert s.values_to_accounts([], MAPPING) == []
+
+
+# --- status_column_index ------------------------------------------------------
+
+def test_status_column_index_existing():
+    assert s.status_column_index(["name", "login", "status"], "status") == 3
+
+
+def test_status_column_index_case_insensitive():
+    assert s.status_column_index(["name", "Status "], "status") == 2
+
+
+def test_status_column_index_missing_appends():
+    assert s.status_column_index(["name", "login"], "status") == 3
+
+
+# --- write_status -------------------------------------------------------------
+
+def test_write_status_existing_column():
+    ws = FakeWS(["name", "login", "status"])
+    col = s.write_status(ws, 7, "logged_in", status_header="status")
+    assert col == 3
+    assert ws.updates == [(7, 3, "logged_in")]          # только запись значения
+
+
+def test_write_status_existing_column_case_insensitive():
+    ws = FakeWS(["name", "Status"])
+    col = s.write_status(ws, 5, "flood_control", status_header="status")
+    assert col == 2
+    assert ws.updates == [(5, 2, "flood_control")]      # дубль колонки не создаём
+
+
+def test_write_status_creates_column_when_missing():
+    ws = FakeWS(["name", "login"])
+    col = s.write_status(ws, 7, "logged_in", status_header="status")
+    assert col == 3
+    assert ws.updates == [(1, 3, "status"), (7, 3, "logged_in")]  # заголовок + значение
+
+
+def test_read_accounts_uses_passed_ws():
+    ws = FakeWS(["name", "login", "password"], values_rows=[["a", "+71", "p"]])
+    accs = s.read_accounts(ws=ws, mapping=MAPPING)
+    assert len(accs) == 1 and accs[0]["vk_login"] == "+71"
