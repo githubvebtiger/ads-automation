@@ -1,0 +1,174 @@
+"""Тесты ингеста и процессора замен — на :memory:-БД и инъекциях (без сети)."""
+
+import sqlite3
+
+import pytest
+
+import db
+import sync_profiles as sp
+
+
+@pytest.fixture
+def conn():
+    c = sqlite3.connect(":memory:")
+    c.row_factory = sqlite3.Row
+    db.init(c)
+    yield c
+    c.close()
+
+
+def acc(name, action="", proxy="1.2.3.4:11223:u:pw", sheet="emp1"):
+    return {"name": name, "vk_login": "+1", "vk_password": "p",
+            "proxy": proxy, "action": action, "sheet": sheet, "_row": 2}
+
+
+# --- ingest -------------------------------------------------------------------
+
+def test_ingest_upserts(conn):
+    n = sp.ingest(conn, [acc("vk-1"), acc("vk-2", action="create")], now="T1")
+    assert n == 2
+    assert {a["name"] for a in db.list_accounts(conn)} == {"vk-1", "vk-2"}
+    assert {a["name"] for a in db.pending_actions(conn)} == {"vk-2"}
+
+
+def test_ingest_skips_nameless(conn):
+    n = sp.ingest(conn, [{"vk_login": "+1"}], now="T1")
+    assert n == 0
+    assert db.list_accounts(conn) == []
+
+
+# --- dry-run ------------------------------------------------------------------
+
+def test_dry_run_does_not_execute_or_clear(conn):
+    db.upsert_account(conn, acc("vk-1", action="delete"), now="T1")
+    calls = []
+    res = sp.process_actions(conn, apply=False,
+                             delete_by_name=lambda *a, **k: calls.append("del"))
+    assert res == [{"name": "vk-1", "action": "delete", "result": "dry_run"}]
+    assert calls == []                                   # ничего не выполнено
+    assert db.pending_actions(conn)                      # action не очищен
+
+
+# --- create -------------------------------------------------------------------
+
+def test_create_sets_cloud_id_and_clears_action(conn):
+    db.upsert_account(conn, acc("vk-1", action="create"), now="T1")
+    created = {}
+    res = sp.process_actions(
+        conn, apply=True, now="T2",
+        create_profile=lambda cfg: created.update(cfg) or "PID",
+        to_cloud=lambda ids: None,
+        get_profile=lambda pid: {"cloud_id": "CID-1"},
+    )
+    assert res[0]["result"] == "created"
+    got = db.get_account(conn, "vk-1")
+    assert got["cloud_id"] == "CID-1"
+    assert got["status"] == "created"
+    assert got["action"] is None
+    assert created["proxy"] == "http://1.2.3.4:11223:u:pw"   # прокси с типом
+
+
+# --- delete (со стопом запущенного) -------------------------------------------
+
+def test_delete_stops_started_then_deletes(conn):
+    db.upsert_account(conn, acc("vk-1", action="delete"), now="T1")
+    events = []
+    sp.process_actions(
+        conn, apply=True, now="T2",
+        find_by_name=lambda name: [{"id": "PID", "status": "Started"}],
+        stop_profile=lambda pid: events.append(("stop", pid)),
+        delete_by_name=lambda name, confirm=False: events.append(("del", name, confirm)),
+    )
+    assert events == [("stop", "PID"), ("del", "vk-1", True)]
+    got = db.get_account(conn, "vk-1")
+    assert got["status"] == "deleted" and got["action"] is None
+
+
+def test_delete_not_started_skips_stop(conn):
+    db.upsert_account(conn, acc("vk-1", action="delete"), now="T1")
+    events = []
+    sp.process_actions(
+        conn, apply=True, now="T2",
+        find_by_name=lambda name: [{"id": "PID", "status": "Available"}],
+        stop_profile=lambda pid: events.append("stop"),
+        delete_by_name=lambda name, confirm=False: events.append("del"),
+    )
+    assert events == ["del"]                              # стоп не вызывался
+
+
+# --- replace ------------------------------------------------------------------
+
+def test_replace_deletes_then_creates(conn):
+    db.upsert_account(conn, acc("vk-1", action="replace"), now="T1")
+    seq = []
+    res = sp.process_actions(
+        conn, apply=True, now="T2",
+        find_by_name=lambda name: [{"id": "OLD", "status": "Available"}],
+        stop_profile=lambda pid: None,
+        delete_by_name=lambda name, confirm=False: seq.append("del"),
+        create_profile=lambda cfg: seq.append("create") or "PID",
+        to_cloud=lambda ids: None,
+        get_profile=lambda pid: {"cloud_id": "CID-2"},
+    )
+    assert seq == ["del", "create"]
+    assert res[0]["result"] == "replaced"
+    assert db.get_account(conn, "vk-1")["cloud_id"] == "CID-2"
+
+
+def test_replace_missing_old_profile_ok(conn):
+    db.upsert_account(conn, acc("vk-1", action="replace"), now="T1")
+    seq = []
+    sp.process_actions(
+        conn, apply=True, now="T2",
+        find_by_name=lambda name: [],                    # старого профиля нет
+        delete_by_name=lambda *a, **k: seq.append("del"),
+        create_profile=lambda cfg: seq.append("create") or "PID",
+        to_cloud=lambda ids: None,
+        get_profile=lambda pid: {"cloud_id": "CID"},
+    )
+    assert seq == ["create"]                              # delete пропущен, create есть
+
+
+# --- устойчивость и неизвестные действия --------------------------------------
+
+def test_error_isolated_per_account(conn):
+    db.upsert_account(conn, acc("vk-1", action="create"), now="T1")
+    db.upsert_account(conn, acc("vk-2", action="create"), now="T1")
+
+    def create(cfg):
+        if cfg["name"] == "vk-1":
+            raise RuntimeError("boom")
+        return "PID"
+
+    res = sp.process_actions(conn, apply=True, now="T2",
+                             create_profile=create,
+                             to_cloud=lambda ids: None,
+                             get_profile=lambda pid: {"cloud_id": "CID"})
+    by = {r["name"]: r["result"] for r in res}
+    assert by["vk-1"].startswith("error: RuntimeError")
+    assert by["vk-2"] == "created"
+    assert db.get_account(conn, "vk-1")["status"].startswith("error")
+
+
+def test_unknown_action_clears_to_avoid_loop(conn):
+    db.upsert_account(conn, acc("vk-1", action="frobnicate"), now="T1")
+    res = sp.process_actions(conn, apply=True, now="T2")
+    assert res[0]["result"] == "unknown_action"
+    got = db.get_account(conn, "vk-1")
+    assert got["status"] == "unknown_action:frobnicate"
+    assert got["action"] is None                 # снято с очереди
+
+
+def test_create_without_cloud_id_flags_status(conn):
+    db.upsert_account(conn, acc("vk-1", action="create"), now="T1")
+    res = sp.process_actions(
+        conn, apply=True, now="T2",
+        create_profile=lambda cfg: "PID",
+        to_cloud=lambda ids: None,
+        get_profile=lambda pid: {},              # cloud_id не пришёл
+    )
+    assert res[0]["result"] == "created_no_cloud_id"
+    got = db.get_account(conn, "vk-1")
+    assert got["status"] == "created_no_cloud_id"
+    assert got["cloud_id"] is None
+    assert got["action"] is None
