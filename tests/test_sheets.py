@@ -17,9 +17,13 @@ class FakeWS:
         self._rows = values_rows or []     # строки данных (без заголовка)
         self.title = title
         self.updates = []                  # список (row, col, value)
+        self.batches = []                  # список батчей для batch_update
 
     def row_values(self, n):
         return self._headers
+
+    def batch_update(self, batch):
+        self.batches.append(batch)
 
     def get_all_values(self):
         return [self._headers] + self._rows
@@ -147,6 +151,56 @@ class FakeSpreadsheet:
 
     def worksheets(self):
         return self._ws
+
+
+def test_col_letter():
+    assert s._col_letter(1) == "A"
+    assert s._col_letter(7) == "G"
+    assert s._col_letter(27) == "AA"
+
+
+# --- plan_sheet_updates (выгрузка БД -> лист) ---------------------------------
+
+EXPORT_HEADERS = ["name", "login", "password", "proxy", "cloud_id", "profile_id", "status"]
+
+
+def test_plan_updates_writes_changed_status_and_cloud_id():
+    values = [EXPORT_HEADERS, ["vk-1", "+71", "p", "x", "", "", ""]]
+    db_by_name = {"vk-1": {"status": "created", "cloud_id": "CID"}}
+    ups = s.plan_sheet_updates(values, db_by_name)
+    # status -> col 7 (G), cloud_id -> col 5 (E), строка 2
+    assert (2, 7, "created") in ups
+    assert (2, 5, "CID") in ups
+    assert len(ups) == 2
+
+
+def test_plan_updates_skips_unchanged():
+    values = [EXPORT_HEADERS, ["vk-1", "+71", "p", "x", "CID", "", "created"]]
+    db_by_name = {"vk-1": {"status": "created", "cloud_id": "CID"}}
+    assert s.plan_sheet_updates(values, db_by_name) == []   # всё совпадает
+
+
+def test_plan_updates_skips_names_not_in_db():
+    values = [EXPORT_HEADERS, ["vk-x", "+71", "p", "x", "", "", ""]]
+    assert s.plan_sheet_updates(values, {"vk-1": {"status": "created"}}) == []
+
+
+def test_plan_updates_ignores_none_fields():
+    values = [EXPORT_HEADERS, ["vk-1", "+71", "p", "x", "", "", ""]]
+    db_by_name = {"vk-1": {"status": "logged_in", "cloud_id": None}}
+    ups = s.plan_sheet_updates(values, db_by_name)
+    assert ups == [(2, 7, "logged_in")]                    # cloud_id None -> пропуск
+
+
+def test_export_statuses_batches_per_sheet():
+    ws = FakeWS(EXPORT_HEADERS, values_rows=[["vk-1", "+71", "p", "x", "", "", ""]], title="emp1")
+    sh = FakeSpreadsheet([ws])
+    n = s.export_statuses(spreadsheet=sh,
+                          db_accounts=[{"name": "vk-1", "status": "created", "cloud_id": "CID"}])
+    assert n == 2
+    assert len(ws.batches) == 1                            # один батч на вкладку
+    ranges = {u["range"] for u in ws.batches[0]}
+    assert ranges == {"G2", "E2"}
 
 
 def test_read_all_accounts_tags_sheet_and_row():

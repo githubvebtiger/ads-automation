@@ -174,6 +174,70 @@ def write_status(ws, row_number: int, status: str,
     return col
 
 
+def _col_letter(col: int) -> str:
+    """1 -> A, 7 -> G, 27 -> AA (для A1-нотации, без зависимости от gspread)."""
+    s = ""
+    while col > 0:
+        col, rem = divmod(col - 1, 26)
+        s = chr(65 + rem) + s
+    return s
+
+
+# Какие поля БД в какие колонки выгружать (db-поле -> заголовок колонки).
+EXPORT_FIELDS = {"status": "status", "cloud_id": "cloud_id"}
+
+
+def plan_sheet_updates(values: list[list], db_by_name: dict,
+                       fields: dict | None = None) -> list[tuple]:
+    """Считает, что обновить в листе из БД: список (row, col, value).
+
+    Пишем ТОЛЬКО изменившиеся ячейки (сверяем с текущим значением) и только для
+    строк, чьё имя есть в БД. fields: db-поле -> заголовок колонки.
+    """
+    fields = fields or EXPORT_FIELDS
+    if not values:
+        return []
+    headers = values[0]
+    if "name" not in headers:
+        return []
+    name_i = headers.index("name")
+    col_of = {f: headers.index(h) + 1 for f, h in fields.items() if h in headers}
+
+    updates = []
+    for offset, row in enumerate(values[1:], start=2):
+        name = (row[name_i].strip() if name_i < len(row) and row[name_i] else "")
+        rec = db_by_name.get(name)
+        if not rec:
+            continue
+        for field, col in col_of.items():
+            new = rec.get(field)
+            if new is None:
+                continue
+            cur = row[col - 1] if col - 1 < len(row) else ""
+            if str(new) != str(cur):
+                updates.append((offset, col, str(new)))
+    return updates
+
+
+def export_statuses(spreadsheet=None, db_accounts=None, fields=None, **open_kw) -> int:
+    """Выгружает статусы/cloud_id из БД в таблицу одним батчем на вкладку.
+
+    Батч-запись (а не по ячейке) — чтобы не упираться в задержки/лимиты Google.
+    Возвращает число обновлённых ячеек.
+    """
+    sh = spreadsheet or open_spreadsheet(**open_kw)
+    by_name = {a["name"]: a for a in (db_accounts or [])}
+    total = 0
+    for ws in sh.worksheets():
+        ups = plan_sheet_updates(ws.get_all_values(), by_name, fields)
+        if not ups:
+            continue
+        batch = [{"range": f"{_col_letter(c)}{r}", "values": [[v]]} for r, c, v in ups]
+        ws.batch_update(batch)
+        total += len(ups)
+    return total
+
+
 def main() -> None:
     """Смоук: прочитать аккаунты из таблицы и показать, что доступ работает."""
     accounts = read_accounts()
