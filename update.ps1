@@ -1,15 +1,17 @@
-# Обновление проекта на VPS: подтянуть код из git, обновить зависимости, прогнать тесты.
-# accounts.json не трогается — он в .gitignore и живёт только локально на сервере.
+# Update project on the VPS: pull code, refresh deps, run tests.
+# accounts.json is gitignored and stays local on the server (never overwritten).
+# ASCII-only on purpose: Windows PowerShell 5.1 reads .ps1 as ANSI, so non-ASCII
+# text without a BOM breaks parsing.
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
-Write-Host "→ git pull..." -ForegroundColor Cyan
+Write-Host "-> git pull..." -ForegroundColor Cyan
 git pull
 
-Write-Host "→ Обновляю зависимости..." -ForegroundColor Cyan
+Write-Host "-> Installing dependencies..." -ForegroundColor Cyan
 python -m pip install -r requirements-dev.txt
 
-Write-Host "→ Прогоняю тесты..." -ForegroundColor Cyan
+Write-Host "-> Running tests..." -ForegroundColor Cyan
 python -m pytest -q
 
-Write-Host "✅ Готово. accounts.json не изменялся." -ForegroundColor Green
+Write-Host "OK. accounts.json was not touched." -ForegroundColor Green
