@@ -1,0 +1,144 @@
+"""Локальная БД (SQLite) — источник правды по аккаунтам и их состоянию.
+
+Зачем: прямая запись в Google Sheets медленная и с лимитами. Таблица остаётся
+местом ВВОДА (люди заносят аккаунты и пометки замен), а вся работа системы идёт
+по этой базе — мгновенно и надёжно для 24/7.
+
+Поля accounts:
+    name        — уникальное имя профиля (vk-<phone>), первичный ключ
+    vk_login, vk_password, proxy — данные для входа (приходят из таблицы)
+    cloud_id, profile_id         — идентификаторы профиля (заполняет система)
+    status      — последний результат входа/действия
+    action      — команда из таблицы: create | delete | replace | '' (пусто)
+    sheet       — вкладка-источник (сотрудник)
+    updated_at  — ISO-время последнего изменения
+
+Все функции принимают соединение `conn` — это делает их тестируемыми на временной
+БД (или :memory:) без побочных эффектов. Поле updated_at можно задавать явно (`now`)
+для детерминированных тестов.
+"""
+
+import os
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+DB_PATH = Path(os.environ.get("VK_DB_PATH", Path(__file__).parent / "data" / "ads.db"))
+
+# Поля, которые приходят из таблицы (ввод). Системные (cloud_id/profile_id/status)
+# при upsert НЕ затираются — ими управляет сама система.
+INPUT_FIELDS = ("vk_login", "vk_password", "proxy", "action", "sheet")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS accounts (
+    name        TEXT PRIMARY KEY,
+    vk_login    TEXT,
+    vk_password TEXT,
+    proxy       TEXT,
+    cloud_id    TEXT,
+    profile_id  TEXT,
+    status      TEXT,
+    action      TEXT,
+    sheet       TEXT,
+    updated_at  TEXT
+);
+"""
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+@contextmanager
+def connect(db_path=None, timeout: float = 30):
+    """Открывает соединение, гарантирует схему, коммитит при выходе.
+
+    WAL + busy_timeout — чтобы два процесса (вход + бот) не падали с
+    'database is locked', а ждали освобождения. При исключении — откат.
+    """
+    path = Path(db_path or DB_PATH)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path), timeout=timeout)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=30000")
+    try:
+        init(conn)
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def init(conn) -> None:
+    conn.executescript(SCHEMA)
+
+
+def upsert_account(conn, account: dict, now: str | None = None) -> None:
+    """Вставляет/обновляет аккаунт по name. Обновляет только поля ввода
+    (INPUT_FIELDS); cloud_id/profile_id/status сохраняются (ими владеет система)."""
+    now = now or _now()
+    name = account["name"]
+    values = {f: account.get(f) for f in INPUT_FIELDS}
+    # пустую команду храним как NULL — единое представление «нет действия»
+    values["action"] = (values.get("action") or "").strip() or None
+    conn.execute(
+        """
+        INSERT INTO accounts (name, vk_login, vk_password, proxy, action, sheet, updated_at)
+        VALUES (:name, :vk_login, :vk_password, :proxy, :action, :sheet, :updated_at)
+        ON CONFLICT(name) DO UPDATE SET
+            vk_login    = excluded.vk_login,
+            vk_password = excluded.vk_password,
+            proxy       = excluded.proxy,
+            action      = excluded.action,
+            sheet       = excluded.sheet,
+            updated_at  = excluded.updated_at
+        """,
+        {"name": name, "updated_at": now, **values},
+    )
+
+
+def list_accounts(conn) -> list[dict]:
+    return [dict(r) for r in conn.execute("SELECT * FROM accounts ORDER BY name").fetchall()]
+
+
+def get_account(conn, name: str) -> dict | None:
+    row = conn.execute("SELECT * FROM accounts WHERE name = ?", (name,)).fetchone()
+    return dict(row) if row else None
+
+
+def pending_actions(conn) -> list[dict]:
+    """Аккаунты с непустой командой action (очередь на create/delete/replace)."""
+    rows = conn.execute(
+        "SELECT * FROM accounts WHERE action IS NOT NULL AND action != '' ORDER BY name"
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _set_field(conn, name: str, field: str, value, now: str | None = None) -> None:
+    if field not in ("cloud_id", "profile_id", "status", "action"):
+        raise ValueError(f"Поле '{field}' нельзя обновлять этой функцией.")
+    conn.execute(
+        f"UPDATE accounts SET {field} = ?, updated_at = ? WHERE name = ?",
+        (value, now or _now(), name),
+    )
+
+
+def set_status(conn, name: str, status: str, now: str | None = None) -> None:
+    _set_field(conn, name, "status", status, now)
+
+
+def set_cloud_id(conn, name: str, cloud_id: str, now: str | None = None) -> None:
+    _set_field(conn, name, "cloud_id", cloud_id, now)
+
+
+def set_profile_id(conn, name: str, profile_id: str, now: str | None = None) -> None:
+    _set_field(conn, name, "profile_id", profile_id, now)
+
+
+def clear_action(conn, name: str, now: str | None = None) -> None:
+    _set_field(conn, name, "action", None, now)

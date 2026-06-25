@@ -1,0 +1,108 @@
+"""Тесты слоя БД — на временной SQLite-базе (без сети, без побочных эффектов)."""
+
+import sqlite3
+
+import pytest
+
+import db
+
+
+@pytest.fixture
+def conn():
+    c = sqlite3.connect(":memory:")
+    c.row_factory = sqlite3.Row
+    db.init(c)
+    yield c
+    c.close()
+
+
+def acc(name, **kw):
+    base = {"name": name, "vk_login": "+1", "vk_password": "p",
+            "proxy": "1.2.3.4:11223:u:pw", "action": "", "sheet": "emp1"}
+    base.update(kw)
+    return base
+
+
+def test_upsert_and_get(conn):
+    db.upsert_account(conn, acc("vk-1"), now="T1")
+    got = db.get_account(conn, "vk-1")
+    assert got["vk_login"] == "+1"
+    assert got["sheet"] == "emp1"
+    assert got["updated_at"] == "T1"
+    assert got["status"] is None
+
+
+def test_get_missing_returns_none(conn):
+    assert db.get_account(conn, "nope") is None
+
+
+def test_upsert_updates_input_fields_only(conn):
+    db.upsert_account(conn, acc("vk-1"), now="T1")
+    # система проставила системные поля
+    db.set_cloud_id(conn, "vk-1", "CID", now="T2")
+    db.set_profile_id(conn, "vk-1", "PID", now="T2")
+    db.set_status(conn, "vk-1", "logged_in", now="T2")
+    # повторный ингест из таблицы с новым паролем/прокси
+    db.upsert_account(conn, acc("vk-1", vk_password="newpass", proxy="9.9.9.9:1:u:pw"), now="T3")
+    got = db.get_account(conn, "vk-1")
+    assert got["vk_password"] == "newpass"     # поле ввода обновилось
+    assert got["proxy"].startswith("9.9.9.9")
+    assert got["cloud_id"] == "CID"            # системные поля сохранены
+    assert got["profile_id"] == "PID"
+    assert got["status"] == "logged_in"
+
+
+def test_list_accounts_sorted(conn):
+    db.upsert_account(conn, acc("vk-b"))
+    db.upsert_account(conn, acc("vk-a"))
+    names = [a["name"] for a in db.list_accounts(conn)]
+    assert names == ["vk-a", "vk-b"]
+
+
+def test_pending_actions_only_nonempty(conn):
+    db.upsert_account(conn, acc("vk-1", action="create"))
+    db.upsert_account(conn, acc("vk-2", action=""))
+    db.upsert_account(conn, acc("vk-3", action="delete"))
+    pend = db.pending_actions(conn)
+    assert {a["name"] for a in pend} == {"vk-1", "vk-3"}
+
+
+def test_set_status_and_clear_action(conn):
+    db.upsert_account(conn, acc("vk-1", action="create"))
+    db.set_status(conn, "vk-1", "created", now="T2")
+    db.clear_action(conn, "vk-1", now="T2")
+    got = db.get_account(conn, "vk-1")
+    assert got["status"] == "created"
+    assert got["action"] is None
+    assert db.pending_actions(conn) == []
+
+
+def test_set_field_rejects_unknown_field(conn):
+    db.upsert_account(conn, acc("vk-1"))
+    with pytest.raises(ValueError):
+        db._set_field(conn, "vk-1", "vk_password", "hack")   # ввод нельзя менять так
+
+
+def test_upsert_normalizes_empty_action_to_null(conn):
+    db.upsert_account(conn, acc("vk-1", action="  "), now="T1")   # пробелы = нет команды
+    assert db.get_account(conn, "vk-1")["action"] is None
+
+
+def test_connect_rolls_back_on_exception(tmp_path):
+    p = tmp_path / "ads.db"
+    with pytest.raises(RuntimeError):
+        with db.connect(p) as c:
+            db.upsert_account(c, acc("vk-1"), now="T1")
+            raise RuntimeError("boom")
+    with db.connect(p) as c:
+        assert db.get_account(c, "vk-1") is None      # запись откатилась
+
+
+def test_connect_creates_db_file(tmp_path):
+    p = tmp_path / "sub" / "ads.db"
+    with db.connect(p) as c:
+        db.upsert_account(c, acc("vk-1"), now="T1")
+    assert p.exists()
+    # переоткрываем — данные на месте (коммит сработал)
+    with db.connect(p) as c:
+        assert db.get_account(c, "vk-1")["vk_login"] == "+1"
