@@ -150,6 +150,38 @@ def test_batch_survives_record_failure(tmp_path):
     assert [r["result"] for r in results] == [VkLoginResult.LOGGED_IN, VkLoginResult.LOGGED_IN]
 
 
+def test_on_result_called_per_account(tmp_path):
+    seen = []
+    b.run_batch(
+        [acc(pid="A"), acc(name="x")],   # A резолвится, x — нет
+        login_one=lambda a, profile_id=None: VkLoginResult.LOGGED_IN,
+        sleep=lambda s: None,
+        pause_between=0,
+        results_file=tmp_path / "r.jsonl",
+        now=lambda: "T",
+        resolve=RESOLVE_BY_PID,
+        on_result=lambda account, result: seen.append(
+            (account.get("name") or account.get("profile_id"), result)),
+    )
+    assert seen == [("A", VkLoginResult.LOGGED_IN), ("x", "skipped_not_found")]
+
+
+def test_on_result_error_does_not_break_batch(tmp_path):
+    def boom(account, result):
+        raise RuntimeError("sheet write failed")
+    results = b.run_batch(
+        [acc(pid="A"), acc(pid="B")],
+        login_one=lambda a, profile_id=None: VkLoginResult.LOGGED_IN,
+        sleep=lambda s: None,
+        pause_between=0,
+        results_file=tmp_path / "r.jsonl",
+        now=lambda: "T",
+        resolve=RESOLVE_OK,
+        on_result=boom,
+    )
+    assert [r["result"] for r in results] == [VkLoginResult.LOGGED_IN, VkLoginResult.LOGGED_IN]
+
+
 def test_results_written_to_jsonl(tmp_path):
     rf = tmp_path / "r.jsonl"
     b.run_batch(

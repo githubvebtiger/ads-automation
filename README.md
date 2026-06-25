@@ -54,6 +54,23 @@ python batch_login.py     # все аккаунты с profile_id из accounts.
 | `VK_FLOOD_RETRIES` | сколько раз повторять при flood | `1` |
 | `VK_RESULTS_FILE` | файл со статусами (JSONL) | `logs/results.jsonl` |
 | `UNDETECTABLE_BASE_URL` | адрес Local API | `http://127.0.0.1:25325` |
+| `VK_SOURCE` | источник аккаунтов: `json` или `sheet` | `json` |
+
+### Источник Google Sheets (`VK_SOURCE=sheet`)
+
+Читает аккаунты из таблицы и пишет статус входа в колонку `status` напротив каждой
+строки. Доступ — через Service Account; таблица расшарена на его email (роль Editor).
+
+| Переменная | Назначение |
+|------------|------------|
+| `GOOGLE_SHEETS_KEY` | путь к JSON-ключу сервис-аккаунта (хранить вне репозитория) |
+| `GSHEET_ID` | ID таблицы из URL `.../spreadsheets/d/<ID>/edit` |
+| `GSHEET_WORKSHEET` | имя листа (по умолчанию — первый) |
+| `GSHEET_STATUS_COL` | заголовок колонки статуса (по умолчанию `status`) |
+
+Колонки листа: `name, login, password, proxy, cloud_id, profile_id, status`
+(маппинг — `DEFAULT_MAPPING` в `sheets.py`). Профиль ищется портабельно
+(`cloud_id → name → profile_id`), поэтому `name` должен быть задан.
 
 ## Тесты
 

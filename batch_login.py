@@ -28,6 +28,7 @@ for _stream in (sys.stdout, sys.stderr):
     except (AttributeError, ValueError):
         pass
 
+import sheets
 from main import (ACCOUNTS_FILE, RESULT_MESSAGES, login_account,
                   resolve_account_profile_id)
 from vk_login import VkLoginResult
@@ -83,25 +84,36 @@ def login_with_retry(account, login_one, sleep,
 def run_batch(accounts, login_one=login_account, sleep=time.sleep,
               pause_between: int = PAUSE_BETWEEN_SEC,
               results_file: Path | None = None, now=_utcnow_iso,
-              resolve=resolve_account_profile_id) -> list[dict]:
+              resolve=resolve_account_profile_id, on_result=None) -> list[dict]:
     """Последовательный вход по списку аккаунтов с паузами между ними.
 
     * аккаунты, чей профиль не найден в Undetectable (ещё не создан / не в облаке
       на этой машине), пропускаются — без паузы;
     * между реальными попытками входа — пауза pause_between сек (rate-limit);
-    * исключение на одном аккаунте не роняет весь батч.
+    * исключение на одном аккаунте не роняет весь батч;
+    * on_result(account, result) — опц. колбэк после каждого аккаунта (напр.,
+      запись статуса в Google Sheet).
     Возвращает список записей-результатов (они же пишутся в results_file).
     """
     results: list[dict] = []
     first = True
+
+    def finish(account, ref, result):
+        rec = {"ts": now(), "account": ref, "result": result}
+        record_result(rec, results_file)
+        results.append(rec)
+        if on_result:
+            try:
+                on_result(account, result)
+            except Exception as exc:  # запись статуса не должна ронять батч
+                print(f"⚠️  Не удалось записать статус для {ref}: {exc}")
+
     for account in accounts:
         ref = account.get("name") or account.get("cloud_id") or account.get("profile_id") or "?"
 
         pid = resolve(account)
         if pid is None:
-            rec = {"ts": now(), "account": ref, "result": "skipped_not_found"}
-            record_result(rec, results_file)
-            results.append(rec)
+            finish(account, ref, "skipped_not_found")
             continue
 
         if not first:
@@ -114,9 +126,7 @@ def run_batch(accounts, login_one=login_account, sleep=time.sleep,
         except Exception as exc:  # один аккаунт не должен ронять весь батч
             result = f"error: {exc.__class__.__name__}: {exc}"
 
-        rec = {"ts": now(), "account": ref, "result": result}
-        record_result(rec, results_file)
-        results.append(rec)
+        finish(account, ref, result)
 
     return results
 
@@ -126,10 +136,26 @@ def load_accounts() -> list[dict]:
 
 
 def main() -> None:
-    accounts = load_accounts()
-    print(f"→ Батч-вход: {len(accounts)} аккаунтов, пауза между ними {PAUSE_BETWEEN_SEC}s "
+    source = os.environ.get("VK_SOURCE", "json").lower()
+    on_result = None
+
+    if source == "sheet":
+        ws = sheets.open_worksheet()
+        accounts = sheets.read_accounts(ws=ws)
+
+        def on_result(account, result):
+            row = account.get("_row")
+            if row:
+                sheets.write_status(ws, row, result)
+
+        print(f"→ Источник: Google Sheet, {len(accounts)} аккаунтов")
+    else:
+        accounts = load_accounts()
+        print(f"→ Источник: accounts.json, {len(accounts)} аккаунтов")
+
+    print(f"→ Батч-вход, пауза между аккаунтами {PAUSE_BETWEEN_SEC}s "
           f"(ненайденные профили пропускаются)")
-    results = run_batch(accounts)
+    results = run_batch(accounts, on_result=on_result)
     print("\n=== Итоги ===")
     for rec in results:
         print(f"  {rec['account']}: {RESULT_MESSAGES.get(rec['result'], rec['result'])}")
