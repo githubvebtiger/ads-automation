@@ -40,6 +40,22 @@ def test_admin_ids_parsing():
     assert bot.admin_ids("junk, 5") == {5}
 
 
+def test_admin_ids_from_file(monkeypatch, tmp_path):
+    monkeypatch.delenv("TELEGRAM_ADMINS", raising=False)
+    f = tmp_path / "telegram-admins.txt"
+    f.write_text("111\n222\n", encoding="utf-8")     # по id на строку
+    monkeypatch.setattr(bot, "ADMINS_FILE", f)
+    assert bot.admin_ids() == {111, 222}
+
+
+def test_admin_ids_env_beats_file(monkeypatch, tmp_path):
+    f = tmp_path / "telegram-admins.txt"
+    f.write_text("999", encoding="utf-8")
+    monkeypatch.setattr(bot, "ADMINS_FILE", f)
+    monkeypatch.setenv("TELEGRAM_ADMINS", "111")
+    assert bot.admin_ids() == {111}                  # env приоритетнее файла
+
+
 def test_is_admin():
     admins = {111, 222}
     assert bot.is_admin(111, admins) is True

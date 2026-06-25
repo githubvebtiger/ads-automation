@@ -19,6 +19,7 @@ from pathlib import Path
 import db
 
 TOKEN_FILE = Path(__file__).parent / "telegram-token.txt"
+ADMINS_FILE = Path(__file__).parent / "telegram-admins.txt"
 
 
 def load_token(explicit: str | None = None) -> str:
@@ -36,10 +37,15 @@ def load_token(explicit: str | None = None) -> str:
 
 
 def admin_ids(env_value: str | None = None) -> set[int]:
-    """Множество chat_id админов из строки (через запятую/точку с запятой)."""
-    raw = env_value if env_value is not None else os.environ.get("TELEGRAM_ADMINS", "")
+    """Множество chat_id админов: явный аргумент → TELEGRAM_ADMINS → telegram-admins.txt.
+    Источник — строка с id через запятую/точку с запятой/перенос строки."""
+    if env_value is None:
+        env_value = os.environ.get("TELEGRAM_ADMINS")
+        if not env_value and ADMINS_FILE.exists():
+            env_value = ADMINS_FILE.read_text(encoding="utf-8")
+    raw = env_value or ""
     ids = set()
-    for part in raw.replace(";", ",").split(","):
+    for part in raw.replace(";", ",").replace("\n", ",").split(","):
         part = part.strip()
         if part.lstrip("-").isdigit():
             ids.add(int(part))

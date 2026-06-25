@@ -5,6 +5,7 @@ gsheets-key.json
 *service_account*.json
 *.iam.gserviceaccount.com.json
 telegram-token.txt
+telegram-admins.txt
 
 
 # Артефакты запуска
