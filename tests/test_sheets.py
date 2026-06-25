@@ -12,9 +12,10 @@ MAPPING = {
 
 
 class FakeWS:
-    def __init__(self, headers, values_rows=None):
+    def __init__(self, headers, values_rows=None, title="Лист1"):
         self._headers = headers
         self._rows = values_rows or []     # строки данных (без заголовка)
+        self.title = title
         self.updates = []                  # список (row, col, value)
 
     def row_values(self, n):
@@ -132,3 +133,27 @@ def test_read_accounts_uses_passed_ws():
     ws = FakeWS(["name", "login", "password"], values_rows=[["a", "+71", "p"]])
     accs = s.read_accounts(ws=ws, mapping=MAPPING)
     assert len(accs) == 1 and accs[0]["vk_login"] == "+71"
+
+
+def test_row_to_account_reads_action():
+    m = {**MAPPING, "action": "action"}
+    acc = s.row_to_account({"login": "+7", "action": "create"}, 2, m)
+    assert acc["action"] == "create"
+
+
+class FakeSpreadsheet:
+    def __init__(self, worksheets):
+        self._ws = worksheets
+
+    def worksheets(self):
+        return self._ws
+
+
+def test_read_all_accounts_tags_sheet_and_row():
+    ws1 = FakeWS(["name", "login", "password"], values_rows=[["vk-1", "+71", "p"]], title="emp1")
+    ws2 = FakeWS(["name", "login", "password"],
+                 values_rows=[["vk-2", "+72", "p"], ["vk-3", "+73", "p"]], title="emp2")
+    sh = FakeSpreadsheet([ws1, ws2])
+    accs = s.read_all_accounts(spreadsheet=sh, mapping=MAPPING)
+    assert [(a["name"], a["sheet"], a["_row"]) for a in accs] == [
+        ("vk-1", "emp1", 2), ("vk-2", "emp2", 2), ("vk-3", "emp2", 3)]

@@ -30,6 +30,7 @@ DEFAULT_MAPPING = {
     "proxy": "proxy",
     "cloud_id": "cloud_id",
     "profile_id": "profile_id",
+    "action": "action",
 }
 
 
@@ -114,19 +115,21 @@ def status_column_index(headers: list[str], status_header: str | None = None) ->
 
 # --- I/O (gspread, ленивый импорт) --------------------------------------------
 
-def open_worksheet(key_path: str | None = None, sheet_id: str | None = None,
-                   worksheet: str | None = None):
-    """Открывает лист таблицы по Service Account ключу."""
+def open_spreadsheet(key_path: str | None = None, sheet_id: str | None = None):
+    """Открывает книгу (spreadsheet) по Service Account ключу."""
     import gspread
     from google.oauth2.service_account import Credentials
 
-    key_path = _key_path(key_path)
-    sheet_id = sheet_id or _required_env("GSHEET_ID")
-    worksheet = worksheet or os.environ.get("GSHEET_WORKSHEET")
-
-    creds = Credentials.from_service_account_file(key_path, scopes=SCOPES)
+    creds = Credentials.from_service_account_file(_key_path(key_path), scopes=SCOPES)
     gc = gspread.authorize(creds)
-    sh = gc.open_by_key(sheet_id)
+    return gc.open_by_key(sheet_id or _required_env("GSHEET_ID"))
+
+
+def open_worksheet(key_path: str | None = None, sheet_id: str | None = None,
+                   worksheet: str | None = None):
+    """Открывает один лист (по умолчанию первый, либо GSHEET_WORKSHEET)."""
+    sh = open_spreadsheet(key_path, sheet_id)
+    worksheet = worksheet or os.environ.get("GSHEET_WORKSHEET")
     return sh.worksheet(worksheet) if worksheet else sh.sheet1
 
 
@@ -135,6 +138,22 @@ def read_accounts(ws=None, mapping: dict | None = None, **open_kw) -> list[dict]
     if ws is None:
         ws = open_worksheet(**open_kw)
     return values_to_accounts(ws.get_all_values(), mapping)
+
+
+def read_all_accounts(spreadsheet=None, mapping: dict | None = None,
+                      **open_kw) -> list[dict]:
+    """Читает аккаунты со ВСЕХ вкладок книги (вкладка = сотрудник).
+
+    Каждому аккаунту проставляет "sheet" = название вкладки, чтобы потом писать
+    статус/результат в нужную вкладку и строку (_row).
+    """
+    sh = spreadsheet or open_spreadsheet(**open_kw)
+    accounts = []
+    for ws in sh.worksheets():
+        for acc in read_accounts(ws=ws, mapping=mapping):
+            acc["sheet"] = ws.title
+            accounts.append(acc)
+    return accounts
 
 
 def write_status(ws, row_number: int, status: str,
