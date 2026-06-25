@@ -1,3 +1,4 @@
 requests>=2.31
 playwright>=1.44
 gspread>=6.0
+python-telegram-bot>=21
