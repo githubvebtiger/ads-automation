@@ -135,30 +135,50 @@ def load_accounts() -> list[dict]:
     return json.loads(ACCOUNTS_FILE.read_text(encoding="utf-8"))["accounts"]
 
 
+def _print_summary(results) -> None:
+    print("\n=== Итоги ===")
+    for rec in results:
+        print(f"  {rec['account']}: {RESULT_MESSAGES.get(rec['result'], rec['result'])}")
+
+
 def main() -> None:
     source = os.environ.get("VK_SOURCE", "json").lower()
-    on_result = None
+    pause_note = (f"→ Батч-вход, пауза между аккаунтами {PAUSE_BETWEEN_SEC}s "
+                  f"(ненайденные профили пропускаются)")
 
-    if source == "sheet":
+    if source == "db":
+        import db
+        # одно соединение на весь прогон; статус коммитим по каждому аккаунту,
+        # чтобы не держать блокировку БД (с ботом — параллельный доступ).
+        with db.connect() as conn:
+            accounts = db.list_accounts(conn)
+            print(f"→ Источник: БД, {len(accounts)} аккаунтов")
+            print(pause_note)
+
+            def on_result(account, result):
+                db.set_status(conn, account["name"], result)
+                conn.commit()
+
+            results = run_batch(accounts, on_result=on_result)
+    elif source == "sheet":
         ws = sheets.open_worksheet()
         accounts = sheets.read_accounts(ws=ws)
+        print(f"→ Источник: Google Sheet, {len(accounts)} аккаунтов")
+        print(pause_note)
 
         def on_result(account, result):
             row = account.get("_row")
             if row:
                 sheets.write_status(ws, row, result)
 
-        print(f"→ Источник: Google Sheet, {len(accounts)} аккаунтов")
+        results = run_batch(accounts, on_result=on_result)
     else:
         accounts = load_accounts()
         print(f"→ Источник: accounts.json, {len(accounts)} аккаунтов")
+        print(pause_note)
+        results = run_batch(accounts)
 
-    print(f"→ Батч-вход, пауза между аккаунтами {PAUSE_BETWEEN_SEC}s "
-          f"(ненайденные профили пропускаются)")
-    results = run_batch(accounts, on_result=on_result)
-    print("\n=== Итоги ===")
-    for rec in results:
-        print(f"  {rec['account']}: {RESULT_MESSAGES.get(rec['result'], rec['result'])}")
+    _print_summary(results)
 
 
 if __name__ == "__main__":

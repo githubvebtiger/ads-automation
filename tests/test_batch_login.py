@@ -182,6 +182,28 @@ def test_on_result_error_does_not_break_batch(tmp_path):
     assert [r["result"] for r in results] == [VkLoginResult.LOGGED_IN, VkLoginResult.LOGGED_IN]
 
 
+def test_run_batch_writes_status_to_db(tmp_path):
+    import sqlite3
+    import db
+    c = sqlite3.connect(":memory:")
+    c.row_factory = sqlite3.Row
+    db.init(c)
+    db.upsert_account(c, {"name": "vk-1", "vk_login": "+1", "vk_password": "p",
+                          "proxy": "", "action": "", "sheet": "emp1"}, now="T1")
+    accounts = db.list_accounts(c)
+    b.run_batch(
+        accounts,
+        login_one=lambda a, profile_id=None: VkLoginResult.LOGGED_IN,
+        sleep=lambda s: None,
+        pause_between=0,
+        results_file=tmp_path / "r.jsonl",
+        now=lambda: "T",
+        resolve=RESOLVE_OK,
+        on_result=lambda account, result: db.set_status(c, account["name"], result),
+    )
+    assert db.get_account(c, "vk-1")["status"] == VkLoginResult.LOGGED_IN
+
+
 def test_results_written_to_jsonl(tmp_path):
     rf = tmp_path / "r.jsonl"
     b.run_batch(

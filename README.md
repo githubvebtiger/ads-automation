@@ -54,7 +54,7 @@ python batch_login.py     # все аккаунты с profile_id из accounts.
 | `VK_FLOOD_RETRIES` | сколько раз повторять при flood | `1` |
 | `VK_RESULTS_FILE` | файл со статусами (JSONL) | `logs/results.jsonl` |
 | `UNDETECTABLE_BASE_URL` | адрес Local API | `http://127.0.0.1:25325` |
-| `VK_SOURCE` | источник аккаунтов: `json` или `sheet` | `json` |
+| `VK_SOURCE` | источник аккаунтов: `json`, `sheet` или `db` | `json` |
 
 ### Источник Google Sheets (`VK_SOURCE=sheet`)
 
