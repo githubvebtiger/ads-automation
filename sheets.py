@@ -12,6 +12,10 @@ gspread импортируется ЛЕНИВО внутри I/O-функций,
 """
 
 import os
+from pathlib import Path
+
+# Ключ по умолчанию ищем в папке проекта (имя фиксированное и в .gitignore).
+DEFAULT_KEY_PATH = Path(__file__).parent / "gsheets-key.json"
 
 SCOPES = [
     "https://www.googleapis.com/auth/spreadsheets",
@@ -41,6 +45,22 @@ def _required_env(name: str) -> str:
             f"Не задана переменная окружения {name} — нужна для доступа к Google Sheets."
         )
     return val
+
+
+def _key_path(explicit: str | None = None) -> str:
+    """Путь к JSON-ключу: явный аргумент → env GOOGLE_SHEETS_KEY → gsheets-key.json
+    в папке проекта. Иначе понятная ошибка."""
+    if explicit:
+        return explicit
+    env = os.environ.get("GOOGLE_SHEETS_KEY")
+    if env:
+        return env
+    if DEFAULT_KEY_PATH.exists():
+        return str(DEFAULT_KEY_PATH)
+    raise RuntimeError(
+        "Ключ сервис-аккаунта не найден: задай GOOGLE_SHEETS_KEY "
+        f"или положи {DEFAULT_KEY_PATH.name} в папку проекта."
+    )
 
 
 # --- чистая логика (тестируется без gspread) ----------------------------------
@@ -100,7 +120,7 @@ def open_worksheet(key_path: str | None = None, sheet_id: str | None = None,
     import gspread
     from google.oauth2.service_account import Credentials
 
-    key_path = key_path or _required_env("GOOGLE_SHEETS_KEY")
+    key_path = _key_path(key_path)
     sheet_id = sheet_id or _required_env("GSHEET_ID")
     worksheet = worksheet or os.environ.get("GSHEET_WORKSHEET")
 

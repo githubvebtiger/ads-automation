@@ -1,6 +1,9 @@
 # Секреты и локальные данные — НИКОГДА не коммитить
 accounts.json
 *.zip
+gsheets-key.json
+*service_account*.json
+*.iam.gserviceaccount.com.json
 
 
 # Артефакты запуска

@@ -1,5 +1,7 @@
 """Тесты чистой логики sheets.py — без gspread и сети (фейковый worksheet)."""
 
+import pytest
+
 import sheets as s
 
 
@@ -99,6 +101,31 @@ def test_write_status_creates_column_when_missing():
     col = s.write_status(ws, 7, "logged_in", status_header="status")
     assert col == 3
     assert ws.updates == [(1, 3, "status"), (7, 3, "logged_in")]  # заголовок + значение
+
+
+def test_key_path_explicit_wins(monkeypatch):
+    monkeypatch.setenv("GOOGLE_SHEETS_KEY", "ENVKEY")
+    assert s._key_path("EXPLICIT") == "EXPLICIT"
+
+
+def test_key_path_env(monkeypatch):
+    monkeypatch.setenv("GOOGLE_SHEETS_KEY", "ENVKEY")
+    assert s._key_path() == "ENVKEY"
+
+
+def test_key_path_default_file(monkeypatch, tmp_path):
+    monkeypatch.delenv("GOOGLE_SHEETS_KEY", raising=False)
+    key = tmp_path / "gsheets-key.json"
+    key.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(s, "DEFAULT_KEY_PATH", key)
+    assert s._key_path() == str(key)
+
+
+def test_key_path_missing_raises(monkeypatch, tmp_path):
+    monkeypatch.delenv("GOOGLE_SHEETS_KEY", raising=False)
+    monkeypatch.setattr(s, "DEFAULT_KEY_PATH", tmp_path / "nope.json")
+    with pytest.raises(RuntimeError):
+        s._key_path()
 
 
 def test_read_accounts_uses_passed_ws():
