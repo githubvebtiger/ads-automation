@@ -28,7 +28,8 @@ for _stream in (sys.stdout, sys.stderr):
     except (AttributeError, ValueError):
         pass
 
-from main import ACCOUNTS_FILE, RESULT_MESSAGES, login_account
+from main import (ACCOUNTS_FILE, RESULT_MESSAGES, login_account,
+                  resolve_account_profile_id)
 from vk_login import VkLoginResult
 
 def _env_int(name: str, default: int) -> int:
@@ -64,11 +65,15 @@ def record_result(rec: dict, results_file: Path | None = None) -> None:
 
 def login_with_retry(account, login_one, sleep,
                      flood_retries: int = FLOOD_RETRIES,
-                     flood_wait: int = FLOOD_RETRY_SEC) -> str:
-    """Логинит один аккаунт, повторяя при flood control с паузой."""
+                     flood_wait: int = FLOOD_RETRY_SEC,
+                     profile_id: str | None = None) -> str:
+    """Логинит один аккаунт, повторяя при flood control с паузой.
+
+    profile_id — уже найденный id (из run_batch), чтобы не резолвить повторно.
+    """
     attempt = 0
     while True:
-        result = login_one(account)
+        result = login_one(account, profile_id=profile_id)
         if result != VkLoginResult.FLOOD or attempt >= flood_retries:
             return result
         attempt += 1
@@ -77,10 +82,12 @@ def login_with_retry(account, login_one, sleep,
 
 def run_batch(accounts, login_one=login_account, sleep=time.sleep,
               pause_between: int = PAUSE_BETWEEN_SEC,
-              results_file: Path | None = None, now=_utcnow_iso) -> list[dict]:
+              results_file: Path | None = None, now=_utcnow_iso,
+              resolve=resolve_account_profile_id) -> list[dict]:
     """Последовательный вход по списку аккаунтов с паузами между ними.
 
-    * аккаунты без profile_id пропускаются (профиль ещё не создан);
+    * аккаунты, чей профиль не найден в Undetectable (ещё не создан / не в облаке
+      на этой машине), пропускаются — без паузы;
     * между реальными попытками входа — пауза pause_between сек (rate-limit);
     * исключение на одном аккаунте не роняет весь батч.
     Возвращает список записей-результатов (они же пишутся в results_file).
@@ -88,10 +95,11 @@ def run_batch(accounts, login_one=login_account, sleep=time.sleep,
     results: list[dict] = []
     first = True
     for account in accounts:
-        ref = account.get("profile_id") or account.get("name") or "?"
+        ref = account.get("name") or account.get("cloud_id") or account.get("profile_id") or "?"
 
-        if not account.get("profile_id"):
-            rec = {"ts": now(), "account": ref, "result": "skipped_no_profile"}
+        pid = resolve(account)
+        if pid is None:
+            rec = {"ts": now(), "account": ref, "result": "skipped_not_found"}
             record_result(rec, results_file)
             results.append(rec)
             continue
@@ -101,7 +109,8 @@ def run_batch(accounts, login_one=login_account, sleep=time.sleep,
         first = False
 
         try:
-            result = login_with_retry(account, login_one, sleep)
+            # передаём уже найденный pid — login_account не резолвит повторно
+            result = login_with_retry(account, login_one, sleep, profile_id=pid)
         except Exception as exc:  # один аккаунт не должен ронять весь батч
             result = f"error: {exc.__class__.__name__}: {exc}"
 
@@ -118,9 +127,8 @@ def load_accounts() -> list[dict]:
 
 def main() -> None:
     accounts = load_accounts()
-    ready = sum(1 for a in accounts if a.get("profile_id"))
-    print(f"→ Батч-вход: {ready}/{len(accounts)} аккаунтов с профилем, "
-          f"пауза между ними {PAUSE_BETWEEN_SEC}s")
+    print(f"→ Батч-вход: {len(accounts)} аккаунтов, пауза между ними {PAUSE_BETWEEN_SEC}s "
+          f"(ненайденные профили пропускаются)")
     results = run_batch(accounts)
     print("\n=== Итоги ===")
     for rec in results:

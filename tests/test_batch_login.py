@@ -6,20 +6,27 @@ import batch_login as b
 from vk_login import VkLoginResult
 
 
-def acc(pid=None, name="n"):
+def acc(pid=None, name=None):
     return {"profile_id": pid, "name": name, "vk_login": "+1", "vk_password": "p"}
 
 
-def test_skip_account_without_profile_id(tmp_path):
+# Резолверы для инъекции (без реального обращения к Undetectable):
+RESOLVE_OK = lambda a: "PID"            # профиль всегда находится
+RESOLVE_NONE = lambda a: None           # профиль не найден
+RESOLVE_BY_PID = lambda a: ("PID" if a.get("profile_id") else None)
+
+
+def test_skip_account_not_resolvable(tmp_path):
     calls = []
     results = b.run_batch(
-        [acc(pid=None, name="x")],
-        login_one=lambda a: calls.append(a) or VkLoginResult.LOGGED_IN,
+        [acc(name="x")],
+        login_one=lambda a, profile_id=None: calls.append(a) or VkLoginResult.LOGGED_IN,
         sleep=lambda s: None,
         results_file=tmp_path / "r.jsonl",
         now=lambda: "T",
+        resolve=RESOLVE_NONE,
     )
-    assert results[0]["result"] == "skipped_no_profile"
+    assert results[0]["result"] == "skipped_not_found"
     assert calls == []  # вход не вызывался
 
 
@@ -27,11 +34,12 @@ def test_pause_between_real_logins_only(tmp_path):
     slept = []
     b.run_batch(
         [acc(pid="A"), acc(pid="B"), acc(pid="C")],
-        login_one=lambda a: VkLoginResult.LOGGED_IN,
+        login_one=lambda a, profile_id=None: VkLoginResult.LOGGED_IN,
         sleep=lambda s: slept.append(s),
         pause_between=999,
         results_file=tmp_path / "r.jsonl",
         now=lambda: "T",
+        resolve=RESOLVE_OK,
     )
     # пауза только МЕЖДУ аккаунтами: 3 аккаунта → 2 паузы, не перед первым
     assert slept == [999, 999]
@@ -41,11 +49,12 @@ def test_skipped_accounts_do_not_trigger_pause(tmp_path):
     slept = []
     b.run_batch(
         [acc(pid=None), acc(pid="A"), acc(pid=None), acc(pid="B")],
-        login_one=lambda a: VkLoginResult.LOGGED_IN,
+        login_one=lambda a, profile_id=None: VkLoginResult.LOGGED_IN,
         sleep=lambda s: slept.append(s),
         pause_between=10,
         results_file=tmp_path / "r.jsonl",
         now=lambda: "T",
+        resolve=RESOLVE_BY_PID,  # находятся только те, у кого есть profile_id
     )
     assert slept == [10]  # только одна пауза между двумя реальными входами
 
@@ -55,10 +64,11 @@ def test_flood_retry_then_success(tmp_path):
     slept = []
     results = b.run_batch(
         [acc(pid="A")],
-        login_one=lambda a: next(seq),
+        login_one=lambda a, profile_id=None: next(seq),
         sleep=lambda s: slept.append(s),
         results_file=tmp_path / "r.jsonl",
         now=lambda: "T",
+        resolve=RESOLVE_OK,
     )
     assert results[0]["result"] == VkLoginResult.LOGGED_IN
     assert slept == [b.FLOOD_RETRY_SEC]  # одна пауза-ретрай при flood
@@ -68,7 +78,7 @@ def test_flood_retries_exhausted(tmp_path):
     calls = []
     result = b.login_with_retry(
         acc(pid="A"),
-        login_one=lambda a: calls.append(1) or VkLoginResult.FLOOD,
+        login_one=lambda a, profile_id=None: calls.append(1) or VkLoginResult.FLOOD,
         sleep=lambda s: None,
         flood_retries=1,
         flood_wait=0,
@@ -81,7 +91,7 @@ def test_no_flood_no_retry_no_sleep():
     slept = []
     result = b.login_with_retry(
         acc(pid="A"),
-        login_one=lambda a: VkLoginResult.LOGGED_IN,
+        login_one=lambda a, profile_id=None: VkLoginResult.LOGGED_IN,
         sleep=lambda s: slept.append(s),
         flood_retries=3,
     )
@@ -90,7 +100,7 @@ def test_no_flood_no_retry_no_sleep():
 
 
 def test_exception_isolated_per_account(tmp_path):
-    def login_one(a):
+    def login_one(a, profile_id=None):
         if a["profile_id"] == "A":
             raise RuntimeError("boom")
         return VkLoginResult.LOGGED_IN
@@ -102,6 +112,7 @@ def test_exception_isolated_per_account(tmp_path):
         pause_between=0,
         results_file=tmp_path / "r.jsonl",
         now=lambda: "T",
+        resolve=RESOLVE_OK,
     )
     assert results[0]["result"].startswith("error: RuntimeError")
     assert results[1]["result"] == VkLoginResult.LOGGED_IN  # батч не упал
@@ -129,11 +140,12 @@ def test_batch_survives_record_failure(tmp_path):
     blocker.write_text("x", encoding="utf-8")
     results = b.run_batch(
         [acc(pid="A"), acc(pid="B")],
-        login_one=lambda a: VkLoginResult.LOGGED_IN,
+        login_one=lambda a, profile_id=None: VkLoginResult.LOGGED_IN,
         sleep=lambda s: None,
         pause_between=0,
         results_file=blocker / "r.jsonl",  # запись будет падать
         now=lambda: "T",
+        resolve=RESOLVE_OK,
     )
     assert [r["result"] for r in results] == [VkLoginResult.LOGGED_IN, VkLoginResult.LOGGED_IN]
 
@@ -142,11 +154,12 @@ def test_results_written_to_jsonl(tmp_path):
     rf = tmp_path / "r.jsonl"
     b.run_batch(
         [acc(pid="A"), acc(pid="B")],
-        login_one=lambda a: VkLoginResult.LOGGED_IN,
+        login_one=lambda a, profile_id=None: VkLoginResult.LOGGED_IN,
         sleep=lambda s: None,
         pause_between=0,
         results_file=rf,
         now=lambda: "T",
+        resolve=RESOLVE_OK,
     )
     lines = rf.read_text(encoding="utf-8").strip().splitlines()
     assert len(lines) == 2

@@ -36,6 +36,8 @@ RESULT_MESSAGES = {
     VkLoginResult.NEEDS_2FA: "⚠️  Требуется SMS/подтверждение — в MVP не обрабатывается",
     VkLoginResult.FLOOD: "⏳ VK ограничил частые попытки входа (flood control) — подожди и повтори позже",
     VkLoginResult.FAILED: "❌ Не удалось войти (смотри скриншоты в logs/)",
+    # Батч-статус (не VkLoginResult): профиль не найден в Undetectable.
+    "skipped_not_found": "⏭️  Профиль не найден в Undetectable (не создан/не в облаке) — пропущен",
 }
 
 
@@ -52,20 +54,44 @@ def load_account(profile_ref: str | None) -> dict:
     sys.exit(f"Аккаунт '{profile_ref}' не найден в accounts.json (искал по profile_id и name).")
 
 
-def login_account(account: dict, verbose: bool = False) -> str:
+def resolve_account_profile_id(account: dict) -> str | None:
+    """Портабельный поиск профиля в текущем Undetectable.
+
+    ВАЖНО: profile_id в accounts.json — это ЛОКАЛЬНЫЙ id машины, и на другом
+    ПК/VPS он не совпадает (у облачного профиля там другой id, но тот же cloud_id
+    и name). Поэтому ищем по портабельным идентификаторам в порядке
+    cloud_id → name → profile_id. Возвращает реальный id или None, если не найден.
+    """
+    for ref in (account.get("cloud_id"), account.get("name"), account.get("profile_id")):
+        if not ref:
+            continue
+        try:
+            return undetectable.resolve_profile_id(ref)
+        except undetectable.UndetectableError:
+            continue
+    return None
+
+
+def login_account(account: dict, verbose: bool = False, profile_id: str | None = None) -> str:
     """Запускает профиль аккаунта и логинит его в VK. Возвращает VkLoginResult.*
 
-    profile_id берём из аккаунта (или name как запасной вариант — resolve_profile_id
-    понимает оба). Браузер не закрываем: профиль должен остаться залогиненным.
+    profile_id можно передать готовым (например, из батча); иначе ищем портабельно
+    через resolve_account_profile_id. Браузер не закрываем — профиль остаётся залогинен.
     """
     def log(msg: str) -> None:
         if verbose:
             print(msg)
 
-    profile_ref = account.get("profile_id") or account.get("name")
-    log(f"→ Профиль: {profile_ref}")
-    profile_id = undetectable.resolve_profile_id(profile_ref)
+    if profile_id is None:
+        profile_id = resolve_account_profile_id(account)
+    if profile_id is None:
+        label = account.get("name") or account.get("cloud_id") or account.get("profile_id")
+        raise undetectable.UndetectableError(
+            f"Профиль для аккаунта '{label}' "
+            f"не найден в Undetectable (искал по cloud_id/name/profile_id)."
+        )
 
+    log(f"→ Профиль: {account.get('name') or profile_id} (id {profile_id})")
     log("→ Запускаю профиль в Undetectable...")
     start_data = undetectable.start_profile(profile_id)
     endpoint = undetectable.cdp_endpoint(start_data)
