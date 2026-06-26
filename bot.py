@@ -18,6 +18,11 @@ from collections import Counter
 from pathlib import Path
 
 import db
+import worker
+
+# Интервалы фонового воркера (сек).
+RECREATE_INTERVAL = int(os.environ.get("VK_RECREATE_INTERVAL", "120"))   # пересоздание профилей
+LOGIN_INTERVAL = int(os.environ.get("VK_LOGIN_INTERVAL", "600"))         # логин по одному (rate-limit)
 
 TOKEN_FILE = Path(__file__).parent / "telegram-token.txt"
 ADMINS_FILE = Path(__file__).parent / "telegram-admins.txt"
@@ -335,6 +340,43 @@ async def on_text(update, context):
     await cmd_start(update, context)
 
 
+# Чтобы пересоздание и логин не работали с Undetectable одновременно.
+_worker_lock = asyncio.Lock()
+
+
+async def _job_recreate(context):
+    """Часто: выполнить очередь пересоздания/создания/удаления профилей."""
+    def run():
+        with db.connect() as conn:
+            return worker.recreate_pending(conn)
+    try:
+        async with _worker_lock:
+            await asyncio.to_thread(run)
+    except Exception as exc:  # фоновая задача не должна падать насовсем
+        print("job recreate error:", exc)
+
+
+async def _job_login(context):
+    """Редко (с интервалом): залогинить ОДИН готовый профиль и уведомить заявителя."""
+    import main  # лениво (тянет Playwright)
+
+    def run():
+        with db.connect() as conn:
+            return worker.login_next(conn, login_fn=main.login_account)
+    try:
+        async with _worker_lock:
+            res = await asyncio.to_thread(run)
+    except Exception as exc:
+        print("job login error:", exc)
+        return
+    if res and res.get("notify"):
+        chat, text = res["notify"]
+        try:
+            await context.bot.send_message(int(chat), text)
+        except Exception:
+            pass
+
+
 def main() -> None:
     from telegram.ext import Application, CommandHandler, MessageHandler, filters
 
@@ -345,6 +387,15 @@ def main() -> None:
     app.add_handler(CommandHandler("apply", cmd_apply))
     app.add_handler(CommandHandler("requests", cmd_requests))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
+
+    if app.job_queue is not None:
+        app.job_queue.run_repeating(_job_recreate, interval=RECREATE_INTERVAL, first=10)
+        app.job_queue.run_repeating(_job_login, interval=LOGIN_INTERVAL, first=20)
+        print(f"Воркер: пересоздание каждые {RECREATE_INTERVAL}s, логин каждые {LOGIN_INTERVAL}s")
+    else:
+        print("ВНИМАНИЕ: job_queue недоступен — установи python-telegram-bot[job-queue]. "
+              "Фоновый воркер НЕ запущен (бот работает, авто-логина нет).")
+
     print("Бот запущен (polling). Ctrl+C для остановки.")
     app.run_polling()
 
