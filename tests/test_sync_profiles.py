@@ -98,35 +98,41 @@ def test_delete_not_started_skips_stop(conn):
 
 # --- replace ------------------------------------------------------------------
 
-def test_replace_deletes_then_creates(conn):
+def test_replace_reuses_old_profile_proxy(conn):
     db.upsert_account(conn, acc("vk-1", action="replace"), now="T1")
     seq = []
+    created = {}
     res = sp.process_actions(
         conn, apply=True, now="T2",
         find_by_name=lambda name: [{"id": "OLD", "status": "Available"}],
+        get_proxy=lambda pid: "http://9.9.9.9:11223:pu:pp",   # прокси старого профиля
         stop_profile=lambda pid: None,
         delete_by_name=lambda name, confirm=False: seq.append("del"),
-        create_profile=lambda cfg: seq.append("create") or "PID",
+        create_profile=lambda cfg: (seq.append("create"), created.update(cfg), "PID")[2],
         to_cloud=lambda ids: None,
         get_profile=lambda pid: {"cloud_id": "CID-2"},
     )
     assert seq == ["del", "create"]
     assert res[0]["result"] == "replaced"
+    assert created["proxy"] == "http://9.9.9.9:11223:pu:pp"   # прокси сохранён со старого
     assert db.get_account(conn, "vk-1")["cloud_id"] == "CID-2"
 
 
-def test_replace_missing_old_profile_ok(conn):
+def test_replace_missing_old_profile_falls_back_to_db_proxy(conn):
     db.upsert_account(conn, acc("vk-1", action="replace"), now="T1")
     seq = []
+    created = {}
     sp.process_actions(
         conn, apply=True, now="T2",
         find_by_name=lambda name: [],                    # старого профиля нет
+        get_proxy=lambda pid: None,
         delete_by_name=lambda *a, **k: seq.append("del"),
-        create_profile=lambda cfg: seq.append("create") or "PID",
+        create_profile=lambda cfg: (seq.append("create"), created.update(cfg), "PID")[2],
         to_cloud=lambda ids: None,
         get_profile=lambda pid: {"cloud_id": "CID"},
     )
     assert seq == ["create"]                              # delete пропущен, create есть
+    assert created["proxy"] == "http://1.2.3.4:11223:u:pw"  # фолбэк на прокси из БД
 
 
 # --- устойчивость и неизвестные действия --------------------------------------

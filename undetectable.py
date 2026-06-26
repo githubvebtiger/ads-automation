@@ -156,6 +156,20 @@ def stop_profile(profile_id: str) -> None:
     _get(f"/profile/stop/{profile_id}")
 
 
+def get_profile_info(profile_id: str) -> dict:
+    """Полная инфа о профиле через /profile/getinfo/{id}.
+
+    В отличие от /list, содержит proxy (строкой type://host:port:login:pass),
+    useragent, os и т.д.
+    """
+    return _get(f"/profile/getinfo/{profile_id}").get("data", {})
+
+
+def get_profile_proxy(profile_id: str) -> str | None:
+    """Прокси профиля (готовая строка type://host:port:login:pass) или None."""
+    return get_profile_info(profile_id).get("proxy") or None
+
+
 def create_profile(config: dict | None = None) -> str:
     """Создаёт новый профиль и возвращает его ID.
 

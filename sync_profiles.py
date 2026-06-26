@@ -39,10 +39,17 @@ def ingest(conn, accounts, now=None) -> int:
     return n
 
 
-def _do_create(acc, create_profile, to_cloud, get_profile, proxy_type) -> str | None:
-    """Создаёт профиль с прокси, отправляет в облако, возвращает cloud_id."""
+def _do_create(acc, create_profile, to_cloud, get_profile, proxy_type,
+               proxy_override: str | None = None) -> str | None:
+    """Создаёт профиль с прокси, отправляет в облако, возвращает cloud_id.
+
+    proxy_override (готовая строка type://host:port:login:pass) важнее поля БД —
+    используется при replace, чтобы сохранить прокси старого профиля.
+    """
     config = {"name": acc["name"], "os": "Windows", "browser": "Chrome"}
-    if acc.get("proxy"):
+    if proxy_override:
+        config["proxy"] = proxy_override
+    elif acc.get("proxy"):
         config["proxy"] = f"{proxy_type}://{acc['proxy']}"
     pid = create_profile(config)
     to_cloud([pid])
@@ -68,6 +75,7 @@ def process_actions(conn, *, apply: bool = False, now=None,
                     get_profile=undetectable.get_profile,
                     find_by_name=undetectable.find_profiles_by_name,
                     stop_profile=undetectable.stop_profile,
+                    get_proxy=undetectable.get_profile_proxy,
                     proxy_type=PROXY_TYPE) -> list[dict]:
     """Обрабатывает очередь action из БД. apply=False — только показать (dry-run).
 
@@ -89,12 +97,18 @@ def process_actions(conn, *, apply: bool = False, now=None,
                 db.clear_action(conn, name, now)
                 res = "deleted"
             elif action in ("create", "replace"):
-                # replace: сначала удалить старый (если есть). Если create затем упадёт,
-                # action НЕ очистится — следующий прогон до-создаст (само-восстановление).
+                # replace: сначала вытянуть прокси со старого профиля (getinfo),
+                # затем удалить его. Если create упадёт — action НЕ очистится
+                # (следующий прогон до-создаст; само-восстановление).
+                proxy_override = None
                 if action == "replace":
+                    matches = find_by_name(name)
+                    if matches:
+                        proxy_override = get_proxy(str(matches[0].get("id")))
                     _do_delete(acc, find_by_name, stop_profile, delete_by_name,
                                ignore_missing=True)
-                cid = _do_create(acc, create_profile, to_cloud, get_profile, proxy_type)
+                cid = _do_create(acc, create_profile, to_cloud, get_profile, proxy_type,
+                                 proxy_override=proxy_override)
                 if cid:
                     db.set_cloud_id(conn, name, cid, now)
                 res = "created" if action == "create" else "replaced"
