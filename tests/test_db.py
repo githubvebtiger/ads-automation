@@ -98,6 +98,48 @@ def test_connect_rolls_back_on_exception(tmp_path):
         assert db.get_account(c, "vk-1") is None      # запись откатилась
 
 
+def test_request_replacement_creates_and_marks(conn):
+    db.request_replacement(conn, "vk-1", requested_by="emp42", now="T1")
+    got = db.get_account(conn, "vk-1")
+    assert got["request"] == "requested"
+    assert got["requested_by"] == "emp42"
+    assert [a["name"] for a in db.pending_requests(conn)] == ["vk-1"]
+
+
+def test_fulfill_request_sets_creds_and_queues_replace(conn):
+    db.request_replacement(conn, "vk-1", requested_by="emp42", now="T1")
+    n = db.fulfill_request(conn, "vk-1", "+79990000000", "newpass", now="T2")
+    assert n == 1
+    got = db.get_account(conn, "vk-1")
+    assert got["vk_login"] == "+79990000000"
+    assert got["vk_password"] == "newpass"
+    assert got["action"] == "replace"
+    assert got["request"] is None
+    assert db.pending_requests(conn) == []          # заявка снята
+    assert {a["name"] for a in db.pending_actions(conn)} == {"vk-1"}  # в очереди replace
+
+
+def test_fulfill_without_request_does_nothing(conn):
+    db.upsert_account(conn, acc("vk-1"), now="T1")   # есть, но заявки нет
+    n = db.fulfill_request(conn, "vk-1", "+7", "p", now="T2")
+    assert n == 0
+    assert db.get_account(conn, "vk-1")["action"] is None
+
+
+def test_migration_adds_columns_to_old_db(tmp_path):
+    import sqlite3
+    p = tmp_path / "old.db"
+    # старая схема без request/requested_by
+    c = sqlite3.connect(str(p))
+    c.execute("CREATE TABLE accounts (name TEXT PRIMARY KEY, status TEXT, updated_at TEXT)")
+    c.commit()
+    c.close()
+    # init должен добить колонки
+    with db.connect(p) as c:
+        db.request_replacement(c, "vk-1", requested_by="x", now="T1")
+        assert db.get_account(c, "vk-1")["request"] == "requested"
+
+
 def test_connect_creates_db_file(tmp_path):
     p = tmp_path / "sub" / "ads.db"
     with db.connect(p) as c:

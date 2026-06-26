@@ -32,18 +32,23 @@ INPUT_FIELDS = ("vk_login", "vk_password", "proxy", "action", "sheet")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (
-    name        TEXT PRIMARY KEY,
-    vk_login    TEXT,
-    vk_password TEXT,
-    proxy       TEXT,
-    cloud_id    TEXT,
-    profile_id  TEXT,
-    status      TEXT,
-    action      TEXT,
-    sheet       TEXT,
-    updated_at  TEXT
+    name         TEXT PRIMARY KEY,
+    vk_login     TEXT,
+    vk_password  TEXT,
+    proxy        TEXT,
+    cloud_id     TEXT,
+    profile_id   TEXT,
+    status       TEXT,
+    action       TEXT,
+    sheet        TEXT,
+    request      TEXT,   -- заявка на замену: 'requested' или NULL
+    requested_by TEXT,   -- кто запросил замену (chat_id/username)
+    updated_at   TEXT
 );
 """
+
+# Колонки, добавленные позже (для миграции старых БД).
+_LATER_COLUMNS = ("request", "requested_by")
 
 
 def _now() -> str:
@@ -76,6 +81,11 @@ def connect(db_path=None, timeout: float = 30):
 
 def init(conn) -> None:
     conn.executescript(SCHEMA)
+    # миграция: добить колонки, которых нет в старой БД
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(accounts)").fetchall()}
+    for col in _LATER_COLUMNS:
+        if col not in cols:
+            conn.execute(f"ALTER TABLE accounts ADD COLUMN {col} TEXT")
 
 
 def upsert_account(conn, account: dict, now: str | None = None) -> None:
@@ -142,3 +152,37 @@ def set_profile_id(conn, name: str, profile_id: str, now: str | None = None) -> 
 
 def clear_action(conn, name: str, now: str | None = None) -> None:
     _set_field(conn, name, "action", None, now)
+
+
+# --- конвейер замен (заявки) --------------------------------------------------
+
+def request_replacement(conn, name: str, requested_by: str | None = None,
+                        now: str | None = None) -> None:
+    """Сотрудник просит замену профиля по имени. Создаёт строку, если её нет."""
+    now = now or _now()
+    conn.execute("INSERT OR IGNORE INTO accounts (name, updated_at) VALUES (?, ?)", (name, now))
+    conn.execute(
+        "UPDATE accounts SET request='requested', requested_by=?, updated_at=? WHERE name=?",
+        (requested_by, now, name),
+    )
+
+
+def pending_requests(conn) -> list[dict]:
+    """Заявки на замену, ожидающие выдачи кредов (request='requested')."""
+    rows = conn.execute(
+        "SELECT * FROM accounts WHERE request='requested' ORDER BY name"
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def fulfill_request(conn, name: str, vk_login: str, vk_password: str,
+                    now: str | None = None) -> int:
+    """Выдающий вписывает новые креды под заявку: ставит логин/пароль и action='replace',
+    снимает заявку. Возвращает 1, если заявка была (и обновлена), иначе 0."""
+    now = now or _now()
+    cur = conn.execute(
+        "UPDATE accounts SET vk_login=?, vk_password=?, action='replace', "
+        "request=NULL, updated_at=? WHERE name=? AND request='requested'",
+        (vk_login, vk_password, now, name),
+    )
+    return cur.rowcount
