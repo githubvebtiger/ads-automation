@@ -136,6 +136,20 @@ def parse_request_names(text: str) -> list[str]:
     return [tok for tok in text.replace(",", " ").split() if tok.strip()]
 
 
+def parse_credential(text: str) -> dict | None:
+    """Одна пара `логин:пароль` (имя профиля не нужно — оно из заявки).
+    Возвращает {vk_login, vk_password} или None."""
+    for tok in text.replace("\t", " ").split():
+        if ":" in tok:
+            login, password = tok.split(":", 1)
+            login, password = login.strip(), password.strip()
+            if login and password:
+                vk_login = login if login.startswith("+") else (
+                    "+" + login if login.isdigit() else login)
+                return {"vk_login": vk_login, "vk_password": password}
+    return None
+
+
 def parse_fulfillments(text: str) -> list[dict]:
     """Выдача кредов: строки вида `имя_профиля логин:пароль`.
     Возвращает [{name, vk_login, vk_password}]. Нераспознанные строки пропускает."""
@@ -243,10 +257,32 @@ async def cmd_requests(update, context):
     if not reqs:
         await update.message.reply_text("Заявок на замену нет.")
         return
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+    buttons = [[InlineKeyboardButton(f"Выдать: {r['name']}", callback_data="fulfill:" + r["name"])]
+               for r in reqs]
     lines = [f"• {r['name']} (от {r.get('requested_by') or '—'})" for r in reqs]
-    context.user_data["awaiting"] = "fulfill"
+    context.user_data["awaiting"] = "fulfill"   # для пачки `имя логин:пароль`
     await update.message.reply_text(
-        "Заявки на замену:\n" + "\n".join(lines) + "\n\n" + FULFILL_HINT, parse_mode="Markdown")
+        "Заявки на замену:\n" + "\n".join(lines) +
+        "\n\nНажми «Выдать» у нужной и пришли только `логин:пароль`,\n"
+        "или пачкой строками `имя_профиля логин:пароль`.",
+        reply_markup=InlineKeyboardMarkup(buttons), parse_mode="Markdown")
+
+
+async def on_callback(update, context):
+    """Нажата кнопка «Выдать: <имя>» — просим только логин:пароль для этого профиля."""
+    q = update.callback_query
+    await q.answer()
+    data = q.data or ""
+    if not data.startswith("fulfill:"):
+        return
+    if _role(q.from_user.id) not in ("admin", "issuer"):
+        await q.message.reply_text("Выдача доступна админу/выдающему.")
+        return
+    name = data.split(":", 1)[1]
+    context.user_data["fulfill_target"] = name
+    context.user_data["awaiting"] = "fulfill_one"
+    await q.message.reply_text(f"Профиль {name}: пришлите `логин:пароль`", parse_mode="Markdown")
 
 
 async def _notify(context, chat_ids, text):
@@ -307,7 +343,35 @@ async def on_text(update, context):
                       f"Новые заявки на замену от {who}: {', '.join(names)}")
         return
 
-    # --- выдающий: выдача кредов под заявки ---
+    # --- выдающий: выдача кредов под конкретную заявку (после кнопки) ---
+    if awaiting == "fulfill_one":
+        context.user_data["awaiting"] = None
+        name = context.user_data.pop("fulfill_target", None)
+        if role not in ("admin", "issuer"):
+            await update.message.reply_text("Выдача доступна админу/выдающему.")
+            return
+        cred = parse_credential(text)
+        if not name or not cred:
+            await update.message.reply_text("Не понял креды. Формат: `логин:пароль`",
+                                            parse_mode="Markdown")
+            return
+
+        def _save():
+            with db.connect() as conn:
+                return db.fulfill_request(conn, name, cred["vk_login"], cred["vk_password"])
+
+        n = await asyncio.to_thread(_save)
+        if n:
+            await update.message.reply_text(
+                f"Выдано для {name}. Профиль пересоздастся и залогинится фоном.",
+                reply_markup=_menu_markup(role))
+        else:
+            await update.message.reply_text(
+                f"Заявка на «{name}» не найдена (возможно, уже выдана).",
+                reply_markup=_menu_markup(role))
+        return
+
+    # --- выдающий: выдача кредов под заявки (пачкой `имя логин:пароль`) ---
     if awaiting == "fulfill":
         context.user_data["awaiting"] = None
         if role not in ("admin", "issuer"):
@@ -378,7 +442,8 @@ async def _job_login(context):
 
 
 def main() -> None:
-    from telegram.ext import Application, CommandHandler, MessageHandler, filters
+    from telegram.ext import (Application, CallbackQueryHandler, CommandHandler,
+                              MessageHandler, filters)
 
     app = Application.builder().token(load_token()).build()
     app.add_handler(CommandHandler("start", cmd_start))
@@ -386,6 +451,7 @@ def main() -> None:
     app.add_handler(CommandHandler("status", cmd_status))
     app.add_handler(CommandHandler("apply", cmd_apply))
     app.add_handler(CommandHandler("requests", cmd_requests))
+    app.add_handler(CallbackQueryHandler(on_callback))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
 
     if app.job_queue is not None:

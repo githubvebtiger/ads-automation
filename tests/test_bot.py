@@ -137,6 +137,14 @@ def test_parse_fulfillments():
     ]
 
 
+def test_parse_credential():
+    assert bot.parse_credential("79990000000:newpass") == {
+        "vk_login": "+79990000000", "vk_password": "newpass"}
+    assert bot.parse_credential("  +7999:pw ") == {"vk_login": "+7999", "vk_password": "pw"}
+    assert bot.parse_credential("user@mail.com:pw")["vk_login"] == "user@mail.com"
+    assert bot.parse_credential("нет двоеточия") is None
+
+
 def test_parse_fulfillments_keeps_email_login():
     items = bot.parse_fulfillments("vk-1 user@mail.com:pw")
     assert items[0]["vk_login"] == "user@mail.com"   # не телефон — '+' не добавляем
