@@ -25,38 +25,48 @@ def _ready(conn, name, status="replaced", chat="555"):
         conn.execute("UPDATE accounts SET requested_chat=? WHERE name=?", (chat, name))
 
 
-def test_login_next_nothing_to_do(conn):
-    assert worker.login_next(conn, login_fn=lambda a: "logged_in") is None
+def test_login_batch_nothing_to_do(conn):
+    assert worker.login_batch(conn, login_fn=lambda a: "logged_in") == []
 
 
-def test_login_next_success_sets_status_and_notify(conn):
+def test_login_batch_success_sets_status_and_notify(conn):
     _ready(conn, "vk-1", status="replaced", chat="555")
-    res = worker.login_next(conn, login_fn=lambda a: "logged_in", now="T2")
-    assert res["name"] == "vk-1" and res["result"] == "logged_in"
-    assert res["notify"] == ("555", "✅ Замена готова: профиль vk-1 залогинен.")
+    res = worker.login_batch(conn, login_fn=lambda a: "logged_in", now="T2")
+    assert res[0]["name"] == "vk-1" and res[0]["result"] == "logged_in"
+    assert res[0]["notify"] == ("555", "✅ Замена готова: профиль vk-1 залогинен.")
     assert db.get_account(conn, "vk-1")["status"] == "logged_in"
 
 
-def test_login_next_no_notify_on_failure(conn):
+def test_login_batch_no_notify_on_failure(conn):
     _ready(conn, "vk-1", status="created", chat="555")
-    res = worker.login_next(conn, login_fn=lambda a: "failed", now="T2")
-    assert res["result"] == "failed"
-    assert res["notify"] is None
+    res = worker.login_batch(conn, login_fn=lambda a: "failed", now="T2")
+    assert res[0]["result"] == "failed" and res[0]["notify"] is None
     assert db.get_account(conn, "vk-1")["status"] == "failed"
 
 
-def test_login_next_no_notify_without_chat(conn):
+def test_login_batch_no_notify_without_chat(conn):
     _ready(conn, "vk-1", status="replaced", chat=None)
-    res = worker.login_next(conn, login_fn=lambda a: "logged_in", now="T2")
-    assert res["notify"] is None             # некого уведомлять
+    res = worker.login_batch(conn, login_fn=lambda a: "logged_in", now="T2")
+    assert res[0]["notify"] is None          # некого уведомлять
 
 
-def test_login_next_one_at_a_time(conn):
+def test_login_batch_respects_concurrency_limit(conn):
     _ready(conn, "vk-1", status="created", chat="1")
     _ready(conn, "vk-2", status="created", chat="2")
-    calls = []
-    worker.login_next(conn, login_fn=lambda a: calls.append(a["name"]) or "logged_in", now="T2")
-    assert len(calls) == 1                    # ровно один за вызов
+    _ready(conn, "vk-3", status="created", chat="3")
+    res = worker.login_batch(conn, login_fn=lambda a: "logged_in", concurrency=2, now="T2")
+    assert len(res) == 2                      # за волну — не больше concurrency
+
+
+def test_login_batch_error_isolated(conn):
+    _ready(conn, "vk-1", status="created", chat="1")
+
+    def boom(a):
+        raise RuntimeError("x")
+
+    res = worker.login_batch(conn, login_fn=boom, now="T2")
+    assert res[0]["result"].startswith("error: RuntimeError")
+    assert db.get_account(conn, "vk-1")["status"].startswith("error")
 
 
 def test_recreate_pending_runs_queue(conn):

@@ -11,6 +11,8 @@
 лениво (тянет Playwright) — чтобы login_next тестировался без тяжёлых зависимостей.
 """
 
+from concurrent.futures import ThreadPoolExecutor
+
 import db
 
 LOGIN_SUCCESS = ("logged_in", "already_logged_in")
@@ -22,21 +24,37 @@ def recreate_pending(conn, **kw):
     return sync_profiles.process_actions(conn, apply=True, **kw)
 
 
-def login_next(conn, login_fn, now=None) -> dict | None:
-    """Логинит ОДИН профиль из очереди ожидающих входа.
-
-    login_fn(account) -> строка результата (VkLoginResult.*). Пишет статус в БД.
-    Возвращает {name, result, notify} или None, если логинить некого.
-    notify = (chat_id, text) для финального уведомления заявителю, либо None.
-    """
-    candidates = db.accounts_needing_login(conn)
-    if not candidates:
-        return None
-    acc = candidates[0]
-    result = login_fn(acc)
-    db.set_status(conn, acc["name"], result, now)
-
-    notify = None
+def _notify_for(acc: dict, result: str):
     if result in LOGIN_SUCCESS and acc.get("requested_chat"):
-        notify = (acc["requested_chat"], f"✅ Замена готова: профиль {acc['name']} залогинен.")
-    return {"name": acc["name"], "result": result, "notify": notify}
+        return (acc["requested_chat"], f"✅ Замена готова: профиль {acc['name']} залогинен.")
+    return None
+
+
+def login_batch(conn, login_fn, concurrency: int = 1, now=None) -> list[dict]:
+    """Логинит до `concurrency` профилей из очереди ОДНОЙ волной (параллельно).
+
+    Профили независимы (свой аккаунт + прокси + отпечаток), поэтому общего лимита
+    VK между ними нет — ограничивает только время одного входа и ресурсы машины.
+    login_fn(account) -> строка результата (VkLoginResult.*). Статусы пишет в БД
+    (в этом потоке; сами входы — в пуле потоков). Возвращает [{name, result, notify}].
+    """
+    n = max(1, concurrency)
+    candidates = db.accounts_needing_login(conn)[:n]
+    if not candidates:
+        return []
+
+    def _one(acc):
+        try:
+            return acc, login_fn(acc)
+        except Exception as exc:  # сбой одного входа не роняет волну
+            return acc, f"error: {exc.__class__.__name__}: {exc}"
+
+    with ThreadPoolExecutor(max_workers=n) as ex:
+        pairs = list(ex.map(_one, candidates))
+
+    results = []
+    for acc, result in pairs:
+        db.set_status(conn, acc["name"], result, now)
+        results.append({"name": acc["name"], "result": result,
+                        "notify": _notify_for(acc, result)})
+    return results

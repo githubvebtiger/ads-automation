@@ -55,6 +55,9 @@ python batch_login.py     # все аккаунты с profile_id из accounts.
 | `VK_RESULTS_FILE` | файл со статусами (JSONL) | `logs/results.jsonl` |
 | `UNDETECTABLE_BASE_URL` | адрес Local API | `http://127.0.0.1:25325` |
 | `VK_SOURCE` | источник аккаунтов: `json`, `sheet` или `db` | `json` |
+| `VK_RECREATE_INTERVAL` | частота пересоздания профилей воркером (с) | `120` |
+| `VK_LOGIN_INTERVAL` | частота волн логина воркером (с) | `60` |
+| `VK_LOGIN_CONCURRENCY` | сколько профилей логинить параллельно (по RAM VPS) | `1` |
 
 ### Источник Google Sheets (`VK_SOURCE=sheet`)
 

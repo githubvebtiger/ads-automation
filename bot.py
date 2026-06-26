@@ -20,9 +20,12 @@ from pathlib import Path
 import db
 import worker
 
-# Интервалы фонового воркера (сек).
+# Фоновый воркер (сек / параллельность).
 RECREATE_INTERVAL = int(os.environ.get("VK_RECREATE_INTERVAL", "120"))   # пересоздание профилей
-LOGIN_INTERVAL = int(os.environ.get("VK_LOGIN_INTERVAL", "600"))         # логин по одному (rate-limit)
+LOGIN_INTERVAL = int(os.environ.get("VK_LOGIN_INTERVAL", "60"))          # частота волн логина
+# Профили независимы (свой аккаунт+прокси) — общего лимита VK нет; ограничивают
+# только время входа и RAM/CPU VPS. На «Старт» (4 ГБ) держим 1.
+LOGIN_CONCURRENCY = int(os.environ.get("VK_LOGIN_CONCURRENCY", "1"))
 
 TOKEN_FILE = Path(__file__).parent / "telegram-token.txt"
 ADMINS_FILE = Path(__file__).parent / "telegram-admins.txt"
@@ -421,24 +424,26 @@ async def _job_recreate(context):
 
 
 async def _job_login(context):
-    """Редко (с интервалом): залогинить ОДИН готовый профиль и уведомить заявителя."""
+    """Логинит волну готовых профилей (до LOGIN_CONCURRENCY параллельно) и шлёт уведомления."""
     import main  # лениво (тянет Playwright)
 
     def run():
         with db.connect() as conn:
-            return worker.login_next(conn, login_fn=main.login_account)
+            return worker.login_batch(conn, login_fn=main.login_account,
+                                      concurrency=LOGIN_CONCURRENCY)
     try:
         async with _worker_lock:
-            res = await asyncio.to_thread(run)
+            results = await asyncio.to_thread(run)
     except Exception as exc:
         print("job login error:", exc)
         return
-    if res and res.get("notify"):
-        chat, text = res["notify"]
-        try:
-            await context.bot.send_message(int(chat), text)
-        except Exception:
-            pass
+    for res in results or []:
+        if res.get("notify"):
+            chat, text = res["notify"]
+            try:
+                await context.bot.send_message(int(chat), text)
+            except Exception:
+                pass
 
 
 def main() -> None:
@@ -457,7 +462,8 @@ def main() -> None:
     if app.job_queue is not None:
         app.job_queue.run_repeating(_job_recreate, interval=RECREATE_INTERVAL, first=10)
         app.job_queue.run_repeating(_job_login, interval=LOGIN_INTERVAL, first=20)
-        print(f"Воркер: пересоздание каждые {RECREATE_INTERVAL}s, логин каждые {LOGIN_INTERVAL}s")
+        print(f"Воркер: пересоздание каждые {RECREATE_INTERVAL}s, "
+              f"логин волнами каждые {LOGIN_INTERVAL}s по {LOGIN_CONCURRENCY} параллельно")
     else:
         print("ВНИМАНИЕ: job_queue недоступен — установи python-telegram-bot[job-queue]. "
               "Фоновый воркер НЕ запущен (бот работает, авто-логина нет).")
