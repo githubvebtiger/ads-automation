@@ -126,6 +126,32 @@ def test_fulfill_without_request_does_nothing(conn):
     assert db.get_account(conn, "vk-1")["action"] is None
 
 
+def test_request_sets_stage_and_chat(conn):
+    db.request_replacement(conn, "vk-1", requested_by="vasya", requested_chat="555", now="T1")
+    got = db.get_account(conn, "vk-1")
+    assert got["status"] == "requested"
+    assert got["requested_chat"] == "555"
+
+
+def test_fulfill_sets_fulfilled_stage(conn):
+    db.request_replacement(conn, "vk-1", requested_by="v", requested_chat="555", now="T1")
+    db.fulfill_request(conn, "vk-1", "+7", "p", now="T2")
+    assert db.get_account(conn, "vk-1")["status"] == "fulfilled"
+
+
+def test_accounts_needing_login(conn):
+    db.upsert_account(conn, acc("vk-created"), now="T1")
+    db.set_status(conn, "vk-created", "created", now="T2")
+    db.upsert_account(conn, acc("vk-replaced"), now="T1")
+    db.set_status(conn, "vk-replaced", "replaced", now="T2")
+    db.upsert_account(conn, acc("vk-done"), now="T1")
+    db.set_status(conn, "vk-done", "logged_in", now="T2")
+    db.upsert_account(conn, acc("vk-queued", action="replace"), now="T1")
+    db.set_status(conn, "vk-queued", "created", now="T2")   # ещё в очереди action — пропустить
+    names = {a["name"] for a in db.accounts_needing_login(conn)}
+    assert names == {"vk-created", "vk-replaced"}           # done и queued исключены
+
+
 def test_migration_adds_columns_to_old_db(tmp_path):
     import sqlite3
     p = tmp_path / "old.db"

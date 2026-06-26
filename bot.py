@@ -291,7 +291,8 @@ async def on_text(update, context):
         def _save():
             with db.connect() as conn:
                 for n in names:
-                    db.request_replacement(conn, n, requested_by=who)
+                    db.request_replacement(conn, n, requested_by=who,
+                                           requested_chat=str(chat_id))
 
         await asyncio.to_thread(_save)
         await update.message.reply_text(

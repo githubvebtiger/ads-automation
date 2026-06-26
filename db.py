@@ -42,13 +42,18 @@ CREATE TABLE IF NOT EXISTS accounts (
     action       TEXT,
     sheet        TEXT,
     request      TEXT,   -- заявка на замену: 'requested' или NULL
-    requested_by TEXT,   -- кто запросил замену (chat_id/username)
+    requested_by TEXT,   -- кто запросил замену (username для отображения)
+    requested_chat TEXT, -- chat_id заявителя (для финального уведомления)
     updated_at   TEXT
 );
 """
 
 # Колонки, добавленные позже (для миграции старых БД).
-_LATER_COLUMNS = ("request", "requested_by")
+_LATER_COLUMNS = ("request", "requested_by", "requested_chat")
+
+# Статусы «профиль пересоздан/создан, но ещё не залогинен» (кандидаты на вход).
+NEEDS_LOGIN_STATUSES = ("created", "replaced",
+                        "created_no_cloud_id", "replaced_no_cloud_id")
 
 
 def _now() -> str:
@@ -157,13 +162,15 @@ def clear_action(conn, name: str, now: str | None = None) -> None:
 # --- конвейер замен (заявки) --------------------------------------------------
 
 def request_replacement(conn, name: str, requested_by: str | None = None,
-                        now: str | None = None) -> None:
-    """Сотрудник просит замену профиля по имени. Создаёт строку, если её нет."""
+                        requested_chat: str | None = None, now: str | None = None) -> None:
+    """Сотрудник просит замену профиля по имени. Создаёт строку, если её нет.
+    requested_chat — chat_id заявителя для финального уведомления."""
     now = now or _now()
     conn.execute("INSERT OR IGNORE INTO accounts (name, updated_at) VALUES (?, ?)", (name, now))
     conn.execute(
-        "UPDATE accounts SET request='requested', requested_by=?, updated_at=? WHERE name=?",
-        (requested_by, now, name),
+        "UPDATE accounts SET request='requested', requested_by=?, requested_chat=?, "
+        "status='requested', updated_at=? WHERE name=?",
+        (requested_by, requested_chat, now, name),
     )
 
 
@@ -182,7 +189,18 @@ def fulfill_request(conn, name: str, vk_login: str, vk_password: str,
     now = now or _now()
     cur = conn.execute(
         "UPDATE accounts SET vk_login=?, vk_password=?, action='replace', "
-        "request=NULL, updated_at=? WHERE name=? AND request='requested'",
+        "request=NULL, status='fulfilled', updated_at=? WHERE name=? AND request='requested'",
         (vk_login, vk_password, now, name),
     )
     return cur.rowcount
+
+
+def accounts_needing_login(conn) -> list[dict]:
+    """Профили, пересозданные/созданные, но ещё не залогиненные (кандидаты на вход)."""
+    placeholders = ",".join("?" * len(NEEDS_LOGIN_STATUSES))
+    rows = conn.execute(
+        f"SELECT * FROM accounts WHERE status IN ({placeholders}) "
+        f"AND (action IS NULL OR action='') ORDER BY updated_at",
+        NEEDS_LOGIN_STATUSES,
+    ).fetchall()
+    return [dict(r) for r in rows]
