@@ -1,8 +1,11 @@
 """Тесты чистой логики бота — без python-telegram-bot и сети."""
 
+import sqlite3
+
 import pytest
 
 import bot
+import db
 
 
 # --- load_token ---------------------------------------------------------------
@@ -64,6 +67,51 @@ def test_is_admin():
 
 
 # --- summarize ----------------------------------------------------------------
+
+def test_parse_accounts_tab_format():
+    text = "393270083106:b6P5q7\t:\t146.185.238.233:11223:y5PFSLZ6:QcSYZ3"
+    accs = bot.parse_accounts(text)
+    assert len(accs) == 1
+    a = accs[0]
+    assert a["name"] == "vk-393270083106"
+    assert a["vk_login"] == "+393270083106"
+    assert a["vk_password"] == "b6P5q7"
+    assert a["proxy"] == "146.185.238.233:11223:y5PFSLZ6:QcSYZ3"
+    assert a["action"] == "create"
+
+
+def test_parse_accounts_space_and_plus_and_multiline():
+    text = "+79990000000:pass1 1.2.3.4:11223:u:p\n66986180740:pass2 5.6.7.8:11223:u2:p2"
+    accs = bot.parse_accounts(text)
+    assert [a["name"] for a in accs] == ["vk-79990000000", "vk-66986180740"]
+    assert accs[0]["vk_login"] == "+79990000000"      # + сохранён
+
+
+def test_parse_accounts_skips_garbage_and_handles_no_proxy():
+    text = "мусор без двоеточия\n79991112222:onlypass"
+    accs = bot.parse_accounts(text)
+    assert len(accs) == 1
+    assert accs[0]["name"] == "vk-79991112222"
+    assert accs[0]["proxy"] == ""                      # прокси нет — пусто
+
+
+def test_parse_accounts_sets_sheet():
+    accs = bot.parse_accounts("79990000000:p 1.2.3.4:1:u:pw", sheet="bot:vasya")
+    assert accs[0]["sheet"] == "bot:vasya"
+
+
+def test_save_accounts_queues_create():
+    c = sqlite3.connect(":memory:")
+    c.row_factory = sqlite3.Row
+    db.init(c)
+    accs = bot.parse_accounts("79990000000:p 1.2.3.4:1:u:pw", sheet="bot:v")
+    n = bot.save_accounts(c, accs, now="T1")
+    assert n == 1
+    pend = db.pending_actions(c)
+    assert len(pend) == 1 and pend[0]["action"] == "create"
+    assert pend[0]["name"] == "vk-79990000000"
+    c.close()
+
 
 def test_summarize_counts():
     accounts = [
