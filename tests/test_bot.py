@@ -113,6 +113,35 @@ def test_save_accounts_queues_create():
     c.close()
 
 
+def test_role_of_priority():
+    admins, issuers, users = {1}, {2}, {3}
+    assert bot.role_of(1, admins, issuers, users) == "admin"
+    assert bot.role_of(2, admins, issuers, users) == "issuer"
+    assert bot.role_of(3, admins, issuers, users) == "user"
+    assert bot.role_of(9, admins, issuers, users) is None
+    # админ важнее, даже если он же в users
+    assert bot.role_of(1, {1}, set(), {1}) == "admin"
+
+
+def test_parse_request_names():
+    assert bot.parse_request_names("vk-1 vk-2, vk-3\nvk-4") == ["vk-1", "vk-2", "vk-3", "vk-4"]
+    assert bot.parse_request_names("   ") == []
+
+
+def test_parse_fulfillments():
+    text = "vk-1 79990000000:newpass\nvk-2  +79991112222:pw2\nмусор"
+    items = bot.parse_fulfillments(text)
+    assert items == [
+        {"name": "vk-1", "vk_login": "+79990000000", "vk_password": "newpass"},
+        {"name": "vk-2", "vk_login": "+79991112222", "vk_password": "pw2"},
+    ]
+
+
+def test_parse_fulfillments_keeps_email_login():
+    items = bot.parse_fulfillments("vk-1 user@mail.com:pw")
+    assert items[0]["vk_login"] == "user@mail.com"   # не телефон — '+' не добавляем
+
+
 def test_summarize_counts():
     accounts = [
         {"status": "logged_in", "action": ""},

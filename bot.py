@@ -12,6 +12,7 @@
 логику (роли, сводка) можно было тестировать без установленного пакета.
 """
 
+import asyncio
 import os
 from collections import Counter
 from pathlib import Path
@@ -20,6 +21,8 @@ import db
 
 TOKEN_FILE = Path(__file__).parent / "telegram-token.txt"
 ADMINS_FILE = Path(__file__).parent / "telegram-admins.txt"
+ISSUERS_FILE = Path(__file__).parent / "telegram-issuers.txt"
+USERS_FILE = Path(__file__).parent / "telegram-users.txt"
 
 
 def load_token(explicit: str | None = None) -> str:
@@ -36,14 +39,13 @@ def load_token(explicit: str | None = None) -> str:
     )
 
 
-def admin_ids(env_value: str | None = None) -> set[int]:
-    """Множество chat_id админов: явный аргумент → TELEGRAM_ADMINS → telegram-admins.txt.
-    Источник — строка с id через запятую/точку с запятой/перенос строки."""
-    if env_value is None:
-        env_value = os.environ.get("TELEGRAM_ADMINS")
-        if not env_value and ADMINS_FILE.exists():
-            env_value = ADMINS_FILE.read_text(encoding="utf-8")
-    raw = env_value or ""
+def _load_ids(env_name: str, file_path: Path, explicit: str | None = None) -> set[int]:
+    """Множество chat_id: явный аргумент → env → файл. Разделители — ,/;/перенос строки."""
+    if explicit is None:
+        explicit = os.environ.get(env_name)
+        if not explicit and file_path.exists():
+            explicit = file_path.read_text(encoding="utf-8")
+    raw = explicit or ""
     ids = set()
     for part in raw.replace(";", ",").replace("\n", ",").split(","):
         part = part.strip()
@@ -52,8 +54,32 @@ def admin_ids(env_value: str | None = None) -> set[int]:
     return ids
 
 
+def admin_ids(env_value: str | None = None) -> set[int]:
+    return _load_ids("TELEGRAM_ADMINS", ADMINS_FILE, env_value)
+
+
+def issuer_ids(env_value: str | None = None) -> set[int]:
+    return _load_ids("TELEGRAM_ISSUERS", ISSUERS_FILE, env_value)
+
+
+def user_ids(env_value: str | None = None) -> set[int]:
+    return _load_ids("TELEGRAM_USERS", USERS_FILE, env_value)
+
+
 def is_admin(chat_id, admins: set[int]) -> bool:
     return int(chat_id) in admins
+
+
+def role_of(chat_id, admins: set[int], issuers: set[int], users: set[int]) -> str | None:
+    """Роль по приоритету: admin → issuer → user → None (нет доступа)."""
+    cid = int(chat_id)
+    if cid in admins:
+        return "admin"
+    if cid in issuers:
+        return "issuer"
+    if cid in users:
+        return "user"
+    return None
 
 
 def summarize(accounts: list[dict]) -> str:
@@ -100,50 +126,98 @@ def save_accounts(conn, accounts: list[dict], now=None) -> int:
     return len(accounts)
 
 
-# --- кнопки меню --------------------------------------------------------------
+def parse_request_names(text: str) -> list[str]:
+    """Имена профилей из сообщения сотрудника (через пробел/запятую/перенос строки)."""
+    return [tok for tok in text.replace(",", " ").split() if tok.strip()]
+
+
+def parse_fulfillments(text: str) -> list[dict]:
+    """Выдача кредов: строки вида `имя_профиля логин:пароль`.
+    Возвращает [{name, vk_login, vk_password}]. Нераспознанные строки пропускает."""
+    items = []
+    for line in text.splitlines():
+        parts = [p for p in line.replace("\t", " ").split() if p and p != ":"]
+        if len(parts) < 2 or ":" not in parts[1]:
+            continue
+        name = parts[0].strip()
+        login, password = parts[1].split(":", 1)
+        login, password = login.strip(), password.strip()
+        if not name or not login or not password:
+            continue
+        vk_login = login if login.startswith("+") else ("+" + login if login.isdigit() else login)
+        items.append({"name": name, "vk_login": vk_login, "vk_password": password})
+    return items
+
+
+# --- кнопки меню (по ролям) ---------------------------------------------------
 
 BTN_STATUS = "📊 Статус"
-BTN_ADD = "➕ Добавить аккаунты"
 BTN_APPLY = "🔄 Применить замены"
+BTN_REQUEST = "🔁 Запросить замену"
+BTN_REQUESTS = "📥 Заявки"
 
-ADD_HINT = ("Пришлите аккаунты, по одному в строке:\n"
-            "`логин:пароль  ip:порт:proxy_user:proxy_pass`\n"
-            "Например:\n`79990000000:passWord  1.2.3.4:11223:puser:ppass`")
+REQUEST_HINT = ("Пришлите имена профилей, которым нужна замена "
+                "(через пробел/запятую/с новой строки). Например:\n`vk-79990000000 vk-79991112222`")
+FULFILL_HINT = ("Выдайте креды строками `имя_профиля логин:пароль`. Например:\n"
+                "`vk-79990000000 79990000000:newPass`")
 
 
-def _menu_markup():
+def _role(chat_id) -> str | None:
+    return role_of(chat_id, admin_ids(), issuer_ids(), user_ids())
+
+
+def _menu_markup(role: str | None):
     from telegram import ReplyKeyboardMarkup
-    return ReplyKeyboardMarkup(
-        [[BTN_STATUS], [BTN_ADD], [BTN_APPLY]], resize_keyboard=True)
+    if role == "admin":
+        rows = [[BTN_STATUS], [BTN_REQUESTS], [BTN_REQUEST], [BTN_APPLY]]
+    elif role == "issuer":
+        rows = [[BTN_REQUESTS]]
+    elif role == "user":
+        rows = [[BTN_REQUEST]]
+    else:
+        rows = [["/whoami"]]
+    return ReplyKeyboardMarkup(rows, resize_keyboard=True)
 
 
 # --- Telegram-хендлеры (тонкая обёртка над чистой логикой) ---------------------
 
 async def cmd_start(update, context):
+    role = _role(update.effective_chat.id)
+    hello = {"admin": "Вы админ.", "issuer": "Вы выдающий.", "user": "Вы сотрудник."}.get(
+        role, "Доступ не настроен — сообщите админу свой chat_id.")
     await update.message.reply_text(
-        f"Меню. Ваш chat_id: {update.effective_chat.id}", reply_markup=_menu_markup())
+        f"{hello}\nВаш chat_id: {update.effective_chat.id}", reply_markup=_menu_markup(role))
 
 
 async def cmd_whoami(update, context):
     await update.message.reply_text(f"Ваш chat_id: {update.effective_chat.id}")
 
 
-async def cmd_status(update, context):
-    if not is_admin(update.effective_chat.id, admin_ids()):
-        await update.message.reply_text("Команда доступна только админу.")
-        return
+def _db_list_accounts():
     with db.connect() as conn:
-        accounts = db.list_accounts(conn)
+        return db.list_accounts(conn)
+
+
+def _db_pending_requests():
+    with db.connect() as conn:
+        return db.pending_requests(conn)
+
+
+async def cmd_status(update, context):
+    if _role(update.effective_chat.id) not in ("admin", "issuer"):
+        await update.message.reply_text("Команда доступна админу/выдающему.")
+        return
+    accounts = await asyncio.to_thread(_db_list_accounts)
     await update.message.reply_text(summarize(accounts))
 
 
 async def cmd_apply(update, context):
     import asyncio
     import sync_profiles
-    if not is_admin(update.effective_chat.id, admin_ids()):
+    if _role(update.effective_chat.id) != "admin":
         await update.message.reply_text("Команда доступна только админу.")
         return
-    await update.message.reply_text("Применяю замены (создание/удаление профилей)…")
+    await update.message.reply_text("Применяю замены (пересоздание профилей)…")
 
     def run():
         with db.connect() as conn:
@@ -155,40 +229,106 @@ async def cmd_apply(update, context):
     await update.message.reply_text("Готово: " + summary)
 
 
+async def cmd_requests(update, context):
+    """Выдающий/админ: список заявок + перевод в режим выдачи кредов."""
+    if _role(update.effective_chat.id) not in ("admin", "issuer"):
+        await update.message.reply_text("Команда доступна админу/выдающему.")
+        return
+    reqs = await asyncio.to_thread(_db_pending_requests)
+    if not reqs:
+        await update.message.reply_text("Заявок на замену нет.")
+        return
+    lines = [f"• {r['name']} (от {r.get('requested_by') or '—'})" for r in reqs]
+    context.user_data["awaiting"] = "fulfill"
+    await update.message.reply_text(
+        "Заявки на замену:\n" + "\n".join(lines) + "\n\n" + FULFILL_HINT, parse_mode="Markdown")
+
+
+async def _notify(context, chat_ids, text):
+    for cid in chat_ids:
+        try:
+            await context.bot.send_message(cid, text)
+        except Exception:
+            pass  # уведомление не должно ронять обработку
+
+
 async def on_text(update, context):
     text = (update.message.text or "").strip()
     chat_id = update.effective_chat.id
+    role = _role(chat_id)
+    who = update.effective_user.username or str(chat_id)
 
+    # --- кнопки --- (любая кнопка прерывает незавершённый ввод)
+    if text in (BTN_STATUS, BTN_APPLY, BTN_REQUESTS, BTN_REQUEST):
+        context.user_data["awaiting"] = None
     if text == BTN_STATUS:
         return await cmd_status(update, context)
     if text == BTN_APPLY:
         return await cmd_apply(update, context)
-    if text == BTN_ADD:
-        if not is_admin(chat_id, admin_ids()):
-            await update.message.reply_text("Добавление пока доступно только админу.")
+    if text == BTN_REQUESTS:
+        return await cmd_requests(update, context)
+    if text == BTN_REQUEST:
+        if role not in ("admin", "issuer", "user"):
+            await update.message.reply_text("Доступ не настроен — сообщите админу свой chat_id.")
             return
-        context.user_data["awaiting"] = "accounts"
-        await update.message.reply_text(ADD_HINT, parse_mode="Markdown")
+        context.user_data["awaiting"] = "request"
+        await update.message.reply_text(REQUEST_HINT, parse_mode="Markdown")
         return
 
-    if context.user_data.get("awaiting") == "accounts":
+    awaiting = context.user_data.get("awaiting")
+
+    # --- сотрудник: запрос замены по именам ---
+    if awaiting == "request":
         context.user_data["awaiting"] = None
-        if not is_admin(chat_id, admin_ids()):
-            await update.message.reply_text("Добавление пока доступно только админу.")
+        if role not in ("admin", "issuer", "user"):       # перепроверка роли на сабмите
+            await update.message.reply_text("Доступ не настроен.")
             return
-        who = update.effective_user.username or str(chat_id)
-        accounts = parse_accounts(text, sheet=f"bot:{who}")
-        if not accounts:
-            await update.message.reply_text("Не разобрал ни одной строки.\n" + ADD_HINT,
-                                            parse_mode="Markdown")
+        names = parse_request_names(text)
+        if not names:
+            await update.message.reply_text("Не понял имена.\n" + REQUEST_HINT, parse_mode="Markdown")
             return
-        with db.connect() as conn:
-            save_accounts(conn, accounts)
-        names = "\n".join("• " + a["name"] for a in accounts[:15])
-        more = "" if len(accounts) <= 15 else f"\n… и ещё {len(accounts) - 15}"
+
+        def _save():
+            with db.connect() as conn:
+                for n in names:
+                    db.request_replacement(conn, n, requested_by=who)
+
+        await asyncio.to_thread(_save)
         await update.message.reply_text(
-            f"В очередь на создание добавлено: {len(accounts)}\n{names}{more}\n\n"
-            f"Нажми «{BTN_APPLY}», чтобы создать профили.", reply_markup=_menu_markup())
+            f"Заявки приняты: {len(names)}\n" + "\n".join("• " + n for n in names),
+            reply_markup=_menu_markup(role))
+        await _notify(context, issuer_ids() | admin_ids(),
+                      f"Новые заявки на замену от {who}: {', '.join(names)}")
+        return
+
+    # --- выдающий: выдача кредов под заявки ---
+    if awaiting == "fulfill":
+        context.user_data["awaiting"] = None
+        if role not in ("admin", "issuer"):
+            await update.message.reply_text("Выдача доступна админу/выдающему.")
+            return
+        items = parse_fulfillments(text)
+        if not items:
+            await update.message.reply_text("Не разобрал.\n" + FULFILL_HINT, parse_mode="Markdown")
+            return
+
+        def _save():
+            done, missing = [], []
+            with db.connect() as conn:
+                for it in items:
+                    n = db.fulfill_request(conn, it["name"], it["vk_login"], it["vk_password"])
+                    (done if n else missing).append(it["name"])
+            return done, missing
+
+        done, missing = await asyncio.to_thread(_save)
+        lines_in = len([ln for ln in text.splitlines() if ln.strip()])
+        msg = f"Выдано: {len(done)}"
+        if missing:
+            msg += f"\nНе найдено заявок: {', '.join(missing)}"
+        if len(items) < lines_in:
+            msg += f"\nНе разобрано строк: {lines_in - len(items)} (формат `имя логин:пароль`)"
+        await update.message.reply_text(msg + f"\n\nНажми «{BTN_APPLY}», чтобы применить.",
+                                        reply_markup=_menu_markup(role))
         return
 
     await cmd_start(update, context)
@@ -198,9 +338,11 @@ def main() -> None:
     from telegram.ext import Application, CommandHandler, MessageHandler, filters
 
     app = Application.builder().token(load_token()).build()
-    app.add_handler(CommandHandler(["start", "whoami"], cmd_start))
+    app.add_handler(CommandHandler("start", cmd_start))
+    app.add_handler(CommandHandler("whoami", cmd_whoami))
     app.add_handler(CommandHandler("status", cmd_status))
     app.add_handler(CommandHandler("apply", cmd_apply))
+    app.add_handler(CommandHandler("requests", cmd_requests))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
     print("Бот запущен (polling). Ctrl+C для остановки.")
     app.run_polling()
