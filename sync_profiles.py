@@ -21,6 +21,9 @@ import sheets
 import undetectable
 
 PROXY_TYPE = os.environ.get("VK_PROXY_TYPE", "http")
+# Облачная группа для НОВЫХ профилей (create). Пусто = оставить локальным (без tocloud).
+# При replace группа берётся со старого профиля (getinfo), не отсюда.
+CLOUD_GROUP = os.environ.get("VK_CLOUD_GROUP") or None
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -40,11 +43,13 @@ def ingest(conn, accounts, now=None) -> int:
 
 
 def _do_create(acc, create_profile, to_cloud, get_profile, proxy_type,
-               proxy_override: str | None = None) -> str | None:
-    """Создаёт профиль с прокси, отправляет в облако, возвращает cloud_id.
+               proxy_override: str | None = None,
+               cloud_group: str | None = None) -> str | None:
+    """Создаёт профиль с прокси; если задана cloud_group — отправляет в неё.
 
-    proxy_override (готовая строка type://host:port:login:pass) важнее поля БД —
-    используется при replace, чтобы сохранить прокси старого профиля.
+    proxy_override (строка type://host:port:login:pass) важнее поля БД —
+    при replace сохраняет прокси старого профиля. Без cloud_group в облако НЕ
+    отправляем (профиль остаётся локальным) — иначе Undetectable даёт 'Unknown group'.
     """
     config = {"name": acc["name"], "os": "Windows", "browser": "Chrome"}
     if proxy_override:
@@ -52,7 +57,8 @@ def _do_create(acc, create_profile, to_cloud, get_profile, proxy_type,
     elif acc.get("proxy"):
         config["proxy"] = f"{proxy_type}://{acc['proxy']}"
     pid = create_profile(config)
-    to_cloud([pid])
+    if cloud_group:
+        to_cloud([pid], group=cloud_group)
     return (get_profile(pid) or {}).get("cloud_id")
 
 
@@ -75,8 +81,8 @@ def process_actions(conn, *, apply: bool = False, now=None,
                     get_profile=undetectable.get_profile,
                     find_by_name=undetectable.find_profiles_by_name,
                     stop_profile=undetectable.stop_profile,
-                    get_proxy=undetectable.get_profile_proxy,
-                    proxy_type=PROXY_TYPE) -> list[dict]:
+                    get_info=undetectable.get_profile_info,
+                    proxy_type=PROXY_TYPE, cloud_group=CLOUD_GROUP) -> list[dict]:
     """Обрабатывает очередь action из БД. apply=False — только показать (dry-run).
 
     Ошибка по одному аккаунту не роняет остальные (пишется в status).
@@ -101,14 +107,17 @@ def process_actions(conn, *, apply: bool = False, now=None,
                 # затем удалить его. Если create упадёт — action НЕ очистится
                 # (следующий прогон до-создаст; само-восстановление).
                 proxy_override = None
+                group = cloud_group
                 if action == "replace":
                     matches = find_by_name(name)
                     if matches:
-                        proxy_override = get_proxy(str(matches[0].get("id")))
+                        info = get_info(str(matches[0].get("id"))) or {}
+                        proxy_override = info.get("proxy") or None
+                        group = info.get("cloud_group") or cloud_group   # та же группа, что у старого
                     _do_delete(acc, find_by_name, stop_profile, delete_by_name,
                                ignore_missing=True)
                 cid = _do_create(acc, create_profile, to_cloud, get_profile, proxy_type,
-                                 proxy_override=proxy_override)
+                                 proxy_override=proxy_override, cloud_group=group)
                 if cid:
                     db.set_cloud_id(conn, name, cid, now)
                 res = "created" if action == "create" else "replaced"

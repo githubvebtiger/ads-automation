@@ -58,6 +58,8 @@ python batch_login.py     # все аккаунты с profile_id из accounts.
 | `VK_RECREATE_INTERVAL` | частота пересоздания профилей воркером (с) | `120` |
 | `VK_LOGIN_INTERVAL` | частота волн логина воркером (с) | `60` |
 | `VK_LOGIN_CONCURRENCY` | сколько профилей логинить параллельно (по RAM VPS) | `1` |
+| `VK_CLOUD_GROUP` | облачная группа для НОВЫХ профилей (пусто = оставить локальным) | — |
+| `VK_PROXY_TYPE` | тип прокси при создании профиля | `http` |
 
 ### Источник Google Sheets (`VK_SOURCE=sheet`)
 

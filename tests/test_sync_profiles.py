@@ -54,10 +54,11 @@ def test_dry_run_does_not_execute_or_clear(conn):
 def test_create_sets_cloud_id_and_clears_action(conn):
     db.upsert_account(conn, acc("vk-1", action="create"), now="T1")
     created = {}
+    cloud_calls = []
     res = sp.process_actions(
-        conn, apply=True, now="T2",
+        conn, apply=True, now="T2", cloud_group="GroupX",
         create_profile=lambda cfg: created.update(cfg) or "PID",
-        to_cloud=lambda ids: None,
+        to_cloud=lambda ids, group=None: cloud_calls.append((ids, group)),
         get_profile=lambda pid: {"cloud_id": "CID-1"},
     )
     assert res[0]["result"] == "created"
@@ -66,6 +67,19 @@ def test_create_sets_cloud_id_and_clears_action(conn):
     assert got["status"] == "created"
     assert got["action"] is None
     assert created["proxy"] == "http://1.2.3.4:11223:u:pw"   # прокси с типом
+    assert cloud_calls == [(["PID"], "GroupX")]              # отправлен в заданную группу
+
+
+def test_create_without_group_stays_local(conn):
+    db.upsert_account(conn, acc("vk-1", action="create"), now="T1")
+    cloud_calls = []
+    sp.process_actions(
+        conn, apply=True, now="T2",                          # cloud_group по умолчанию None
+        create_profile=lambda cfg: "PID",
+        to_cloud=lambda ids, group=None: cloud_calls.append(group),
+        get_profile=lambda pid: {"cloud_id": "CID"},
+    )
+    assert cloud_calls == []                                  # без группы в облако не шлём
 
 
 # --- delete (со стопом запущенного) -------------------------------------------
@@ -105,14 +119,15 @@ def test_replace_reuses_old_profile_proxy(conn):
     res = sp.process_actions(
         conn, apply=True, now="T2",
         find_by_name=lambda name: [{"id": "OLD", "status": "Available"}],
-        get_proxy=lambda pid: "http://9.9.9.9:11223:pu:pp",   # прокси старого профиля
+        # getinfo старого профиля: и прокси, и его облачная группа
+        get_info=lambda pid: {"proxy": "http://9.9.9.9:11223:pu:pp", "cloud_group": "GroupA"},
         stop_profile=lambda pid: None,
         delete_by_name=lambda name, confirm=False: seq.append("del"),
         create_profile=lambda cfg: (seq.append("create"), created.update(cfg), "PID")[2],
-        to_cloud=lambda ids: None,
+        to_cloud=lambda ids, group=None: seq.append(("cloud", group)),
         get_profile=lambda pid: {"cloud_id": "CID-2"},
     )
-    assert seq == ["del", "create"]
+    assert seq == ["del", "create", ("cloud", "GroupA")]      # та же группа, что у старого
     assert res[0]["result"] == "replaced"
     assert created["proxy"] == "http://9.9.9.9:11223:pu:pp"   # прокси сохранён со старого
     assert db.get_account(conn, "vk-1")["cloud_id"] == "CID-2"
@@ -125,13 +140,13 @@ def test_replace_missing_old_profile_falls_back_to_db_proxy(conn):
     sp.process_actions(
         conn, apply=True, now="T2",
         find_by_name=lambda name: [],                    # старого профиля нет
-        get_proxy=lambda pid: None,
+        get_info=lambda pid: {},
         delete_by_name=lambda *a, **k: seq.append("del"),
         create_profile=lambda cfg: (seq.append("create"), created.update(cfg), "PID")[2],
-        to_cloud=lambda ids: None,
+        to_cloud=lambda ids, group=None: seq.append("cloud"),
         get_profile=lambda pid: {"cloud_id": "CID"},
     )
-    assert seq == ["create"]                              # delete пропущен, create есть
+    assert seq == ["create"]                              # delete пропущен; в облако не шлём (нет группы)
     assert created["proxy"] == "http://1.2.3.4:11223:u:pw"  # фолбэк на прокси из БД
 
 
@@ -148,7 +163,7 @@ def test_error_isolated_per_account(conn):
 
     res = sp.process_actions(conn, apply=True, now="T2",
                              create_profile=create,
-                             to_cloud=lambda ids: None,
+                             to_cloud=lambda ids, group=None: None,
                              get_profile=lambda pid: {"cloud_id": "CID"})
     by = {r["name"]: r["result"] for r in res}
     assert by["vk-1"].startswith("error: RuntimeError")
@@ -170,7 +185,7 @@ def test_create_without_cloud_id_flags_status(conn):
     res = sp.process_actions(
         conn, apply=True, now="T2",
         create_profile=lambda cfg: "PID",
-        to_cloud=lambda ids: None,
+        to_cloud=lambda ids, group=None: None,
         get_profile=lambda pid: {},              # cloud_id не пришёл
     )
     assert res[0]["result"] == "created_no_cloud_id"
