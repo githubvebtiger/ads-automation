@@ -110,23 +110,30 @@ def find_profiles_by_name(name: str) -> list[dict]:
     ]
 
 
+def _folder_of(p: dict) -> str:
+    """Имя облачной папки/группы профиля. В Undetectable реальная группировка —
+    в поле cloud_group (его задаёт tocloud); локальное поле folder обычно пустое,
+    поэтому оно лишь запасной вариант. "" — профиль без группы."""
+    return (p.get("cloud_group") or p.get("folder") or "")
+
+
 def list_folders() -> dict[str, int]:
-    """Папки и число профилей в них. Отдельного API нет — собираем из /list.
-    Ключ "" означает «без папки». Папка существует, пока в ней есть профили.
+    """Облачные папки (группы) и число профилей в них. Отдельного API нет —
+    собираем из /list по полю cloud_group. Ключ "" означает «без группы».
     """
     folders: dict[str, int] = {}
     for p in list_profiles():
         if isinstance(p, dict):
-            name = p.get("folder") or ""
+            name = _folder_of(p)
             folders[name] = folders.get(name, 0) + 1
     return folders
 
 
 def find_profiles_by_folder(folder: str) -> list[dict]:
-    """Все профили в указанной папке (folder='' — профили без папки)."""
+    """Все профили в указанной облачной папке/группе (folder='' — без группы)."""
     return [
         p for p in list_profiles()
-        if isinstance(p, dict) and (p.get("folder") or "") == folder
+        if isinstance(p, dict) and _folder_of(p) == folder
     ]
 
 

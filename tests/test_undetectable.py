@@ -70,9 +70,9 @@ def test_post_sends_json_and_parses(monkeypatch):
 SAMPLE_LIST = {
     "status": "success",
     "data": {
-        "ID1": {"name": "alpha", "status": "Available", "cloud_id": "c-1", "folder": "1"},
-        "ID2": {"name": "beta", "status": "Started", "folder": ""},
-        "ID3": {"name": "alpha", "status": "Available"},  # дубль имени
+        "ID1": {"name": "alpha", "status": "Available", "cloud_id": "c-1", "cloud_group": "Дарси"},
+        "ID2": {"name": "beta", "status": "Started", "cloud_group": ""},
+        "ID3": {"name": "alpha", "status": "Available"},  # дубль имени, без группы
     },
 }
 
@@ -125,12 +125,12 @@ def test_find_profiles_by_name_dups(monkeypatch):
 
 def test_list_folders(monkeypatch):
     _patch_list(monkeypatch)
-    assert u.list_folders() == {"1": 1, "": 2}
+    assert u.list_folders() == {"Дарси": 1, "": 2}
 
 
 def test_find_profiles_by_folder(monkeypatch):
     _patch_list(monkeypatch)
-    assert [p["id"] for p in u.find_profiles_by_folder("1")] == ["ID1"]
+    assert [p["id"] for p in u.find_profiles_by_folder("Дарси")] == ["ID1"]
     assert {p["id"] for p in u.find_profiles_by_folder("")} == {"ID2", "ID3"}
 
 
