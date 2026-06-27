@@ -12,6 +12,7 @@
 
 import json
 import sys
+import time
 from pathlib import Path
 
 # На Windows консоль часто в cp1251 — принудительно выводим в UTF-8,
@@ -93,9 +94,11 @@ def login_account(account: dict, verbose: bool = False, profile_id: str | None =
 
     log(f"→ Профиль: {account.get('name') or profile_id} (id {profile_id})")
     log("→ Запускаю профиль в Undetectable...")
+    t0 = time.perf_counter()
     start_data = undetectable.start_profile(profile_id)
     endpoint = undetectable.cdp_endpoint(start_data)
-    log(f"→ Браузер поднят, подключаюсь по CDP: {endpoint}")
+    t_start = time.perf_counter() - t0
+    log(f"→ Браузер поднят за {t_start:.1f}s, подключаюсь по CDP: {endpoint}")
 
     with sync_playwright() as p:
         browser = p.chromium.connect_over_cdp(endpoint)
@@ -103,7 +106,11 @@ def login_account(account: dict, verbose: bool = False, profile_id: str | None =
         page = context.pages[0] if context.pages else context.new_page()
 
         log("→ Захожу в VK...")
-        return ensure_logged_in(context, page, account["vk_login"], account["vk_password"])
+        t1 = time.perf_counter()
+        result = ensure_logged_in(context, page, account["vk_login"], account["vk_password"])
+        t_login = time.perf_counter() - t1
+        log(f"→ Вход в VK занял {t_login:.1f}s (старт профиля {t_start:.1f}s), итог: {result}")
+        return result
 
 
 def main() -> None:

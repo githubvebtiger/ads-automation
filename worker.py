@@ -11,6 +11,7 @@
 лениво (тянет Playwright) — чтобы login_next тестировался без тяжёлых зависимостей.
 """
 
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import db
@@ -30,13 +31,15 @@ def _notify_for(acc: dict, result: str):
     return None
 
 
-def login_batch(conn, login_fn, concurrency: int = 1, now=None) -> list[dict]:
+def login_batch(conn, login_fn, concurrency: int = 1, now=None,
+                clock=time.perf_counter) -> list[dict]:
     """Логинит до `concurrency` профилей из очереди ОДНОЙ волной (параллельно).
 
     Профили независимы (свой аккаунт + прокси + отпечаток), поэтому общего лимита
     VK между ними нет — ограничивает только время одного входа и ресурсы машины.
     login_fn(account) -> строка результата (VkLoginResult.*). Статусы пишет в БД
-    (в этом потоке; сами входы — в пуле потоков). Возвращает [{name, result, notify}].
+    (в этом потоке; сами входы — в пуле потоков). Каждый элемент результата —
+    {name, result, notify, seconds} (seconds — время входа этого аккаунта).
     """
     n = max(1, concurrency)
     candidates = db.accounts_needing_login(conn)[:n]
@@ -44,17 +47,19 @@ def login_batch(conn, login_fn, concurrency: int = 1, now=None) -> list[dict]:
         return []
 
     def _one(acc):
+        t0 = clock()
         try:
-            return acc, login_fn(acc)
+            return acc, login_fn(acc), clock() - t0
         except Exception as exc:  # сбой одного входа не роняет волну
-            return acc, f"error: {exc.__class__.__name__}: {exc}"
+            return acc, f"error: {exc.__class__.__name__}: {exc}", clock() - t0
 
     with ThreadPoolExecutor(max_workers=n) as ex:
         pairs = list(ex.map(_one, candidates))
 
     results = []
-    for acc, result in pairs:
+    for acc, result, seconds in pairs:
         db.set_status(conn, acc["name"], result, now)
         results.append({"name": acc["name"], "result": result,
-                        "notify": _notify_for(acc, result)})
+                        "notify": _notify_for(acc, result),
+                        "seconds": round(seconds, 1)})
     return results

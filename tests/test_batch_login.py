@@ -206,6 +206,8 @@ def test_run_batch_writes_status_to_db(tmp_path):
 
 def test_results_written_to_jsonl(tmp_path):
     rf = tmp_path / "r.jsonl"
+    # детерминированные часы: каждый вызов +1.5s, чтобы seconds был стабилен
+    ticks = iter([0.0, 1.5, 10.0, 11.5])
     b.run_batch(
         [acc(pid="A"), acc(pid="B")],
         login_one=lambda a, profile_id=None: VkLoginResult.LOGGED_IN,
@@ -214,8 +216,24 @@ def test_results_written_to_jsonl(tmp_path):
         results_file=rf,
         now=lambda: "T",
         resolve=RESOLVE_OK,
+        clock=lambda: next(ticks),
     )
     lines = rf.read_text(encoding="utf-8").strip().splitlines()
     assert len(lines) == 2
     rec = json.loads(lines[0])
-    assert rec == {"ts": "T", "account": "A", "result": VkLoginResult.LOGGED_IN}
+    assert rec == {"ts": "T", "account": "A", "result": VkLoginResult.LOGGED_IN,
+                   "seconds": 1.5}
+
+
+def test_run_batch_records_login_seconds(tmp_path):
+    ticks = iter([0.0, 2.0])  # один аккаунт: старт=0, конец=2.0
+    results = b.run_batch(
+        [acc(pid="A")],
+        login_one=lambda a, profile_id=None: VkLoginResult.LOGGED_IN,
+        sleep=lambda s: None,
+        results_file=tmp_path / "r.jsonl",
+        now=lambda: "T",
+        resolve=RESOLVE_OK,
+        clock=lambda: next(ticks),
+    )
+    assert results[0]["seconds"] == 2.0

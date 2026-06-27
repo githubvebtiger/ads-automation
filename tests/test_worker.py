@@ -58,6 +58,14 @@ def test_login_batch_respects_concurrency_limit(conn):
     assert len(res) == 2                      # за волну — не больше concurrency
 
 
+def test_login_batch_reports_seconds(conn):
+    _ready(conn, "vk-1", status="replaced", chat="555")
+    ticks = iter([0.0, 3.0])  # один аккаунт: старт=0, конец=3.0
+    res = worker.login_batch(conn, login_fn=lambda a: "logged_in", now="T2",
+                             clock=lambda: next(ticks))
+    assert res[0]["seconds"] == 3.0
+
+
 def test_login_batch_error_isolated(conn):
     _ready(conn, "vk-1", status="created", chat="1")
 

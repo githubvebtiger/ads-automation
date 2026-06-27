@@ -84,7 +84,8 @@ def login_with_retry(account, login_one, sleep,
 def run_batch(accounts, login_one=login_account, sleep=time.sleep,
               pause_between: int = PAUSE_BETWEEN_SEC,
               results_file: Path | None = None, now=_utcnow_iso,
-              resolve=resolve_account_profile_id, on_result=None) -> list[dict]:
+              resolve=resolve_account_profile_id, on_result=None,
+              clock=time.perf_counter) -> list[dict]:
     """Последовательный вход по списку аккаунтов с паузами между ними.
 
     * аккаунты, чей профиль не найден в Undetectable (ещё не создан / не в облаке
@@ -98,8 +99,10 @@ def run_batch(accounts, login_one=login_account, sleep=time.sleep,
     results: list[dict] = []
     first = True
 
-    def finish(account, ref, result):
+    def finish(account, ref, result, seconds=None):
         rec = {"ts": now(), "account": ref, "result": result}
+        if seconds is not None:
+            rec["seconds"] = round(seconds, 1)
         record_result(rec, results_file)
         results.append(rec)
         if on_result:
@@ -120,13 +123,15 @@ def run_batch(accounts, login_one=login_account, sleep=time.sleep,
             sleep(pause_between)
         first = False
 
+        t0 = clock()
         try:
             # передаём уже найденный pid — login_account не резолвит повторно
             result = login_with_retry(account, login_one, sleep, profile_id=pid)
         except Exception as exc:  # один аккаунт не должен ронять весь батч
             result = f"error: {exc.__class__.__name__}: {exc}"
+        seconds = clock() - t0
 
-        finish(account, ref, result)
+        finish(account, ref, result, seconds)
 
     return results
 
@@ -138,7 +143,13 @@ def load_accounts() -> list[dict]:
 def _print_summary(results) -> None:
     print("\n=== Итоги ===")
     for rec in results:
-        print(f"  {rec['account']}: {RESULT_MESSAGES.get(rec['result'], rec['result'])}")
+        msg = RESULT_MESSAGES.get(rec["result"], rec["result"])
+        secs = f" [{rec['seconds']}s]" if rec.get("seconds") is not None else ""
+        print(f"  {rec['account']}: {msg}{secs}")
+    timed = [r["seconds"] for r in results if r.get("seconds") is not None]
+    if timed:
+        print(f"  — входов: {len(timed)}, суммарно {sum(timed):.1f}s, "
+              f"в среднем {sum(timed) / len(timed):.1f}s/аккаунт")
 
 
 def main() -> None:

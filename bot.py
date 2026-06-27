@@ -438,6 +438,10 @@ async def _job_login(context):
         print("job login error:", exc)
         return
     for res in results or []:
+        secs = res.get("seconds")
+        print(f"  логин {res['name']}: {res['result']}"
+              + (f" за {secs}s" if secs is not None else ""))
+    for res in results or []:
         if res.get("notify"):
             chat, text = res["notify"]
             try:
