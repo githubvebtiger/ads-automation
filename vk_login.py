@@ -14,10 +14,15 @@
      (в MVP не обрабатываем, возвращаем NEEDS_2FA).
 """
 
+import os
 import random
 from pathlib import Path
 
 LOGS_DIR = Path(__file__).parent / "logs"
+
+# Сколько ждать смену экрана/появление куки (× 500мс). На медленных прокси VK
+# ставит remixsid не сразу — короткое окно даёт ложный 'failed'. ~30с по умолчанию.
+WAIT_ATTEMPTS = int(os.environ.get("VK_LOGIN_WAIT_ATTEMPTS", "60"))
 
 # Кнопка, открывающая ввод логина вместо QR-кода (EN + RU).
 OTHER_OPTIONS_SELECTORS = [
@@ -199,12 +204,14 @@ def _poll(page, context, attempts: int, interval_ms: int, check_password: bool) 
     return "timeout" if check_password else "failed"
 
 
-def _wait_for_next_step(page, context, attempts: int = 40, interval_ms: int = 500) -> str:
+def _wait_for_next_step(page, context, attempts: int = WAIT_ATTEMPTS,
+                        interval_ms: int = 500) -> str:
     """После отправки логина ждём следующий экран: пароль / cookie / 2fa / flood."""
     return _poll(page, context, attempts, interval_ms, check_password=True)
 
 
-def _wait_for_auth(page, context, attempts: int = 30, interval_ms: int = 500) -> str:
+def _wait_for_auth(page, context, attempts: int = WAIT_ATTEMPTS,
+                   interval_ms: int = 500) -> str:
     """После отправки пароля ждём авторизацию (cookie) либо причину неуспеха."""
     return _poll(page, context, attempts, interval_ms, check_password=False)
 
