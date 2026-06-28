@@ -64,16 +64,29 @@ def _ref(acc: dict) -> str:
 
 
 def login_one_timed(account: dict) -> dict:
-    """Резолвит профиль и логинит; возвращает {ref, result, seconds}."""
+    """Резолвит профиль, логинит и ЗАКРЫВАЕТ профиль (это замер, не прод).
+
+    Важно: login_account браузер не закрывает. Если этого не делать, при прогоне
+    на многих профилях открытые Chrome копятся и кладут VPS (CPU 100%). Поэтому
+    после замера всегда останавливаем профиль. VK_BENCH_KEEP_OPEN=1 — не закрывать.
+    """
+    import undetectable
     ref = _ref(account)
     pid = resolve_account_profile_id(account)
     if pid is None:
         return {"ref": ref, "result": "skipped_not_found", "seconds": 0.0}
+    keep_open = os.environ.get("VK_BENCH_KEEP_OPEN") == "1"
     t0 = time.perf_counter()
     try:
         result = login_account(account, profile_id=pid)
     except Exception as exc:
         result = f"error: {exc.__class__.__name__}: {exc}"
+    finally:
+        if not keep_open:
+            try:
+                undetectable.stop_profile(pid)   # освобождаем браузер профиля
+            except Exception:
+                pass
     return {"ref": ref, "result": result, "seconds": time.perf_counter() - t0}
 
 
