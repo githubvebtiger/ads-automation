@@ -14,7 +14,10 @@ class FakeElement:
     def is_visible(self):
         return True
 
-    def click(self):
+    def click(self, **kwargs):          # принимает timeout/force, как настоящий
+        self.clicked = True
+
+    def evaluate(self, script):         # JS-клик (фолбэк при оверлее)
         self.clicked = True
 
     def fill(self, value):
@@ -32,6 +35,9 @@ class FakePage:
         self.shots = []
 
     def goto(self, *a, **k):
+        pass
+
+    def set_default_timeout(self, ms):
         pass
 
     def wait_for_timeout(self, ms):
@@ -96,6 +102,38 @@ def test_fill_first_types_char_by_char():
 
 def test_fill_first_no_field_returns_false():
     assert v._fill_first(FakePage(visible=set()), v.LOGIN_SELECTORS, "x") is False
+
+
+# --- _robust_click: пробивание оверлеев ---------------------------------------
+
+def test_robust_click_normal_ok():
+    el = FakeElement()
+    assert v._robust_click(el) is True and el.clicked is True
+
+
+def test_robust_click_falls_back_to_force():
+    class OverlayEl(FakeElement):
+        def click(self, **kwargs):
+            if not kwargs.get("force"):
+                raise TimeoutError("intercepts pointer events")
+            self.clicked = True
+    el = OverlayEl()
+    assert v._robust_click(el) is True and el.clicked is True
+
+
+def test_robust_click_falls_back_to_js():
+    class JsOnlyEl(FakeElement):
+        def click(self, **kwargs):
+            raise TimeoutError("intercepts pointer events")
+    el = JsOnlyEl()
+    assert v._robust_click(el) is True and el.clicked is True   # сработал evaluate
+
+
+def test_wait_for_any_finds_then_none():
+    assert v._wait_for_any(FakePage(visible={'input[name="login"]'}),
+                           v.LOGIN_SELECTORS, timeout_ms=600) is not None
+    assert v._wait_for_any(FakePage(visible=set()),
+                           v.LOGIN_SELECTORS, timeout_ms=600) is None
 
 
 # --- _wait_for_next_step -------------------------------------------------------

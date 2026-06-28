@@ -106,37 +106,73 @@ def _body_text(page) -> str:
         return ""
 
 
+def _first_visible(page, selectors: list[str]):
+    """Первый видимый элемент из списка селекторов (или None)."""
+    for sel in selectors:
+        el = page.query_selector(sel)
+        if el and el.is_visible():
+            return el
+    return None
+
+
+def _robust_click(el) -> bool:
+    """Клик, пробивающий оверлеи VK ID: обычный → force → JS.
+
+    На форме VK ID кнопку часто перекрывает контейнер (vkuiPanel), и обычный
+    клик висит до таймаута («intercepts pointer events»). force=True кликает по
+    элементу, игнорируя перекрытие; JS-клик — крайний фолбэк."""
+    try:
+        el.click(timeout=4000)
+        return True
+    except Exception:
+        pass
+    try:
+        el.click(force=True, timeout=4000)
+        return True
+    except Exception:
+        pass
+    try:
+        el.evaluate("e => e.click()")
+        return True
+    except Exception:
+        return False
+
+
+def _wait_for_any(page, selectors: list[str], timeout_ms: int = 10000,
+                  interval_ms: int = 300):
+    """Ждёт появления любого видимого элемента из списка. Возвращает его или None."""
+    waited = 0
+    while waited < timeout_ms:
+        el = _first_visible(page, selectors)
+        if el:
+            return el
+        page.wait_for_timeout(interval_ms)
+        waited += interval_ms
+    return None
+
+
 def _fill_first(page, selectors: list[str], value: str) -> bool:
     """Вводит value в первое подходящее поле, имитируя ручной набор:
     клик по полю, очистка, затем посимвольная печать со случайной задержкой."""
-    for sel in selectors:
-        el = page.query_selector(sel)
-        if el and el.is_visible():
-            el.click()
-            _pause(page, 150, 400)
-            el.fill("")  # на случай автоподстановки
-            for ch in value:
-                el.type(ch, delay=random.randint(80, 180))
-            _pause(page, 200, 600)  # «человек» дочитал поле перед кликом
-            return True
-    return False
+    el = _first_visible(page, selectors)
+    if not el:
+        return False
+    _robust_click(el)
+    _pause(page, 150, 400)
+    el.fill("")  # на случай автоподстановки
+    for ch in value:
+        el.type(ch, delay=random.randint(80, 180))
+    _pause(page, 200, 600)  # «человек» дочитал поле перед кликом
+    return True
 
 
 def _click_first(page, selectors: list[str]) -> bool:
-    for sel in selectors:
-        el = page.query_selector(sel)
-        if el and el.is_visible():
-            el.click()
-            return True
-    return False
+    el = _first_visible(page, selectors)
+    return _robust_click(el) if el else False
 
 
 def _login_field_visible(page) -> bool:
-    for sel in LOGIN_SELECTORS:
-        el = page.query_selector(sel)
-        if el and el.is_visible():
-            return True
-    return False
+    return _first_visible(page, LOGIN_SELECTORS) is not None
 
 
 def _poll(page, context, attempts: int, interval_ms: int, check_password: bool) -> str:
@@ -175,6 +211,13 @@ def _wait_for_auth(page, context, attempts: int = 30, interval_ms: int = 500) ->
 
 def ensure_logged_in(context, page, vk_login: str, vk_password: str) -> str:
     """Гарантирует вход в VK. Возвращает один из VkLoginResult.*"""
+    # Бортовой предел на любые ожидания Playwright: при оверлеях/спиннерах
+    # действие падает за 10с, а не висит дефолтные 30с × ретраи.
+    try:
+        page.set_default_timeout(10000)
+    except Exception:
+        pass
+
     page.goto("https://vk.com/", wait_until="domcontentloaded")
     _pause(page, 1800, 3000)
 
@@ -184,10 +227,12 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str) -> str:
 
     _screenshot(page, "01_login_page")
 
-    # Шаг 0 — лендинг показывает QR-вход. Раскрываем форму логина.
+    # Шаг 0 — лендинг показывает QR-вход. Раскрываем форму логина:
+    # дождаться кнопки «другой способ», пробивающе кликнуть, дождаться поля логина.
     if not _login_field_visible(page):
-        _click_first(page, OTHER_OPTIONS_SELECTORS)
-        _pause(page, 1200, 2200)
+        if _wait_for_any(page, OTHER_OPTIONS_SELECTORS, timeout_ms=10000):
+            _click_first(page, OTHER_OPTIONS_SELECTORS)
+            _wait_for_any(page, LOGIN_SELECTORS, timeout_ms=10000)
         _screenshot(page, "01b_login_form")
 
     # Если логинимся почтой — переключаемся на вкладку Email.
