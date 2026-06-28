@@ -268,6 +268,7 @@ BTN_ADD = "➕ Добавить аккаунты"
 BTN_DELETE = "🗑 Удалить аккаунты"
 BTN_MY_REQUESTS = "📋 Мои заявки"
 BTN_BY_EMPLOYEE = "👥 Сотрудники"
+BTN_RETRY = "♻️ Повторить вход"
 
 REQUEST_HINT = ("Пришлите имена профилей, которым нужна замена "
                 "(через пробел/запятую/с новой строки). Например:\n`vk-79990000000 vk-79991112222`")
@@ -289,7 +290,7 @@ def _menu_markup(role: str | None):
     from telegram import ReplyKeyboardMarkup
     if role == "admin":
         rows = [[BTN_STATUS, BTN_BY_EMPLOYEE], [BTN_ADD, BTN_DELETE],
-                [BTN_REQUESTS, BTN_REQUEST], [BTN_APPLY]]
+                [BTN_REQUESTS, BTN_REQUEST], [BTN_RETRY, BTN_APPLY]]
     elif role == "issuer":
         rows = [[BTN_REQUESTS]]
     elif role == "user":
@@ -397,19 +398,71 @@ async def cmd_requests(update, context):
 
 
 async def on_callback(update, context):
-    """Нажата кнопка «Выдать: <имя>» — просим только логин:пароль для этого профиля."""
+    """Инлайн-кнопки: выдача кредов, подтверждение удаления, повтор входа."""
     q = update.callback_query
     await q.answer()
     data = q.data or ""
-    if not data.startswith("fulfill:"):
+
+    # --- подтверждение удаления ---
+    if data == "del_cancel":
+        context.user_data.pop("delete_names", None)
+        await q.message.reply_text("Удаление отменено.")
         return
-    if _role(q.from_user.id) not in ("admin", "issuer"):
-        await q.message.reply_text("Выдача доступна админу/выдающему.")
+    if data == "del_confirm":
+        if _role(q.from_user.id) != "admin":
+            await q.message.reply_text("Удаление доступно только админу.")
+            return
+        names = context.user_data.pop("delete_names", None)
+        if not names:
+            await q.message.reply_text("Список устарел — повторите.")
+            return
+        import cleanup_accounts
+        async with _worker_lock:
+            result = await asyncio.to_thread(cleanup_accounts.delete_accounts, names)
+        total = sum(result.values())
+        await q.message.reply_text(
+            f"Удалено аккаунтов: {len(result)} (профилей в Undetectable: {total}).",
+            reply_markup=_menu_markup("admin"))
         return
-    name = data.split(":", 1)[1]
-    context.user_data["fulfill_target"] = name
-    context.user_data["awaiting"] = "fulfill_one"
-    await q.message.reply_text(f"Профиль {name}: пришлите `логин:пароль`", parse_mode="Markdown")
+
+    # --- повтор входа (failed/flood/all) ---
+    if data.startswith("retry:"):
+        if _role(q.from_user.id) != "admin":
+            await q.message.reply_text("Команда доступна только админу.")
+            return
+        flag = data.split(":", 1)[1]
+        import retry_failed
+
+        def _do():
+            with db.connect() as conn:
+                accounts = db.list_accounts(conn)
+            names, cooling = retry_failed.select(f"--{flag}", accounts)
+            if names:
+                retry_failed.reset(names)
+            return names, cooling
+
+        names, cooling = await asyncio.to_thread(_do)
+        if not names and not cooling:
+            msg = "Нет подходящих аккаунтов для повтора."
+        else:
+            msg = f"Возвращено в очередь на вход: {len(names)}"
+            if names:
+                msg += "\n" + ", ".join(names[:20]) + ("…" if len(names) > 20 else "")
+            if cooling:
+                msg += f"\n⏳ На кулдауне после флуда (пропущены): {len(cooling)}"
+        await q.message.reply_text(msg, reply_markup=_menu_markup("admin"))
+        return
+
+    # --- выдача кредов под заявку ---
+    if data.startswith("fulfill:"):
+        if _role(q.from_user.id) not in ("admin", "issuer"):
+            await q.message.reply_text("Выдача доступна админу/выдающему.")
+            return
+        name = data.split(":", 1)[1]
+        context.user_data["fulfill_target"] = name
+        context.user_data["awaiting"] = "fulfill_one"
+        await q.message.reply_text(f"Профиль {name}: пришлите `логин:пароль`",
+                                   parse_mode="Markdown")
 
 
 async def _notify(context, chat_ids, text):
@@ -428,7 +481,7 @@ async def on_text(update, context):
 
     # --- кнопки --- (любая кнопка прерывает незавершённый ввод)
     if text in (BTN_STATUS, BTN_APPLY, BTN_REQUESTS, BTN_REQUEST, BTN_ADD, BTN_DELETE,
-                BTN_MY_REQUESTS, BTN_BY_EMPLOYEE):
+                BTN_MY_REQUESTS, BTN_BY_EMPLOYEE, BTN_RETRY):
         context.user_data["awaiting"] = None
     if text == BTN_STATUS:
         return await cmd_status(update, context)
@@ -436,6 +489,19 @@ async def on_text(update, context):
         return await cmd_my_requests(update, context)
     if text == BTN_BY_EMPLOYEE:
         return await cmd_by_employee(update, context)
+    if text == BTN_RETRY:
+        if role != "admin":
+            await update.message.reply_text("Команда доступна только админу.")
+            return
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+        kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton("❌ failed", callback_data="retry:failed"),
+             InlineKeyboardButton("⏳ flood", callback_data="retry:flood")],
+            [InlineKeyboardButton("Все (failed+flood+captcha)", callback_data="retry:all")],
+        ])
+        await update.message.reply_text(
+            "Что повторить? (flood — с учётом кулдауна ~25 мин)", reply_markup=kb)
+        return
     if text == BTN_APPLY:
         return await cmd_apply(update, context)
     if text == BTN_REQUESTS:
@@ -488,7 +554,7 @@ async def on_text(update, context):
         await update.message.reply_text(msg, reply_markup=_menu_markup(role))
         return
 
-    # --- админ: удаление аккаунтов (профиль в Undetectable + строка БД) ---
+    # --- админ: удаление аккаунтов → сначала подтверждение ---
     if awaiting == "delete":
         context.user_data["awaiting"] = None
         if role != "admin":
@@ -497,25 +563,22 @@ async def on_text(update, context):
         import cleanup_accounts
         if text.strip().lower() in ("все", "всё", "all"):
             names = await asyncio.to_thread(cleanup_accounts.bot_added_names)
-            if not names:
-                await update.message.reply_text("Нет аккаунтов, добавленных через бота.",
-                                                reply_markup=_menu_markup(role))
-                return
         else:
             names = parse_request_names(text)
-            if not names:
-                await update.message.reply_text("Не понял имена.\n" + DELETE_HINT,
-                                                parse_mode="Markdown")
-                return
-
-        # лок, чтобы не пересечься с фоновым пересозданием/логином по Undetectable
-        async with _worker_lock:
-            result = await asyncio.to_thread(cleanup_accounts.delete_accounts, names)
-        total = sum(result.values())
-        lines = "\n".join(f"• {n}: профилей {c}" for n, c in result.items())
+        if not names:
+            await update.message.reply_text("Нечего удалять.\n" + DELETE_HINT,
+                                            parse_mode="Markdown")
+            return
+        context.user_data["delete_names"] = names
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+        preview = ", ".join(names[:10]) + ("…" if len(names) > 10 else "")
+        kb = InlineKeyboardMarkup([[
+            InlineKeyboardButton(f"🗑 Удалить {len(names)}", callback_data="del_confirm"),
+            InlineKeyboardButton("Отмена", callback_data="del_cancel"),
+        ]])
         await update.message.reply_text(
-            f"Удалено аккаунтов: {len(result)} (профилей в Undetectable: {total})\n{lines}",
-            reply_markup=_menu_markup(role))
+            f"Удалить {len(names)} аккаунт(ов)? Это снесёт профиль и запись в базе.\n{preview}",
+            reply_markup=kb)
         return
 
     # --- сотрудник: запрос замены по именам ---

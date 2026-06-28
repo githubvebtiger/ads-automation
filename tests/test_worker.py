@@ -37,11 +37,18 @@ def test_login_batch_success_sets_status_and_notify(conn):
     assert db.get_account(conn, "vk-1")["status"] == "logged_in"
 
 
-def test_login_batch_no_notify_on_failure(conn):
+def test_login_batch_notifies_on_failure(conn):
     _ready(conn, "vk-1", status="created", chat="555")
     res = worker.login_batch(conn, login_fn=lambda a: "failed", now="T2")
-    assert res[0]["result"] == "failed" and res[0]["notify"] is None
+    assert res[0]["result"] == "failed"
+    assert res[0]["notify"][0] == "555" and "не удалось" in res[0]["notify"][1]
     assert db.get_account(conn, "vk-1")["status"] == "failed"
+
+
+def test_login_batch_no_notify_on_flood(conn):
+    _ready(conn, "vk-1", status="created", chat="555")
+    res = worker.login_batch(conn, login_fn=lambda a: "flood_control", now="T2")
+    assert res[0]["notify"] is None          # flood — не финал, не уведомляем
 
 
 def test_login_batch_no_notify_without_chat(conn):

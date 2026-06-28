@@ -18,6 +18,16 @@ import db
 
 LOGIN_SUCCESS = ("logged_in", "already_logged_in")
 
+# Сообщения заявителю по итогу входа. flood намеренно НЕ уведомляем — это не финал
+# (аккаунт ждёт повторной попытки), чтобы не слать лишний шум.
+NOTIFY_MESSAGES = {
+    "logged_in": "✅ Замена готова: профиль {name} залогинен.",
+    "already_logged_in": "✅ Замена готова: профиль {name} залогинен.",
+    "captcha": "🧩 Профиль {name}: VK просит капчу — нужна ручная проверка.",
+    "needs_2fa": "📲 Профиль {name}: VK просит код из SMS — нужна ручная проверка.",
+    "failed": "❌ Профиль {name}: войти не удалось.",
+}
+
 
 def recreate_pending(conn, **kw):
     """Выполнить очередь действий (create/delete/replace). Возвращает список результатов."""
@@ -26,8 +36,11 @@ def recreate_pending(conn, **kw):
 
 
 def _notify_for(acc: dict, result: str):
-    if result in LOGIN_SUCCESS and acc.get("requested_chat"):
-        return (acc["requested_chat"], f"✅ Замена готова: профиль {acc['name']} залогинен.")
+    """Уведомление заявителю по итогу входа (или None). Шлём только если заявку
+    делал человек (есть requested_chat) и итог финальный (есть в NOTIFY_MESSAGES)."""
+    chat = acc.get("requested_chat")
+    if chat and result in NOTIFY_MESSAGES:
+        return (chat, NOTIFY_MESSAGES[result].format(name=acc["name"]))
     return None
 
 
