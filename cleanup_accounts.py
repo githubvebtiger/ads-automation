@@ -33,14 +33,31 @@ def _delete_profiles(name: str) -> int:
     return n
 
 
-def cleanup(names: list[str]) -> None:
+def delete_accounts(names: list[str]) -> dict[str, int]:
+    """Удаляет профили (вкл. дубли) и строки БД. Возвращает {имя: число удалённых профилей}.
+    Переиспользуется ботом (кнопка «Удалить аккаунты») и CLI ниже."""
+    result: dict[str, int] = {}
     with db.connect() as conn:
         for name in names:
             removed = _delete_profiles(name)
             conn.execute("DELETE FROM accounts WHERE name=?", (name,))
             conn.commit()
-            print(f"  {name}: профилей удалено {removed}, строка БД очищена")
-    print(f"→ Готово: обработано имён {len(names)}.")
+            result[name] = removed
+    return result
+
+
+def bot_added_names() -> list[str]:
+    """Имена аккаунтов, заведённых через бота (sheet LIKE 'bot:%')."""
+    with db.connect() as conn:
+        rows = conn.execute("SELECT name FROM accounts WHERE sheet LIKE 'bot:%'").fetchall()
+    return [r["name"] for r in rows]
+
+
+def cleanup(names: list[str]) -> None:
+    result = delete_accounts(names)
+    for name, removed in result.items():
+        print(f"  {name}: профилей удалено {removed}, строка БД очищена")
+    print(f"→ Готово: обработано имён {len(result)}.")
 
 
 def main() -> None:
@@ -48,10 +65,7 @@ def main() -> None:
     if not args:
         sys.exit("Укажи имена профилей или --bot. Пример: python cleanup_accounts.py vk-1 vk-2")
     if args[0] == "--bot":
-        with db.connect() as conn:
-            rows = conn.execute(
-                "SELECT name FROM accounts WHERE sheet LIKE 'bot:%'").fetchall()
-            names = [r["name"] for r in rows]
+        names = bot_added_names()
         if not names:
             sys.exit("Нет аккаунтов, добавленных через бота (sheet LIKE 'bot:%').")
         print(f"→ Удаляю {len(names)} аккаунтов, добавленных через бота...")

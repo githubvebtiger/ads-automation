@@ -196,6 +196,7 @@ BTN_APPLY = "🔄 Применить замены"
 BTN_REQUEST = "🔁 Запросить замену"
 BTN_REQUESTS = "📥 Заявки"
 BTN_ADD = "➕ Добавить аккаунты"
+BTN_DELETE = "🗑 Удалить аккаунты"
 
 REQUEST_HINT = ("Пришлите имена профилей, которым нужна замена "
                 "(через пробел/запятую/с новой строки). Например:\n`vk-79990000000 vk-79991112222`")
@@ -204,6 +205,9 @@ FULFILL_HINT = ("Выдайте креды строками `имя_профил
 ADD_HINT = ("Пришлите аккаунты строками `логин:пароль ip:порт:proxy_user:proxy_pass`. Например:\n"
             "`79990000000:pass 1.2.3.4:11223:user:pw`\n"
             "Профили создадутся и залогинятся фоном (имя профиля = vk-<логин>).")
+DELETE_HINT = ("Пришлите имена профилей для удаления (через пробел/запятую/с новой строки).\n"
+               "Удалятся и профиль в Undetectable, и запись в базе (выход из всех очередей).\n"
+               "Слово `все` — удалить все аккаунты, добавленные через бота.")
 
 
 def _role(chat_id) -> str | None:
@@ -213,7 +217,7 @@ def _role(chat_id) -> str | None:
 def _menu_markup(role: str | None):
     from telegram import ReplyKeyboardMarkup
     if role == "admin":
-        rows = [[BTN_STATUS], [BTN_ADD], [BTN_REQUESTS], [BTN_REQUEST], [BTN_APPLY]]
+        rows = [[BTN_STATUS], [BTN_ADD], [BTN_DELETE], [BTN_REQUESTS], [BTN_REQUEST], [BTN_APPLY]]
     elif role == "issuer":
         rows = [[BTN_REQUESTS]]
     elif role == "user":
@@ -325,7 +329,7 @@ async def on_text(update, context):
     who = update.effective_user.username or str(chat_id)
 
     # --- кнопки --- (любая кнопка прерывает незавершённый ввод)
-    if text in (BTN_STATUS, BTN_APPLY, BTN_REQUESTS, BTN_REQUEST, BTN_ADD):
+    if text in (BTN_STATUS, BTN_APPLY, BTN_REQUESTS, BTN_REQUEST, BTN_ADD, BTN_DELETE):
         context.user_data["awaiting"] = None
     if text == BTN_STATUS:
         return await cmd_status(update, context)
@@ -339,6 +343,13 @@ async def on_text(update, context):
             return
         context.user_data["awaiting"] = "add"
         await update.message.reply_text(ADD_HINT, parse_mode="Markdown")
+        return
+    if text == BTN_DELETE:
+        if role != "admin":
+            await update.message.reply_text("Команда доступна только админу.")
+            return
+        context.user_data["awaiting"] = "delete"
+        await update.message.reply_text(DELETE_HINT, parse_mode="Markdown")
         return
     if text == BTN_REQUEST:
         if role not in ("admin", "issuer", "user"):
@@ -372,6 +383,36 @@ async def on_text(update, context):
         if no_proxy:
             msg += f"\n⚠️ Без прокси: {', '.join(no_proxy)} — вход может не пройти."
         await update.message.reply_text(msg, reply_markup=_menu_markup(role))
+        return
+
+    # --- админ: удаление аккаунтов (профиль в Undetectable + строка БД) ---
+    if awaiting == "delete":
+        context.user_data["awaiting"] = None
+        if role != "admin":
+            await update.message.reply_text("Удаление доступно только админу.")
+            return
+        import cleanup_accounts
+        if text.strip().lower() in ("все", "всё", "all"):
+            names = await asyncio.to_thread(cleanup_accounts.bot_added_names)
+            if not names:
+                await update.message.reply_text("Нет аккаунтов, добавленных через бота.",
+                                                reply_markup=_menu_markup(role))
+                return
+        else:
+            names = parse_request_names(text)
+            if not names:
+                await update.message.reply_text("Не понял имена.\n" + DELETE_HINT,
+                                                parse_mode="Markdown")
+                return
+
+        # лок, чтобы не пересечься с фоновым пересозданием/логином по Undetectable
+        async with _worker_lock:
+            result = await asyncio.to_thread(cleanup_accounts.delete_accounts, names)
+        total = sum(result.values())
+        lines = "\n".join(f"• {n}: профилей {c}" for n, c in result.items())
+        await update.message.reply_text(
+            f"Удалено аккаунтов: {len(result)} (профилей в Undetectable: {total})\n{lines}",
+            reply_markup=_menu_markup(role))
         return
 
     # --- сотрудник: запрос замены по именам ---

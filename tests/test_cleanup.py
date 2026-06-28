@@ -1,0 +1,46 @@
+"""Тесты очистки аккаунтов — на временной БД и без сети (Undetectable замокан)."""
+
+import cleanup_accounts
+import db
+import undetectable
+
+
+def _seed(monkeypatch, tmp_path, no_profiles=True):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db")
+    if no_profiles:
+        monkeypatch.setattr(undetectable, "find_profiles_by_name", lambda n: [])
+    with db.connect() as c:
+        db.upsert_account(c, {"name": "vk-1", "vk_login": "+1", "vk_password": "p",
+                              "proxy": "", "action": "create", "sheet": "bot:x"}, now="T1")
+        db.upsert_account(c, {"name": "vk-2", "vk_login": "+2", "vk_password": "p",
+                              "proxy": "", "action": "", "sheet": "emp1"}, now="T1")
+
+
+def test_bot_added_names(monkeypatch, tmp_path):
+    _seed(monkeypatch, tmp_path)
+    assert cleanup_accounts.bot_added_names() == ["vk-1"]   # только sheet LIKE 'bot:%'
+
+
+def test_delete_accounts_removes_db_rows(monkeypatch, tmp_path):
+    _seed(monkeypatch, tmp_path)
+    res = cleanup_accounts.delete_accounts(["vk-1"])
+    assert res == {"vk-1": 0}                                # профилей в Undetectable не было
+    with db.connect() as c:
+        assert db.get_account(c, "vk-1") is None             # строка удалена
+        assert db.get_account(c, "vk-2") is not None         # чужую не тронули
+
+
+def test_delete_accounts_stops_and_deletes_profiles(monkeypatch, tmp_path):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db")
+    events = []
+    monkeypatch.setattr(undetectable, "find_profiles_by_name",
+                        lambda n: [{"id": "P1", "status": "Started"}, {"id": "P2", "status": "Available"}])
+    monkeypatch.setattr(undetectable, "stop_profile", lambda pid: events.append(("stop", pid)))
+    monkeypatch.setattr(undetectable, "delete_profile", lambda pid: events.append(("del", pid)))
+    with db.connect() as c:
+        db.upsert_account(c, {"name": "vk-1", "vk_login": "+1", "vk_password": "p",
+                              "proxy": "", "action": "create", "sheet": "bot:x"}, now="T1")
+    res = cleanup_accounts.delete_accounts(["vk-1"])
+    assert res == {"vk-1": 2}                                # удалено 2 профиля (дубли)
+    assert ("stop", "P1") in events                          # запущенный остановлен
+    assert ("del", "P1") in events and ("del", "P2") in events
