@@ -95,6 +95,25 @@ def test_parse_accounts_skips_garbage_and_handles_no_proxy():
     assert accs[0]["proxy"] == ""                      # прокси нет — пусто
 
 
+def test_parse_accounts_all_colon_format():
+    # реальный формат пользователя: логин:пароль:ip:порт:proxy_user:proxy_pass
+    text = "+17027619361:4lAR4XWFp07f6b6s:146.185.238.42:11223:P2hhoP482m:fLfNLd2rXU"
+    accs = bot.parse_accounts(text)
+    assert len(accs) == 1
+    a = accs[0]
+    assert a["name"] == "vk-17027619361"
+    assert a["vk_login"] == "+17027619361"
+    assert a["vk_password"] == "4lAR4XWFp07f6b6s"             # пароль чистый, без хвоста
+    assert a["proxy"] == "146.185.238.42:11223:P2hhoP482m:fLfNLd2rXU"
+
+
+def test_parse_accounts_all_colon_no_proxy_auth():
+    # прокси без логина/пароля: логин:пароль:ip:порт
+    accs = bot.parse_accounts("79990000000:pass:1.2.3.4:11223")
+    assert accs[0]["vk_password"] == "pass"
+    assert accs[0]["proxy"] == "1.2.3.4:11223"
+
+
 def test_parse_accounts_sets_sheet():
     accs = bot.parse_accounts("79990000000:p 1.2.3.4:1:u:pw", sheet="bot:vasya")
     assert accs[0]["sheet"] == "bot:vasya"

@@ -112,20 +112,30 @@ def summarize(accounts: list[dict]) -> str:
 def parse_accounts(text: str, sheet: str | None = None) -> list[dict]:
     """Разбирает текст в аккаунты для добавления (action=create).
 
-    Формат строки (разделители — пробелы/табы, лишние ':' игнорируются):
-        логин:пароль   ip:порт:proxy_user:proxy_pass
-    Логин — телефон; имя профиля = vk-<логин без +>. Нераспознанные строки пропускаются.
+    Понимает два формата строки:
+        логин:пароль ip:порт:proxy_user:proxy_pass   (пробел между кредами и прокси)
+        логин:пароль:ip:порт:proxy_user:proxy_pass   (всё через двоеточие)
+    Прокси опционален; распознаётся по «хост(с точкой):порт(цифры)». Логин — телефон;
+    имя профиля = vk-<логин без +>. Нераспознанные строки пропускаются.
     """
     accounts = []
     for line in text.splitlines():
-        parts = [p for p in line.replace("\t", " ").split() if p and p != ":"]
-        if not parts or ":" not in parts[0]:
+        tokens = [t for t in line.replace("\t", " ").split() if t and t != ":"]
+        if not tokens:
             continue
-        login, password = parts[0].split(":", 1)
-        login, password = login.strip(), password.strip()
+        cred = tokens[0]
+        # прокси отдельным токеном (формат с пробелом)
+        proxy = tokens[-1] if len(tokens) >= 2 and ":" in tokens[-1] else ""
+
+        fields = cred.split(":")
+        if len(fields) < 2:
+            continue
+        login, password = fields[0].strip(), fields[1].strip()
+        # прокси «приклеен» к кредам через двоеточие: логин:пароль:host:port[:user:pass]
+        if not proxy and len(fields) >= 4 and "." in fields[2] and fields[3].isdigit():
+            proxy = ":".join(fields[2:]).strip()
         if not login or not password:
             continue
-        proxy = parts[-1] if len(parts) >= 2 and ":" in parts[-1] else ""
         vk_login = login if login.startswith("+") else "+" + login
         acc = {"name": "vk-" + login.lstrip("+"), "vk_login": vk_login,
                "vk_password": password, "proxy": proxy, "action": "create"}
