@@ -75,6 +75,21 @@ CAPTCHA_MARKERS = (
     "с картинки",
     "с изображения",
 )
+# Маркеры страницы РЕГИСТРАЦИИ (VK не нашёл аккаунт и предлагает создать новый).
+# Берём только то, что есть на ФОРМЕ регистрации, а не ссылку «Создать аккаунт»
+# на странице логина — иначе будет ложное срабатывание.
+REGISTRATION_MARKERS = (
+    "придумайте пароль",
+    "повторите пароль",
+    "create a password",
+    "введите имя",
+    "введите фамилию",
+    "your first name",
+    "your last name",
+    "создание аккаунта",
+    "создание профиля",
+    "register a new",
+)
 FLOOD_MARKERS = (
     "flood control",
     "too many requests",
@@ -93,6 +108,7 @@ class VkLoginResult:
     NEEDS_2FA = "needs_2fa"        # требуется SMS/подтверждение — в MVP не обрабатываем
     FLOOD = "flood_control"        # VK временно ограничил частые попытки входа
     CAPTCHA = "captcha"            # VK показал капчу — в MVP не обрабатываем
+    NO_ACCOUNT = "no_account"      # VK не нашёл аккаунт, ушёл на регистрацию (неверные креды)
     FAILED = "failed"
 
 
@@ -203,12 +219,16 @@ def _poll(page, context, attempts: int, interval_ms: int, check_password: bool) 
     for _ in range(attempts):
         if _has_auth_cookie(context):
             return "logged_in"
+        body = _body_text(page)
+        # Регистрацию проверяем РАНЬШЕ поля пароля: на форме создания аккаунта
+        # тоже есть поле пароля («придумайте пароль»), иначе туда впишется пароль.
+        if any(w in body for w in REGISTRATION_MARKERS):
+            return "registration"
         if check_password:
             for sel in PASSWORD_SELECTORS:
                 el = page.query_selector(sel)
                 if el and el.is_visible():
                     return "password"
-        body = _body_text(page)
         if any(w in body for w in FLOOD_MARKERS):
             return "flood"
         if any(w in body for w in CAPTCHA_MARKERS):   # раньше 2fa: «код с картинки»
@@ -284,6 +304,10 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = 
         return VkLoginResult.FLOOD
     if step == "captcha":
         return VkLoginResult.CAPTCHA
+    if step == "registration":
+        # VK не нашёл аккаунт и ушёл на создание нового — это НЕ вход.
+        shot("03_registration")
+        return VkLoginResult.NO_ACCOUNT
     if step == "2fa":
         # Пароля нет — VK ушёл на подтверждение по SMS (no-password flow).
         return VkLoginResult.NEEDS_2FA
@@ -305,6 +329,7 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = 
         "logged_in": VkLoginResult.LOGGED_IN,
         "flood": VkLoginResult.FLOOD,
         "captcha": VkLoginResult.CAPTCHA,
+        "registration": VkLoginResult.NO_ACCOUNT,
         "2fa": VkLoginResult.NEEDS_2FA,
         "failed": VkLoginResult.FAILED,
     }[result]

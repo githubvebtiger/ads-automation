@@ -168,6 +168,23 @@ def test_captcha_beats_2fa_text():
     assert v._wait_for_next_step(page, ctx_anon()) == "captcha"
 
 
+def test_registration_detected():
+    page = FakePage(body="создание аккаунта: придумайте пароль")
+    assert v._wait_for_next_step(page, ctx_anon()) == "registration"
+
+
+def test_registration_beats_password_field():
+    # на форме регистрации тоже есть поле пароля — но это НЕ вход
+    page = FakePage(visible={'input[name="password"]'}, body="придумайте пароль")
+    assert v._wait_for_next_step(page, ctx_anon()) == "registration"
+
+
+def test_ensure_registration_is_no_account(monkeypatch):
+    monkeypatch.setattr(v, "_wait_for_next_step", lambda p, c: "registration")
+    page = FakePage(visible={'input[name="login"]', 'button[type="submit"]'})
+    assert v.ensure_logged_in(ctx_anon(), page, LOGIN, PWD) == v.VkLoginResult.NO_ACCOUNT
+
+
 def test_wait_next_step_timeout():
     page = FakePage(body="")
     assert v._wait_for_next_step(page, ctx_anon(), attempts=2) == "timeout"

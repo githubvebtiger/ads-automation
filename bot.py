@@ -124,6 +124,7 @@ STATUS_LABELS = {
     "already_logged_in": "✅ готов",
     "needs_2fa": "📲 нужен код из SMS",
     "captcha": "🧩 капча",
+    "no_account": "🚫 аккаунт не найден",
     "flood_control": "⏳ лимит VK, ждёт",
     "failed": "❌ не вышло",
     "deleted": "🗑 удалён",
@@ -142,7 +143,7 @@ def _status_class(status: str | None) -> str:
     s = status or ""
     if s in ("logged_in", "already_logged_in"):
         return "ok"
-    if s in ("failed", "captcha") or s.startswith("error"):
+    if s in ("failed", "captcha", "no_account") or s.startswith("error"):
         return "problem"
     if s == "deleted":
         return "deleted"
