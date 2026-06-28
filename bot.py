@@ -14,8 +14,16 @@
 
 import asyncio
 import os
+import sys
 from collections import Counter
 from pathlib import Path
+
+# UTF-8 вывод на Windows (cp1251 иначе роняет кириллицу/эмодзи в логах).
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8")
+    except (AttributeError, ValueError):
+        pass
 
 import db
 import worker
@@ -177,11 +185,15 @@ BTN_STATUS = "📊 Статус"
 BTN_APPLY = "🔄 Применить замены"
 BTN_REQUEST = "🔁 Запросить замену"
 BTN_REQUESTS = "📥 Заявки"
+BTN_ADD = "➕ Добавить аккаунты"
 
 REQUEST_HINT = ("Пришлите имена профилей, которым нужна замена "
                 "(через пробел/запятую/с новой строки). Например:\n`vk-79990000000 vk-79991112222`")
 FULFILL_HINT = ("Выдайте креды строками `имя_профиля логин:пароль`. Например:\n"
                 "`vk-79990000000 79990000000:newPass`")
+ADD_HINT = ("Пришлите аккаунты строками `логин:пароль ip:порт:proxy_user:proxy_pass`. Например:\n"
+            "`79990000000:pass 1.2.3.4:11223:user:pw`\n"
+            "Профили создадутся и залогинятся фоном (имя профиля = vk-<логин>).")
 
 
 def _role(chat_id) -> str | None:
@@ -191,7 +203,7 @@ def _role(chat_id) -> str | None:
 def _menu_markup(role: str | None):
     from telegram import ReplyKeyboardMarkup
     if role == "admin":
-        rows = [[BTN_STATUS], [BTN_REQUESTS], [BTN_REQUEST], [BTN_APPLY]]
+        rows = [[BTN_STATUS], [BTN_ADD], [BTN_REQUESTS], [BTN_REQUEST], [BTN_APPLY]]
     elif role == "issuer":
         rows = [[BTN_REQUESTS]]
     elif role == "user":
@@ -303,7 +315,7 @@ async def on_text(update, context):
     who = update.effective_user.username or str(chat_id)
 
     # --- кнопки --- (любая кнопка прерывает незавершённый ввод)
-    if text in (BTN_STATUS, BTN_APPLY, BTN_REQUESTS, BTN_REQUEST):
+    if text in (BTN_STATUS, BTN_APPLY, BTN_REQUESTS, BTN_REQUEST, BTN_ADD):
         context.user_data["awaiting"] = None
     if text == BTN_STATUS:
         return await cmd_status(update, context)
@@ -311,6 +323,13 @@ async def on_text(update, context):
         return await cmd_apply(update, context)
     if text == BTN_REQUESTS:
         return await cmd_requests(update, context)
+    if text == BTN_ADD:
+        if role != "admin":
+            await update.message.reply_text("Команда доступна только админу.")
+            return
+        context.user_data["awaiting"] = "add"
+        await update.message.reply_text(ADD_HINT, parse_mode="Markdown")
+        return
     if text == BTN_REQUEST:
         if role not in ("admin", "issuer", "user"):
             await update.message.reply_text("Доступ не настроен — сообщите админу свой chat_id.")
@@ -320,6 +339,30 @@ async def on_text(update, context):
         return
 
     awaiting = context.user_data.get("awaiting")
+
+    # --- админ: добавление аккаунтов (логин:пароль прокси) → action=create ---
+    if awaiting == "add":
+        context.user_data["awaiting"] = None
+        if role != "admin":
+            await update.message.reply_text("Добавление доступно только админу.")
+            return
+        accounts = parse_accounts(text, sheet=f"bot:{who}")
+        if not accounts:
+            await update.message.reply_text("Не разобрал.\n" + ADD_HINT, parse_mode="Markdown")
+            return
+
+        def _save():
+            with db.connect() as conn:
+                return save_accounts(conn, accounts)
+
+        n = await asyncio.to_thread(_save)
+        names = "\n".join("• " + a["name"] for a in accounts)
+        no_proxy = [a["name"] for a in accounts if not a["proxy"]]
+        msg = f"Добавлено: {n}\n{names}\n\nПрофили создадутся и залогинятся фоном."
+        if no_proxy:
+            msg += f"\n⚠️ Без прокси: {', '.join(no_proxy)} — вход может не пройти."
+        await update.message.reply_text(msg, reply_markup=_menu_markup(role))
+        return
 
     # --- сотрудник: запрос замены по именам ---
     if awaiting == "request":
