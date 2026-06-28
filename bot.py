@@ -273,6 +273,7 @@ BTN_DELETE = "🗑 Удалить аккаунты"
 BTN_MY_REQUESTS = "📋 Мои заявки"
 BTN_BY_EMPLOYEE = "👥 Сотрудники"
 BTN_RETRY = "♻️ Повторить вход"
+BTN_CHECK_PROXY = "🔌 Проверить прокси"
 
 REQUEST_HINT = ("Пришлите имена профилей, которым нужна замена "
                 "(через пробел/запятую/с новой строки). Например:\n`vk-79990000000 vk-79991112222`")
@@ -294,7 +295,7 @@ def _menu_markup(role: str | None):
     from telegram import ReplyKeyboardMarkup
     if role == "admin":
         rows = [[BTN_STATUS, BTN_BY_EMPLOYEE], [BTN_ADD, BTN_DELETE],
-                [BTN_REQUESTS, BTN_REQUEST], [BTN_RETRY, BTN_APPLY]]
+                [BTN_REQUESTS, BTN_REQUEST], [BTN_RETRY, BTN_CHECK_PROXY], [BTN_APPLY]]
     elif role == "issuer":
         rows = [[BTN_REQUESTS]]
     elif role == "user":
@@ -485,7 +486,7 @@ async def on_text(update, context):
 
     # --- кнопки --- (любая кнопка прерывает незавершённый ввод)
     if text in (BTN_STATUS, BTN_APPLY, BTN_REQUESTS, BTN_REQUEST, BTN_ADD, BTN_DELETE,
-                BTN_MY_REQUESTS, BTN_BY_EMPLOYEE, BTN_RETRY):
+                BTN_MY_REQUESTS, BTN_BY_EMPLOYEE, BTN_RETRY, BTN_CHECK_PROXY):
         context.user_data["awaiting"] = None
     if text == BTN_STATUS:
         return await cmd_status(update, context)
@@ -505,6 +506,31 @@ async def on_text(update, context):
         ])
         await update.message.reply_text(
             "Что повторить? (flood — с учётом кулдауна ~25 мин)", reply_markup=kb)
+        return
+    if text == BTN_CHECK_PROXY:
+        if role != "admin":
+            await update.message.reply_text("Команда доступна только админу.")
+            return
+        await update.message.reply_text("Проверяю прокси всех аккаунтов…")
+        import proxy_check
+
+        def run():
+            with db.connect() as conn:
+                accs = [a for a in db.list_accounts(conn) if a.get("proxy")]
+            good, bad = proxy_check.filter_alive(accs)
+            return len(accs), good, bad
+
+        total, good, bad = await asyncio.to_thread(run)
+        if total == 0:
+            await update.message.reply_text("Нет аккаунтов с прокси.",
+                                            reply_markup=_menu_markup(role))
+            return
+        msg = f"Прокси: ✅ живых {len(good)} / ⛔ мёртвых {len(bad)} из {total}"
+        if bad:
+            msg += "\n\nМёртвые:\n" + "\n".join("• " + a["name"] for a in bad[:30])
+            if len(bad) > 30:
+                msg += f"\n…и ещё {len(bad) - 30}"
+        await update.message.reply_text(msg, reply_markup=_menu_markup(role))
         return
     if text == BTN_APPLY:
         return await cmd_apply(update, context)

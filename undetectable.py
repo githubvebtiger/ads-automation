@@ -14,7 +14,8 @@ import os
 import requests
 
 BASE_URL = os.environ.get("UNDETECTABLE_BASE_URL", "http://127.0.0.1:25325")
-TIMEOUT = 30
+# Старт профиля на слабом/загруженном VPS бывает дольше 30с → даём запас (env).
+TIMEOUT = int(os.environ.get("UNDETECTABLE_TIMEOUT", "90"))
 
 
 class UndetectableError(RuntimeError):

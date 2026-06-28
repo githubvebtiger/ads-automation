@@ -49,3 +49,37 @@ def filter_alive(accounts, proxy_type: str = PROXY_TYPE, timeout: int = CHECK_TI
     good = [a for a, ok in checked if ok]
     bad = [a for a, ok in checked if not ok]
     return good, bad
+
+
+def main() -> None:
+    """Проверка прокси у уже заведённых аккаунтов БД.
+        python proxy_check.py          # все аккаунты с прокси
+        python proxy_check.py --bot    # только добавленные через бота
+    """
+    import sys
+
+    for _s in (sys.stdout, sys.stderr):
+        try:
+            _s.reconfigure(encoding="utf-8")
+        except (AttributeError, ValueError):
+            pass
+
+    import db
+    only_bot = "--bot" in sys.argv[1:]
+    with db.connect() as conn:
+        accounts = [a for a in db.list_accounts(conn) if a.get("proxy")]
+    if only_bot:
+        accounts = [a for a in accounts if (a.get("sheet") or "").startswith("bot:")]
+    if not accounts:
+        print("Нет аккаунтов с прокси для проверки.")
+        return
+    print(f"Проверяю прокси: {len(accounts)}…")
+    good, bad = filter_alive(accounts)
+    print(f"✅ Живых: {len(good)}")
+    print(f"⛔ Мёртвых: {len(bad)}")
+    for a in bad:
+        print(f"   {a['name']} — {a.get('proxy')}")
+
+
+if __name__ == "__main__":
+    main()
