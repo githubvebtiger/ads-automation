@@ -11,6 +11,7 @@
 """
 
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -29,6 +30,10 @@ import undetectable
 from vk_login import VkLoginResult, ensure_logged_in
 
 ACCOUNTS_FILE = Path(__file__).parent / "accounts.json"
+
+# Таймаут подключения к браузеру профиля по CDP (сек). Зависший/битый профиль
+# не должен держать слот волны 3 минуты (дефолт Playwright = 180с) — отсекаем раньше.
+CDP_TIMEOUT_SEC = int(os.environ.get("VK_CDP_TIMEOUT_SEC", "60"))
 
 # Человекочитаемые подписи к результатам входа.
 RESULT_MESSAGES = {
@@ -101,7 +106,7 @@ def login_account(account: dict, verbose: bool = False, profile_id: str | None =
     log(f"→ Браузер поднят за {t_start:.1f}s, подключаюсь по CDP: {endpoint}")
 
     with sync_playwright() as p:
-        browser = p.chromium.connect_over_cdp(endpoint)
+        browser = p.chromium.connect_over_cdp(endpoint, timeout=CDP_TIMEOUT_SEC * 1000)
         context = browser.contexts[0] if browser.contexts else browser.new_context()
         page = context.pages[0] if context.pages else context.new_page()
 
