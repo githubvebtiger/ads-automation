@@ -63,6 +63,18 @@ SUBMIT_SELECTORS = [
 
 # Текстовые маркеры на странице — помогают отличить причину неуспеха.
 TWOFA_MARKERS = ("код", "sms", "подтверд", "code", "no password", "confirmation")
+# Капча проверяется РАНЬШЕ 2fa: текст «код с картинки» содержит «код» и иначе
+# был бы принят за SMS-подтверждение. Маркеры специфичны для капчи.
+CAPTCHA_MARKERS = (
+    "captcha",
+    "капч",
+    "не робот",
+    "not a robot",
+    "robot",
+    "код с картинки",
+    "с картинки",
+    "с изображения",
+)
 FLOOD_MARKERS = (
     "flood control",
     "too many requests",
@@ -80,6 +92,7 @@ class VkLoginResult:
     LOGGED_IN = "logged_in"
     NEEDS_2FA = "needs_2fa"        # требуется SMS/подтверждение — в MVP не обрабатываем
     FLOOD = "flood_control"        # VK временно ограничил частые попытки входа
+    CAPTCHA = "captcha"            # VK показал капчу — в MVP не обрабатываем
     FAILED = "failed"
 
 
@@ -198,6 +211,8 @@ def _poll(page, context, attempts: int, interval_ms: int, check_password: bool) 
         body = _body_text(page)
         if any(w in body for w in FLOOD_MARKERS):
             return "flood"
+        if any(w in body for w in CAPTCHA_MARKERS):   # раньше 2fa: «код с картинки»
+            return "captcha"
         if any(w in body for w in TWOFA_MARKERS):
             return "2fa"
         page.wait_for_timeout(interval_ms)
@@ -267,6 +282,8 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = 
         return VkLoginResult.LOGGED_IN
     if step == "flood":
         return VkLoginResult.FLOOD
+    if step == "captcha":
+        return VkLoginResult.CAPTCHA
     if step == "2fa":
         # Пароля нет — VK ушёл на подтверждение по SMS (no-password flow).
         return VkLoginResult.NEEDS_2FA
@@ -287,6 +304,7 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = 
     return {
         "logged_in": VkLoginResult.LOGGED_IN,
         "flood": VkLoginResult.FLOOD,
+        "captcha": VkLoginResult.CAPTCHA,
         "2fa": VkLoginResult.NEEDS_2FA,
         "failed": VkLoginResult.FAILED,
     }[result]

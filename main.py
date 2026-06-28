@@ -45,6 +45,7 @@ RESULT_MESSAGES = {
     VkLoginResult.LOGGED_IN: "✅ Успешно залогинился",
     VkLoginResult.NEEDS_2FA: "⚠️  Требуется SMS/подтверждение — в MVP не обрабатывается",
     VkLoginResult.FLOOD: "⏳ VK ограничил частые попытки входа (flood control) — подожди и повтори позже",
+    VkLoginResult.CAPTCHA: "🧩 VK показал капчу — в MVP не обрабатывается (смотри скриншоты в logs/)",
     VkLoginResult.FAILED: "❌ Не удалось войти (смотри скриншоты в logs/)",
     # Батч-статус (не VkLoginResult): профиль не найден в Undetectable.
     "skipped_not_found": "⏭️  Профиль не найден в Undetectable (не создан/не в облаке) — пропущен",

@@ -157,6 +157,17 @@ def test_wait_next_step_2fa():
     assert v._wait_for_next_step(page, ctx_anon()) == "2fa"
 
 
+def test_wait_next_step_captcha():
+    page = FakePage(body="please complete the captcha to continue")
+    assert v._wait_for_next_step(page, ctx_anon()) == "captcha"
+
+
+def test_captcha_beats_2fa_text():
+    # «введите код с картинки» содержит «код» (2fa-маркер), но это капча
+    page = FakePage(body="введите код с картинки ниже")
+    assert v._wait_for_next_step(page, ctx_anon()) == "captcha"
+
+
 def test_wait_next_step_timeout():
     page = FakePage(body="")
     assert v._wait_for_next_step(page, ctx_anon(), attempts=2) == "timeout"
@@ -220,6 +231,12 @@ def test_ensure_flood(monkeypatch):
     monkeypatch.setattr(v, "_wait_for_next_step", lambda p, c: "flood")
     page = FakePage(visible={'input[name="login"]', 'button[type="submit"]'})
     assert v.ensure_logged_in(ctx_anon(), page, LOGIN, PWD) == v.VkLoginResult.FLOOD
+
+
+def test_ensure_captcha(monkeypatch):
+    monkeypatch.setattr(v, "_wait_for_next_step", lambda p, c: "captcha")
+    page = FakePage(visible={'input[name="login"]', 'button[type="submit"]'})
+    assert v.ensure_logged_in(ctx_anon(), page, LOGIN, PWD) == v.VkLoginResult.CAPTCHA
 
 
 def test_ensure_timeout_is_failed(monkeypatch):
