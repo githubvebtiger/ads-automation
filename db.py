@@ -182,6 +182,15 @@ def pending_requests(conn) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+def accounts_for_requester(conn, chat_id: str) -> list[dict]:
+    """Аккаунты, замену которых запрашивал этот chat_id (для «Мои заявки»)."""
+    rows = conn.execute(
+        "SELECT * FROM accounts WHERE requested_chat=? ORDER BY updated_at DESC",
+        (str(chat_id),),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
 def fulfill_request(conn, name: str, vk_login: str, vk_password: str,
                     now: str | None = None) -> int:
     """Выдающий вписывает новые креды под заявку: ставит логин/пароль и action='replace',

@@ -169,6 +169,49 @@ def test_parse_fulfillments_keeps_email_login():
     assert items[0]["vk_login"] == "user@mail.com"   # не телефон — '+' не добавляем
 
 
+def test_status_label():
+    assert bot.status_label("logged_in") == "✅ готов"
+    assert bot.status_label("captcha") == "🧩 капча"
+    assert bot.status_label("error: RuntimeError: x") == "⚠️ ошибка"
+    assert bot.status_label(None) == "—"
+    assert bot.status_label("weird") == "weird"          # неизвестный — как есть
+
+
+def test_my_requests_text():
+    assert "нет заявок" in bot.my_requests_text([])
+    txt = bot.my_requests_text([
+        {"name": "vk-1", "status": "logged_in"},
+        {"name": "vk-2", "status": "captcha"},
+    ])
+    assert "vk-1 — ✅ готов" in txt
+    assert "vk-2 — 🧩 капча" in txt
+
+
+def test_summarize_by_employee():
+    accs = [
+        {"sheet": "bot:ivan", "status": "logged_in"},
+        {"sheet": "bot:ivan", "status": "failed"},
+        {"sheet": "bot:ivan", "status": "requested"},
+        {"sheet": "bot:anna", "status": "logged_in"},
+        {"sheet": "bot:anna", "status": "deleted"},      # удалённые не считаем
+    ]
+    txt = bot.summarize_by_employee(accs)
+    assert "bot:ivan: ✅1 / ⏳1 / ⚠️1" in txt
+    assert "bot:anna: ✅1 / ⏳0 / ⚠️0" in txt
+    assert "Итого: ✅2 / ⏳1 / ⚠️1" in txt
+
+
+def test_accounts_for_requester():
+    c = sqlite3.connect(":memory:")
+    c.row_factory = sqlite3.Row
+    db.init(c)
+    db.request_replacement(c, "vk-1", requested_by="ivan", requested_chat="555", now="T1")
+    db.request_replacement(c, "vk-2", requested_by="anna", requested_chat="777", now="T1")
+    mine = db.accounts_for_requester(c, "555")
+    assert [a["name"] for a in mine] == ["vk-1"]
+    c.close()
+
+
 def test_summarize_counts():
     accounts = [
         {"status": "logged_in", "action": ""},
@@ -179,6 +222,6 @@ def test_summarize_counts():
     text = bot.summarize(accounts)
     assert "Всего аккаунтов: 4" in text
     assert "В очереди замен: 1" in text
-    assert "logged_in: 2" in text
-    assert "skipped_not_found: 1" in text
+    assert "✅ готов: 2" in text                      # logged_in → ярлык
+    assert "skipped_not_found: 1" in text            # неизвестный статус — как есть
     assert "—: 1" in text                           # пустой статус

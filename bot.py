@@ -105,7 +105,76 @@ def summarize(accounts: list[dict]) -> str:
     pending = sum(1 for a in accounts if (a.get("action") or "").strip())
     lines = [f"📊 Всего аккаунтов: {total}", f"⏳ В очереди замен: {pending}", "", "По статусу:"]
     for st, n in by_status.most_common():
-        lines.append(f"  {st}: {n}")
+        lines.append(f"  {status_label(st)}: {n}")
+    return "\n".join(lines)
+
+
+# Человеко-понятные ярлыки статусов (для сотрудника/сводок).
+STATUS_LABELS = {
+    "requested": "⏳ ждёт выдачи",
+    "fulfilled": "⏳ в очереди на вход",
+    "created": "⏳ вход в очереди",
+    "replaced": "⏳ вход в очереди",
+    "created_no_cloud_id": "⏳ вход в очереди",
+    "replaced_no_cloud_id": "⏳ вход в очереди",
+    "logged_in": "✅ готов",
+    "already_logged_in": "✅ готов",
+    "needs_2fa": "📲 нужен код из SMS",
+    "captcha": "🧩 капча",
+    "flood_control": "⏳ лимит VK, ждёт",
+    "failed": "❌ не вышло",
+    "deleted": "🗑 удалён",
+}
+
+
+def status_label(status: str | None) -> str:
+    s = (status or "—")
+    if s.startswith("error"):
+        return "⚠️ ошибка"
+    return STATUS_LABELS.get(s, s)
+
+
+def _status_class(status: str | None) -> str:
+    """Грубая категория статуса для сводок: ok / wait / problem / deleted."""
+    s = status or ""
+    if s in ("logged_in", "already_logged_in"):
+        return "ok"
+    if s in ("failed", "captcha") or s.startswith("error"):
+        return "problem"
+    if s == "deleted":
+        return "deleted"
+    return "wait"
+
+
+def my_requests_text(accounts: list[dict]) -> str:
+    """Список заявок сотрудника со статусами (для «Мои заявки»)."""
+    if not accounts:
+        return "У вас пока нет заявок. Нажмите «🔁 Запросить замену»."
+    lines = ["📋 Ваши заявки:"]
+    for a in accounts:
+        lines.append(f"• {a['name']} — {status_label(a.get('status'))}")
+    return "\n".join(lines)
+
+
+def summarize_by_employee(accounts: list[dict]) -> str:
+    """Сводка по сотрудникам (вкладка/источник sheet): готово/ждёт/проблема."""
+    groups: dict[str, dict] = {}
+    for a in accounts:
+        if _status_class(a.get("status")) == "deleted":
+            continue
+        emp = a.get("sheet") or "—"
+        c = groups.setdefault(emp, {"ok": 0, "wait": 0, "problem": 0})
+        c[_status_class(a.get("status"))] += 1
+    if not groups:
+        return "Аккаунтов нет."
+    total = {"ok": 0, "wait": 0, "problem": 0}
+    lines = ["👥 По сотрудникам (✅ готово / ⏳ ждёт / ⚠️ проблема):"]
+    for emp in sorted(groups):
+        c = groups[emp]
+        for k in total:
+            total[k] += c[k]
+        lines.append(f"• {emp}: ✅{c['ok']} / ⏳{c['wait']} / ⚠️{c['problem']}")
+    lines.append(f"Итого: ✅{total['ok']} / ⏳{total['wait']} / ⚠️{total['problem']}")
     return "\n".join(lines)
 
 
@@ -197,6 +266,8 @@ BTN_REQUEST = "🔁 Запросить замену"
 BTN_REQUESTS = "📥 Заявки"
 BTN_ADD = "➕ Добавить аккаунты"
 BTN_DELETE = "🗑 Удалить аккаунты"
+BTN_MY_REQUESTS = "📋 Мои заявки"
+BTN_BY_EMPLOYEE = "👥 Сотрудники"
 
 REQUEST_HINT = ("Пришлите имена профилей, которым нужна замена "
                 "(через пробел/запятую/с новой строки). Например:\n`vk-79990000000 vk-79991112222`")
@@ -217,11 +288,12 @@ def _role(chat_id) -> str | None:
 def _menu_markup(role: str | None):
     from telegram import ReplyKeyboardMarkup
     if role == "admin":
-        rows = [[BTN_STATUS], [BTN_ADD], [BTN_DELETE], [BTN_REQUESTS], [BTN_REQUEST], [BTN_APPLY]]
+        rows = [[BTN_STATUS, BTN_BY_EMPLOYEE], [BTN_ADD, BTN_DELETE],
+                [BTN_REQUESTS, BTN_REQUEST], [BTN_APPLY]]
     elif role == "issuer":
         rows = [[BTN_REQUESTS]]
     elif role == "user":
-        rows = [[BTN_REQUEST]]
+        rows = [[BTN_REQUEST], [BTN_MY_REQUESTS]]
     else:
         rows = [["/whoami"]]
     return ReplyKeyboardMarkup(rows, resize_keyboard=True)
@@ -257,6 +329,32 @@ async def cmd_status(update, context):
         return
     accounts = await asyncio.to_thread(_db_list_accounts)
     await update.message.reply_text(summarize(accounts))
+
+
+async def cmd_my_requests(update, context):
+    """Сотрудник/любая роль: статусы своих заявок."""
+    chat_id = update.effective_chat.id
+    role = _role(chat_id)
+    if role not in ("admin", "issuer", "user"):
+        await update.message.reply_text("Доступ не настроен — сообщите админу свой chat_id.")
+        return
+
+    def _load():
+        with db.connect() as conn:
+            return db.accounts_for_requester(conn, str(chat_id))
+
+    accounts = await asyncio.to_thread(_load)
+    await update.message.reply_text(my_requests_text(accounts),
+                                    reply_markup=_menu_markup(role))
+
+
+async def cmd_by_employee(update, context):
+    """Админ: сводка по сотрудникам."""
+    if _role(update.effective_chat.id) != "admin":
+        await update.message.reply_text("Команда доступна только админу.")
+        return
+    accounts = await asyncio.to_thread(_db_list_accounts)
+    await update.message.reply_text(summarize_by_employee(accounts))
 
 
 async def cmd_apply(update, context):
@@ -329,10 +427,15 @@ async def on_text(update, context):
     who = update.effective_user.username or str(chat_id)
 
     # --- кнопки --- (любая кнопка прерывает незавершённый ввод)
-    if text in (BTN_STATUS, BTN_APPLY, BTN_REQUESTS, BTN_REQUEST, BTN_ADD, BTN_DELETE):
+    if text in (BTN_STATUS, BTN_APPLY, BTN_REQUESTS, BTN_REQUEST, BTN_ADD, BTN_DELETE,
+                BTN_MY_REQUESTS, BTN_BY_EMPLOYEE):
         context.user_data["awaiting"] = None
     if text == BTN_STATUS:
         return await cmd_status(update, context)
+    if text == BTN_MY_REQUESTS:
+        return await cmd_my_requests(update, context)
+    if text == BTN_BY_EMPLOYEE:
+        return await cmd_by_employee(update, context)
     if text == BTN_APPLY:
         return await cmd_apply(update, context)
     if text == BTN_REQUESTS:
@@ -552,6 +655,8 @@ def main() -> None:
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("whoami", cmd_whoami))
     app.add_handler(CommandHandler("status", cmd_status))
+    app.add_handler(CommandHandler("my", cmd_my_requests))
+    app.add_handler(CommandHandler("employees", cmd_by_employee))
     app.add_handler(CommandHandler("apply", cmd_apply))
     app.add_handler(CommandHandler("requests", cmd_requests))
     app.add_handler(CallbackQueryHandler(on_callback))
