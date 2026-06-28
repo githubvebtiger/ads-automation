@@ -84,6 +84,46 @@ def test_login_batch_error_isolated(conn):
     assert db.get_account(conn, "vk-1")["status"].startswith("error")
 
 
+def _ready_proxy(conn, name, proxy, status="created", chat="555"):
+    db.upsert_account(conn, {"name": name, "vk_login": "+1", "vk_password": "p",
+                             "proxy": proxy, "action": "", "sheet": "s"}, now="T1")
+    db.set_status(conn, name, status, now="T1")
+    conn.execute("UPDATE accounts SET requested_chat=? WHERE name=?", (chat, name))
+
+
+def test_login_batch_flags_bad_proxy_on_failure(conn):
+    _ready_proxy(conn, "vk-1", "1.2.3.4:8000:u:p")
+    res = worker.login_batch(conn, login_fn=lambda a: "failed", now="T2",
+                             proxy_alive=lambda p: False)        # прокси мёртвый
+    assert res[0]["result"] == "bad_proxy"
+    assert "прокси" in res[0]["notify"][1].lower()
+
+
+def test_login_batch_keeps_failed_if_proxy_ok(conn):
+    _ready_proxy(conn, "vk-1", "1.2.3.4:8000:u:p")
+    res = worker.login_batch(conn, login_fn=lambda a: "failed", now="T2",
+                             proxy_alive=lambda p: True)         # прокси живой
+    assert res[0]["result"] == "failed"
+
+
+def test_login_batch_no_proxy_check_on_success(conn):
+    _ready_proxy(conn, "vk-1", "1.2.3.4:8000:u:p")
+    calls = []
+    res = worker.login_batch(conn, login_fn=lambda a: "logged_in", now="T2",
+                             proxy_alive=lambda p: calls.append(p) or False)
+    assert res[0]["result"] == "logged_in" and calls == []      # успех — прокси не пингуем
+
+
+def test_login_batch_error_checks_proxy(conn):
+    _ready_proxy(conn, "vk-1", "1.2.3.4:8000:u:p")
+
+    def boom(a):
+        raise RuntimeError("ERR_TUNNEL_CONNECTION_FAILED")
+
+    res = worker.login_batch(conn, login_fn=boom, now="T2", proxy_alive=lambda p: False)
+    assert res[0]["result"] == "bad_proxy"
+
+
 def test_login_batch_counts_attempts(conn):
     _ready(conn, "vk-1", status="created", chat="1")
     worker.login_batch(conn, login_fn=lambda a: "failed", now="T2")

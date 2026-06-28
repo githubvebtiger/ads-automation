@@ -36,6 +36,7 @@ NOTIFY_MESSAGES = {
     "captcha": "🧩 Профиль {name}: VK просит капчу — нужна ручная проверка.",
     "needs_2fa": "📲 Профиль {name}: VK просит код из SMS — нужна ручная проверка.",
     "no_account": "🚫 Профиль {name}: VK не нашёл аккаунт (ушёл на регистрацию) — проверьте логин/пароль.",
+    "bad_proxy": "🔌 Профиль {name}: прокси не отвечает — замените прокси.",
     "failed": "❌ Профиль {name}: войти не удалось.",
 }
 
@@ -44,6 +45,32 @@ def recreate_pending(conn, **kw):
     """Выполнить очередь действий (create/delete/replace). Возвращает список результатов."""
     import sync_profiles
     return sync_profiles.process_actions(conn, apply=True, **kw)
+
+
+def _classify_proxy(acc: dict, result: str, proxy_alive=None) -> str:
+    """Если вход упал (failed/error) — пингуем прокси аккаунта: мёртвый → 'bad_proxy'.
+    Так сразу видно, причина в прокси или в чём-то ещё. proxy_alive инъектируется
+    для тестов; по умолчанию — proxy_check.is_alive (сеть)."""
+    if result in LOGIN_SUCCESS:
+        return result
+    if not (result == "failed" or result.startswith("error")):
+        return result                       # captcha/2fa/no_account/flood — причина ясна
+    proxy = acc.get("proxy")
+    if not proxy:
+        return result
+    checker = proxy_alive
+    if checker is None:
+        try:
+            import proxy_check
+            checker = proxy_check.is_alive
+        except Exception:
+            return result
+    try:
+        if not checker(proxy):
+            return "bad_proxy"
+    except Exception:
+        pass
+    return result
 
 
 def _notify_for(acc: dict, result: str):
@@ -56,7 +83,7 @@ def _notify_for(acc: dict, result: str):
 
 
 def login_batch(conn, login_fn, concurrency: int = 1, now=None,
-                clock=time.perf_counter) -> list[dict]:
+                clock=time.perf_counter, proxy_alive=None) -> list[dict]:
     """Логинит до `concurrency` профилей из очереди ОДНОЙ волной (параллельно).
 
     Профили независимы (свой аккаунт + прокси + отпечаток), поэтому общего лимита
@@ -73,9 +100,11 @@ def login_batch(conn, login_fn, concurrency: int = 1, now=None,
     def _one(acc):
         t0 = clock()
         try:
-            return acc, login_fn(acc), clock() - t0
+            result = login_fn(acc)
         except Exception as exc:  # сбой одного входа не роняет волну
-            return acc, f"error: {exc.__class__.__name__}: {exc}", clock() - t0
+            result = f"error: {exc.__class__.__name__}: {exc}"
+        result = _classify_proxy(acc, result, proxy_alive)   # мёртвый прокси → bad_proxy
+        return acc, result, clock() - t0
 
     with ThreadPoolExecutor(max_workers=n) as ex:
         pairs = list(ex.map(_one, candidates))
