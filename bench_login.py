@@ -12,8 +12,13 @@
     VK_SOURCE=json python bench_login.py  # источник accounts.json вместо БД
 
 Переменные окружения:
-    VK_SOURCE            db | json (по умолчанию db)
+    VK_SOURCE            db | json | undetectable (по умолчанию db)
+                         undetectable = брать профили прямо из Undetectable
+                         (для замера на реальных профилях без кредов)
     VK_BENCH_CONCURRENCY параллельность по умолчанию (если не задана 2-м аргументом)
+
+Замер на реальных профилях (не из БД):
+    VK_SOURCE=undetectable python bench_login.py 10 3
 """
 
 import os
@@ -32,10 +37,23 @@ from main import RESULT_MESSAGES, login_account, resolve_account_profile_id
 
 
 def _load_accounts() -> list[dict]:
+    """Аккаунты для замера. Источник — VK_SOURCE:
+      * db   — из локальной БД (только заведённые аккаунты);
+      * json — из accounts.json;
+      * undetectable — прямо из Undetectable (все 1664 профиля). Кредов нет, поэтому
+        замеряем «старт профиля + проверка сессии»: у живых вернётся «уже залогинен».
+    """
     source = os.environ.get("VK_SOURCE", "db").lower()
     if source == "json":
         import batch_login
         return batch_login.load_accounts()
+    if source in ("undetectable", "und", "u"):
+        import undetectable
+        return [
+            {"name": p.get("name"), "cloud_id": p.get("cloud_id"),
+             "profile_id": p.get("id"), "vk_login": "", "vk_password": ""}
+            for p in undetectable.list_profiles() if isinstance(p, dict)
+        ]
     import db
     with db.connect() as conn:
         return db.list_accounts(conn)
