@@ -127,7 +127,9 @@ def login_account(account: dict, verbose: bool = False, profile_id: str | None =
 
             log("→ Захожу в VK...")
             t1 = time.perf_counter()
-            result = ensure_logged_in(context, page, account["vk_login"], account["vk_password"])
+            tag = account.get("name") or str(profile_id)
+            result = ensure_logged_in(context, page, account["vk_login"],
+                                      account["vk_password"], tag=tag)
             t_login = time.perf_counter() - t1
             log(f"→ Вход в VK занял {t_login:.1f}s (старт профиля {t_start:.1f}s), итог: {result}")
             return result

@@ -209,8 +209,14 @@ def _wait_for_auth(page, context, attempts: int = 30, interval_ms: int = 500) ->
     return _poll(page, context, attempts, interval_ms, check_password=False)
 
 
-def ensure_logged_in(context, page, vk_login: str, vk_password: str) -> str:
-    """Гарантирует вход в VK. Возвращает один из VkLoginResult.*"""
+def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = "") -> str:
+    """Гарантирует вход в VK. Возвращает один из VkLoginResult.*
+
+    tag — префикс для скриншотов (имя профиля), чтобы при параллельных входах
+    файлы не перезатирали друг друга (logs/<tag>_03_after_login.png)."""
+    def shot(name: str) -> None:
+        _screenshot(page, f"{tag}_{name}" if tag else name)
+
     # Бортовой предел на любые ожидания Playwright: при оверлеях/спиннерах
     # действие падает за 10с, а не висит дефолтные 30с × ретраи.
     try:
@@ -222,10 +228,10 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str) -> str:
     _pause(page, 1800, 3000)
 
     if _has_auth_cookie(context):
-        _screenshot(page, "already_logged_in")
+        shot("already_logged_in")
         return VkLoginResult.ALREADY
 
-    _screenshot(page, "01_login_page")
+    shot("01_login_page")
 
     # Шаг 0 — лендинг показывает QR-вход. Раскрываем форму логина:
     # дождаться кнопки «другой способ», пробивающе кликнуть, дождаться поля логина.
@@ -233,7 +239,7 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str) -> str:
         if _wait_for_any(page, OTHER_OPTIONS_SELECTORS, timeout_ms=10000):
             _click_first(page, OTHER_OPTIONS_SELECTORS)
             _wait_for_any(page, LOGIN_SELECTORS, timeout_ms=10000)
-        _screenshot(page, "01b_login_form")
+        shot("01b_login_form")
 
     # Если логинимся почтой — переключаемся на вкладку Email.
     if "@" in vk_login:
@@ -242,14 +248,14 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str) -> str:
 
     # Шаг 1 — логин (почта/телефон).
     if not _fill_first(page, LOGIN_SELECTORS, vk_login):
-        _screenshot(page, "02_no_login_field")
+        shot("02_no_login_field")
         return VkLoginResult.FAILED
     _click_first(page, SUBMIT_SELECTORS)
     _pause(page, 1000, 1800)
 
     # Шаг 2 — ждём появления следующего экрана (медленный прокси = долгий спиннер).
     step = _wait_for_next_step(page, context)
-    _screenshot(page, "03_after_login")
+    shot("03_after_login")
     if step == "logged_in":
         return VkLoginResult.LOGGED_IN
     if step == "flood":
@@ -258,19 +264,19 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str) -> str:
         # Пароля нет — VK ушёл на подтверждение по SMS (no-password flow).
         return VkLoginResult.NEEDS_2FA
     if step == "timeout":
-        _screenshot(page, "04_timeout_no_next_step")
+        shot("04_timeout_no_next_step")
         return VkLoginResult.FAILED
 
     # step == "password" — поле пароля появилось, вводим.
     if not _fill_first(page, PASSWORD_SELECTORS, vk_password):
-        _screenshot(page, "04_no_password_field")
+        shot("04_no_password_field")
         return VkLoginResult.FAILED
     _click_first(page, SUBMIT_SELECTORS)
     _pause(page, 1000, 1800)
 
     # Шаг 3 — ждём авторизацию (cookie remixsid) либо причину неуспеха.
     result = _wait_for_auth(page, context)
-    _screenshot(page, "05_after_password")
+    shot("05_after_password")
     return {
         "logged_in": VkLoginResult.LOGGED_IN,
         "flood": VkLoginResult.FLOOD,
