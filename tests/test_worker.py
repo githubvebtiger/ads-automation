@@ -84,6 +84,47 @@ def test_login_batch_error_isolated(conn):
     assert db.get_account(conn, "vk-1")["status"].startswith("error")
 
 
+def test_login_batch_counts_attempts(conn):
+    _ready(conn, "vk-1", status="created", chat="1")
+    worker.login_batch(conn, login_fn=lambda a: "failed", now="T2")
+    assert db.get_account(conn, "vk-1")["attempts"] == 1
+    db.set_status(conn, "vk-1", "created", "T3")
+    worker.login_batch(conn, login_fn=lambda a: "failed", now="T4")
+    assert db.get_account(conn, "vk-1")["attempts"] == 2
+
+
+def test_login_batch_resets_attempts_on_success(conn):
+    _ready(conn, "vk-1", status="created", chat="1")
+    db.increment_attempts(conn, "vk-1", "T1")
+    worker.login_batch(conn, login_fn=lambda a: "logged_in", now="T2")
+    assert db.get_account(conn, "vk-1")["attempts"] == 0
+
+
+def test_requeue_due_returns_eligible(conn):
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    old = (now - timedelta(minutes=60)).isoformat(timespec="seconds")
+    fresh = (now - timedelta(minutes=1)).isoformat(timespec="seconds")
+    _ready(conn, "ready", status="failed")
+    db.set_status(conn, "ready", "failed", old)              # отлежал кулдаун
+    _ready(conn, "fresh", status="failed")
+    db.set_status(conn, "fresh", "failed", fresh)            # ещё рано
+    requeued = worker.requeue_due(conn, now_dt=now)
+    assert requeued == ["ready"]
+    assert db.get_account(conn, "ready")["status"] == "created"
+    assert db.get_account(conn, "fresh")["status"] == "failed"
+
+
+def test_requeue_due_respects_max_attempts(conn):
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    old = (now - timedelta(minutes=60)).isoformat(timespec="seconds")
+    _ready(conn, "spent", status="failed")
+    db.set_status(conn, "spent", "failed", old)
+    conn.execute("UPDATE accounts SET attempts=9 WHERE name='spent'")
+    assert worker.requeue_due(conn, now_dt=now, max_attempts=3) == []  # попытки исчерпаны
+
+
 def test_recreate_pending_runs_queue(conn):
     db.upsert_account(conn, {"name": "vk-new", "vk_login": "+1", "vk_password": "p",
                              "proxy": "1.2.3.4:1:u:pw", "action": "create", "sheet": "s"}, now="T1")

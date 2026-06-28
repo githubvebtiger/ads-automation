@@ -31,9 +31,12 @@ import worker
 # Фоновый воркер (сек / параллельность).
 RECREATE_INTERVAL = int(os.environ.get("VK_RECREATE_INTERVAL", "120"))   # пересоздание профилей
 LOGIN_INTERVAL = int(os.environ.get("VK_LOGIN_INTERVAL", "60"))          # частота волн логина
+RETRY_INTERVAL = int(os.environ.get("VK_RETRY_INTERVAL", "600"))         # авто-ретрай failed/flood
 # Профили независимы (свой аккаунт+прокси) — общего лимита VK нет; ограничивают
 # только время входа и RAM/CPU VPS. На «Старт» (4 ГБ) держим 1.
 LOGIN_CONCURRENCY = int(os.environ.get("VK_LOGIN_CONCURRENCY", "1"))
+# Проверять прокси при добавлении аккаунтов (мёртвые отклоняются сразу).
+CHECK_PROXY_ON_ADD = os.environ.get("VK_CHECK_PROXY_ON_ADD", "1") == "1"
 
 TOKEN_FILE = Path(__file__).parent / "telegram-token.txt"
 ADMINS_FILE = Path(__file__).parent / "telegram-admins.txt"
@@ -541,16 +544,31 @@ async def on_text(update, context):
             await update.message.reply_text("Не разобрал.\n" + ADD_HINT, parse_mode="Markdown")
             return
 
+        bad = []
+        if CHECK_PROXY_ON_ADD:
+            await update.message.reply_text(f"Проверяю прокси ({len(accounts)})…")
+            import proxy_check
+            accounts, bad = await asyncio.to_thread(proxy_check.filter_alive, accounts)
+        if not accounts:
+            await update.message.reply_text(
+                "Ни один прокси не отвечает — ничего не добавил.\n"
+                f"Проблемные: {', '.join(a['name'] for a in bad)}",
+                reply_markup=_menu_markup(role))
+            return
+
         def _save():
             with db.connect() as conn:
                 return save_accounts(conn, accounts)
 
         n = await asyncio.to_thread(_save)
         names = "\n".join("• " + a["name"] for a in accounts)
+        suffix = " (прокси живые)" if CHECK_PROXY_ON_ADD else ""
+        msg = f"Добавлено: {n}{suffix}\n{names}\n\nПрофили создадутся и залогинятся фоном."
         no_proxy = [a["name"] for a in accounts if not a["proxy"]]
-        msg = f"Добавлено: {n}\n{names}\n\nПрофили создадутся и залогинятся фоном."
         if no_proxy:
             msg += f"\n⚠️ Без прокси: {', '.join(no_proxy)} — вход может не пройти."
+        if bad:
+            msg += f"\n\n⛔ Пропущены (прокси не отвечает): {', '.join(a['name'] for a in bad)}"
         await update.message.reply_text(msg, reply_markup=_menu_markup(role))
         return
 
@@ -708,6 +726,27 @@ async def _job_login(context):
                 await context.bot.send_message(int(chat), text)
             except Exception:
                 pass
+    # Капча требует ручной проверки — отдельно пингуем админов.
+    captcha = [res["name"] for res in results or [] if res.get("result") == "captcha"]
+    if captcha:
+        await _notify(context, admin_ids(),
+                      "🧩 Капча при входе: " + ", ".join(captcha) + " — нужна ручная проверка.")
+
+
+async def _job_retry(context):
+    """Авто-ретрай: раз в RETRY_INTERVAL возвращает в очередь упавшие (failed/flood),
+    что не исчерпали попытки и отлежали кулдаун. Их подхватит обычный логин-джоб."""
+    def run():
+        with db.connect() as conn:
+            return worker.requeue_due(conn)
+    try:
+        async with _worker_lock:
+            requeued = await asyncio.to_thread(run)
+    except Exception as exc:
+        print("job retry error:", exc)
+        return
+    if requeued:
+        print(f"  авто-ретрай: вернул в очередь {len(requeued)}: {', '.join(requeued)}")
 
 
 def main() -> None:
@@ -728,8 +767,10 @@ def main() -> None:
     if app.job_queue is not None:
         app.job_queue.run_repeating(_job_recreate, interval=RECREATE_INTERVAL, first=10)
         app.job_queue.run_repeating(_job_login, interval=LOGIN_INTERVAL, first=20)
+        app.job_queue.run_repeating(_job_retry, interval=RETRY_INTERVAL, first=RETRY_INTERVAL)
         print(f"Воркер: пересоздание каждые {RECREATE_INTERVAL}s, "
-              f"логин волнами каждые {LOGIN_INTERVAL}s по {LOGIN_CONCURRENCY} параллельно")
+              f"логин волнами каждые {LOGIN_INTERVAL}s по {LOGIN_CONCURRENCY} параллельно, "
+              f"авто-ретрай каждые {RETRY_INTERVAL}s")
     else:
         print("ВНИМАНИЕ: job_queue недоступен — установи python-telegram-bot[job-queue]. "
               "Фоновый воркер НЕ запущен (бот работает, авто-логина нет).")

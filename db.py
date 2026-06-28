@@ -44,12 +44,18 @@ CREATE TABLE IF NOT EXISTS accounts (
     request      TEXT,   -- заявка на замену: 'requested' или NULL
     requested_by TEXT,   -- кто запросил замену (username для отображения)
     requested_chat TEXT, -- chat_id заявителя (для финального уведомления)
+    attempts     INTEGER DEFAULT 0,  -- число попыток входа (для авто-ретрая с бэк-оффом)
     updated_at   TEXT
 );
 """
 
-# Колонки, добавленные позже (для миграции старых БД).
-_LATER_COLUMNS = ("request", "requested_by", "requested_chat")
+# Колонки, добавленные позже (имя, тип) — для миграции старых БД.
+_LATER_COLUMNS = (
+    ("request", "TEXT"),
+    ("requested_by", "TEXT"),
+    ("requested_chat", "TEXT"),
+    ("attempts", "INTEGER DEFAULT 0"),
+)
 
 # Статусы «профиль пересоздан/создан, но ещё не залогинен» (кандидаты на вход).
 NEEDS_LOGIN_STATUSES = ("created", "replaced",
@@ -88,9 +94,9 @@ def init(conn) -> None:
     conn.executescript(SCHEMA)
     # миграция: добить колонки, которых нет в старой БД
     cols = {r[1] for r in conn.execute("PRAGMA table_info(accounts)").fetchall()}
-    for col in _LATER_COLUMNS:
+    for col, coltype in _LATER_COLUMNS:
         if col not in cols:
-            conn.execute(f"ALTER TABLE accounts ADD COLUMN {col} TEXT")
+            conn.execute(f"ALTER TABLE accounts ADD COLUMN {col} {coltype}")
 
 
 def upsert_account(conn, account: dict, now: str | None = None) -> None:
@@ -157,6 +163,20 @@ def set_profile_id(conn, name: str, profile_id: str, now: str | None = None) -> 
 
 def clear_action(conn, name: str, now: str | None = None) -> None:
     _set_field(conn, name, "action", None, now)
+
+
+def increment_attempts(conn, name: str, now: str | None = None) -> None:
+    conn.execute(
+        "UPDATE accounts SET attempts=COALESCE(attempts,0)+1, updated_at=? WHERE name=?",
+        (now or _now(), name),
+    )
+
+
+def reset_attempts(conn, name: str, now: str | None = None) -> None:
+    conn.execute(
+        "UPDATE accounts SET attempts=0, updated_at=? WHERE name=?",
+        (now or _now(), name),
+    )
 
 
 # --- конвейер замен (заявки) --------------------------------------------------

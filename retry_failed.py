@@ -74,6 +74,7 @@ def reset(names: list[str]) -> int:
     with db.connect() as conn:
         for n in names:
             db.set_status(conn, n, "created")
+            db.reset_attempts(conn, n)        # ручной ретрай — даём попытки заново
     return len(names)
 
 

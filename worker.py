@@ -11,12 +11,22 @@
 лениво (тянет Playwright) — чтобы login_next тестировался без тяжёлых зависимостей.
 """
 
+import os
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 
 import db
 
 LOGIN_SUCCESS = ("logged_in", "already_logged_in")
+
+# Авто-ретрай: до скольких попыток входа и через сколько минут повторять по статусу.
+# captcha/needs_2fa НЕ ретраим (нужно действие человека).
+MAX_LOGIN_ATTEMPTS = int(os.environ.get("VK_MAX_LOGIN_ATTEMPTS", "3"))
+RETRY_COOLDOWN_MIN = {
+    "flood_control": int(os.environ.get("VK_FLOOD_COOLDOWN_MIN", "25")),
+    "failed": int(os.environ.get("VK_FAILED_COOLDOWN_MIN", "10")),
+}
 
 # Сообщения заявителю по итогу входа. flood намеренно НЕ уведомляем — это не финал
 # (аккаунт ждёт повторной попытки), чтобы не слать лишний шум.
@@ -72,7 +82,45 @@ def login_batch(conn, login_fn, concurrency: int = 1, now=None,
     results = []
     for acc, result, seconds in pairs:
         db.set_status(conn, acc["name"], result, now)
+        if result in LOGIN_SUCCESS:
+            db.reset_attempts(conn, acc["name"], now)      # успех — счётчик обнуляем
+        else:
+            db.increment_attempts(conn, acc["name"], now)  # неуспех — +1 к попыткам
         results.append({"name": acc["name"], "result": result,
                         "notify": _notify_for(acc, result),
                         "seconds": round(seconds, 1)})
     return results
+
+
+def _minutes_since(iso: str | None, now_dt: datetime) -> float:
+    if not iso:
+        return 1e9
+    try:
+        t = datetime.fromisoformat(iso)
+    except ValueError:
+        return 1e9
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=timezone.utc)
+    return (now_dt - t).total_seconds() / 60
+
+
+def requeue_due(conn, now_dt: datetime | None = None, now_iso: str | None = None,
+                max_attempts: int = MAX_LOGIN_ATTEMPTS,
+                cooldowns: dict | None = None) -> list[str]:
+    """Авто-ретрай: возвращает в очередь на вход (status='created') аккаунты,
+    которые упали в failed/flood, ещё не исчерпали попытки и отлежали кулдаун.
+    captcha/needs_2fa не трогаем — там нужно действие человека."""
+    now_dt = now_dt or datetime.now(timezone.utc)
+    cooldowns = cooldowns or RETRY_COOLDOWN_MIN
+    requeued = []
+    for a in db.list_accounts(conn):
+        st = a.get("status")
+        if st not in cooldowns:
+            continue
+        if (a.get("attempts") or 0) >= max_attempts:
+            continue
+        if _minutes_since(a.get("updated_at"), now_dt) < cooldowns[st]:
+            continue
+        db.set_status(conn, a["name"], "created", now_iso)   # подхватит login_batch
+        requeued.append(a["name"])
+    return requeued
