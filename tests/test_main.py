@@ -91,3 +91,47 @@ def test_resolve_none_when_unresolvable(monkeypatch):
     monkeypatch.setattr(main.undetectable, "resolve_profile_id",
                         _fake_resolver({}))
     assert main.resolve_account_profile_id({"name": "x", "profile_id": "y"}) is None
+
+
+# --- login_account: закрытие профиля после входа ------------------------------
+
+class _FakePW:
+    """Минимальная заглушка sync_playwright() — контекст-менеджер с chromium."""
+    def __enter__(self):
+        class _Page: pass
+        class _Ctx:
+            pages = [_Page()]
+        class _Browser:
+            contexts = [_Ctx()]
+        class _Chromium:
+            def connect_over_cdp(self, *a, **k): return _Browser()
+        class _P:
+            chromium = _Chromium()
+        return _P()
+    def __exit__(self, *a): return False
+
+
+def _patch_login(monkeypatch, stop_calls):
+    monkeypatch.setattr(main.undetectable, "start_profile", lambda pid: {})
+    monkeypatch.setattr(main.undetectable, "cdp_endpoint", lambda d: "ws://x")
+    monkeypatch.setattr(main.undetectable, "stop_profile",
+                        lambda pid: stop_calls.append(pid))
+    monkeypatch.setattr(main, "sync_playwright", lambda: _FakePW())
+    monkeypatch.setattr(main, "ensure_logged_in", lambda *a, **k: "logged_in")
+
+
+def test_login_account_closes_profile_when_close_after(monkeypatch):
+    stop_calls = []
+    _patch_login(monkeypatch, stop_calls)
+    acc = {"name": "vk-1", "vk_login": "+1", "vk_password": "p"}
+    res = main.login_account(acc, profile_id="PID", close_after=True)
+    assert res == "logged_in"
+    assert stop_calls == ["PID"]            # профиль закрыт
+
+
+def test_login_account_keeps_open_when_not_close_after(monkeypatch):
+    stop_calls = []
+    _patch_login(monkeypatch, stop_calls)
+    acc = {"name": "vk-1", "vk_login": "+1", "vk_password": "p"}
+    main.login_account(acc, profile_id="PID", close_after=False)
+    assert stop_calls == []                 # профиль остался открытым

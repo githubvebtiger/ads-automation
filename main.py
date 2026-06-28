@@ -35,6 +35,10 @@ ACCOUNTS_FILE = Path(__file__).parent / "accounts.json"
 # не должен держать слот волны 3 минуты (дефолт Playwright = 180с) — отсекаем раньше.
 CDP_TIMEOUT_SEC = int(os.environ.get("VK_CDP_TIMEOUT_SEC", "60"))
 
+# Закрывать профиль после входа (сессия хранится в профиле). Включено по умолчанию,
+# чтобы открытые браузеры не копились на сервере. Отключить: VK_CLOSE_AFTER_LOGIN=0.
+CLOSE_AFTER_LOGIN = os.environ.get("VK_CLOSE_AFTER_LOGIN", "1") == "1"
+
 # Человекочитаемые подписи к результатам входа.
 RESULT_MESSAGES = {
     VkLoginResult.ALREADY: "✅ Уже был залогинен (сессия в профиле жива)",
@@ -78,12 +82,22 @@ def resolve_account_profile_id(account: dict) -> str | None:
     return None
 
 
-def login_account(account: dict, verbose: bool = False, profile_id: str | None = None) -> str:
+def login_account(account: dict, verbose: bool = False, profile_id: str | None = None,
+                  close_after: bool | None = None) -> str:
     """Запускает профиль аккаунта и логинит его в VK. Возвращает VkLoginResult.*
 
     profile_id можно передать готовым (например, из батча); иначе ищем портабельно
-    через resolve_account_profile_id. Браузер не закрываем — профиль остаётся залогинен.
+    через resolve_account_profile_id.
+
+    close_after — закрывать ли профиль после входа. Кука сессии хранится В профиле,
+    поэтому браузер можно гасить — при повторном открытии будет «уже залогинен».
+    Это критично для пачек/24-7: иначе открытые браузеры копятся и кладут сервер.
+    None → берём из VK_CLOSE_AFTER_LOGIN (по умолчанию закрываем). Интерактивный
+    `python main.py` передаёт False, чтобы окно осталось открытым для осмотра.
     """
+    if close_after is None:
+        close_after = CLOSE_AFTER_LOGIN
+
     def log(msg: str) -> None:
         if verbose:
             print(msg)
@@ -105,24 +119,33 @@ def login_account(account: dict, verbose: bool = False, profile_id: str | None =
     t_start = time.perf_counter() - t0
     log(f"→ Браузер поднят за {t_start:.1f}s, подключаюсь по CDP: {endpoint}")
 
-    with sync_playwright() as p:
-        browser = p.chromium.connect_over_cdp(endpoint, timeout=CDP_TIMEOUT_SEC * 1000)
-        context = browser.contexts[0] if browser.contexts else browser.new_context()
-        page = context.pages[0] if context.pages else context.new_page()
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.connect_over_cdp(endpoint, timeout=CDP_TIMEOUT_SEC * 1000)
+            context = browser.contexts[0] if browser.contexts else browser.new_context()
+            page = context.pages[0] if context.pages else context.new_page()
 
-        log("→ Захожу в VK...")
-        t1 = time.perf_counter()
-        result = ensure_logged_in(context, page, account["vk_login"], account["vk_password"])
-        t_login = time.perf_counter() - t1
-        log(f"→ Вход в VK занял {t_login:.1f}s (старт профиля {t_start:.1f}s), итог: {result}")
-        return result
+            log("→ Захожу в VK...")
+            t1 = time.perf_counter()
+            result = ensure_logged_in(context, page, account["vk_login"], account["vk_password"])
+            t_login = time.perf_counter() - t1
+            log(f"→ Вход в VK занял {t_login:.1f}s (старт профиля {t_start:.1f}s), итог: {result}")
+            return result
+    finally:
+        if close_after:
+            try:
+                undetectable.stop_profile(profile_id)   # сессия уже в профиле — гасим браузер
+                log("→ Профиль закрыт (сессия сохранена в профиле).")
+            except Exception as exc:
+                log(f"⚠️  Не удалось закрыть профиль {profile_id}: {exc}")
 
 
 def main() -> None:
     profile_ref = sys.argv[1] if len(sys.argv) > 1 else None
     account = load_account(profile_ref)
 
-    result = login_account(account, verbose=True)
+    # Интерактивный запуск: окно оставляем открытым, чтобы можно было осмотреть.
+    result = login_account(account, verbose=True, close_after=False)
     print(RESULT_MESSAGES.get(result, result))
     print("→ Готово. Профиль остаётся открытым и залогиненным.")
 
