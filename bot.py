@@ -37,6 +37,8 @@ RETRY_INTERVAL = int(os.environ.get("VK_RETRY_INTERVAL", "600"))         # ав�
 LOGIN_CONCURRENCY = int(os.environ.get("VK_LOGIN_CONCURRENCY", "1"))
 # Проверять прокси при добавлении аккаунтов (мёртвые отклоняются сразу).
 CHECK_PROXY_ON_ADD = os.environ.get("VK_CHECK_PROXY_ON_ADD", "1") == "1"
+# Сколько заявок показывать кнопками «Выдать»; больше — только список + пачка.
+REQUESTS_BUTTONS_MAX = int(os.environ.get("VK_REQUESTS_BUTTONS_MAX", "5"))
 
 TOKEN_FILE = Path(__file__).parent / "telegram-token.txt"
 ADMINS_FILE = Path(__file__).parent / "telegram-admins.txt"
@@ -391,16 +393,25 @@ async def cmd_requests(update, context):
     if not reqs:
         await update.message.reply_text("Заявок на замену нет.")
         return
-    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
-    buttons = [[InlineKeyboardButton(f"Выдать: {r['name']}", callback_data="fulfill:" + r["name"])]
-               for r in reqs]
     lines = [f"• {r['name']} (от {r.get('requested_by') or '—'})" for r in reqs]
     context.user_data["awaiting"] = "fulfill"   # для пачки `имя логин:пароль`
-    await update.message.reply_text(
-        "Заявки на замену:\n" + "\n".join(lines) +
-        "\n\nНажми «Выдать» у нужной и пришли только `логин:пароль`,\n"
-        "или пачкой строками `имя_профиля логин:пароль`.",
-        reply_markup=InlineKeyboardMarkup(buttons), parse_mode="Markdown")
+    # Гибрид: при малом числе заявок — кнопки «Выдать» (один тап, без печати имени);
+    # при многих — без кнопок, только список и подсказка слать пачкой (иначе стена кнопок).
+    if len(reqs) <= REQUESTS_BUTTONS_MAX:
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+        buttons = [[InlineKeyboardButton(f"Выдать: {r['name']}",
+                                         callback_data="fulfill:" + r["name"])] for r in reqs]
+        await update.message.reply_text(
+            "Заявки на замену:\n" + "\n".join(lines) +
+            "\n\nНажми «Выдать» у нужной и пришли только `логин:пароль`,\n"
+            "или пачкой строками `имя_профиля логин:пароль`.",
+            reply_markup=InlineKeyboardMarkup(buttons), parse_mode="Markdown")
+    else:
+        await update.message.reply_text(
+            f"Заявок на замену: {len(reqs)}\n" + "\n".join(lines) +
+            "\n\nПришли креды пачкой — строками `имя_профиля логин:пароль` "
+            "(можно частями, в любое время).",
+            parse_mode="Markdown")
 
 
 async def on_callback(update, context):
