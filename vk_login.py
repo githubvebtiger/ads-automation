@@ -188,18 +188,39 @@ def _wait_for_any(page, selectors: list[str], timeout_ms: int = 10000,
     return None
 
 
+def _digits(s: str) -> str:
+    return "".join(c for c in (s or "") if c.isdigit())
+
+
 def _fill_first(page, selectors: list[str], value: str) -> bool:
     """Вводит value в первое подходящее поле, имитируя ручной набор:
-    клик по полю, очистка, затем посимвольная печать со случайной задержкой."""
+    клик по полю, очистка, затем посимвольная печать со случайной задержкой.
+
+    Поле телефона VK маскируется (само вставляет пробелы) и при посимвольном
+    вводе иногда ПЕРЕСТАВЛЯЕТ цифры → 'Invalid request'. Поэтому после набора
+    сверяем цифры в поле с нужными и при несовпадении ставим значение целиком."""
     el = _first_visible(page, selectors)
     if not el:
         return False
     _robust_click(el)
     _pause(page, 150, 400)
-    el.fill("")  # на случай автоподстановки
+    try:
+        el.fill("")  # на случай автоподстановки
+    except Exception:
+        pass
     for ch in value:
         el.type(ch, delay=random.randint(80, 180))
     _pause(page, 200, 600)  # «человек» дочитал поле перед кликом
+    try:
+        got = el.input_value()
+    except Exception:
+        got = None
+    if got is not None and _digits(got) != _digits(value):
+        try:
+            el.fill("")
+            el.fill(value)      # прямая установка — маска не успевает переставить
+        except Exception:
+            pass
     return True
 
 

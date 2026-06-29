@@ -104,6 +104,51 @@ def test_fill_first_no_field_returns_false():
     assert v._fill_first(FakePage(visible=set()), v.LOGIN_SELECTORS, "x") is False
 
 
+def test_fill_first_corrects_scrambled_phone():
+    # маскированное поле «перемешало» цифры → должны поставить значение целиком
+    class ScrambleEl:
+        def __init__(self):
+            self.typed = ""
+            self.fills = []
+        def is_visible(self):
+            return True
+        def click(self, **k):
+            pass
+        def evaluate(self, s):
+            pass
+        def fill(self, v):
+            self.fills.append(v)
+        def type(self, ch, delay=0):
+            self.typed += ch
+        def input_value(self):
+            return "+0 083 106 39 327"        # всегда «скремблено»
+
+    el = ScrambleEl()
+
+    class P(FakePage):
+        def query_selector(self, sel):
+            return el if sel == 'input[name="login"]' else None
+
+    assert v._fill_first(P(visible={'input[name="login"]'}), v.LOGIN_SELECTORS,
+                         "+393286467409") is True
+    assert el.fills[-1] == "+393286467409"     # значение поставлено целиком
+
+
+def test_fill_first_no_correction_when_match():
+    # если цифры совпали — целиком не переустанавливаем
+    class OkEl(FakeElement):
+        def input_value(self):
+            return self.typed
+    el = OkEl()
+
+    class P(FakePage):
+        def query_selector(self, sel):
+            return el if sel == 'input[name="login"]' else None
+
+    v._fill_first(P(visible={'input[name="login"]'}), v.LOGIN_SELECTORS, "+123")
+    assert el.filled in (None, "")             # повторного fill значением не было
+
+
 # --- _robust_click: пробивание оверлеев ---------------------------------------
 
 def test_robust_click_normal_ok():
