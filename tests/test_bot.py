@@ -223,9 +223,12 @@ def test_render_board():
     txt = bot._render_board([
         {"name": "vk-1", "status": "logged_in"},
         {"name": "vk-2", "status": "requested"},
+        {"name": "vk-3", "status": "failed"},
     ])
+    assert "✅ 1 / ⏳ 1 / ⚠️ 1" in txt          # сводный счётчик
     assert "vk-1 — ✅ готов" in txt
     assert "vk-2 — ⏳ ждёт выдачи" in txt
+    assert "vk-3 — ❌ не вышло" in txt
 
 
 def test_board_get_set():

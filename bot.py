@@ -601,7 +601,12 @@ BOARD_LIMIT = 30
 def _render_board(accounts: list[dict]) -> str:
     if not accounts:
         return "📋 Ваши замены: пока пусто."
-    lines = ["📋 Ваши замены:"]
+    counts = {"ok": 0, "wait": 0, "problem": 0}
+    for a in accounts:
+        cls = _status_class(a.get("status"))
+        if cls in counts:
+            counts[cls] += 1
+    lines = [f"📋 Ваши замены — ✅ {counts['ok']} / ⏳ {counts['wait']} / ⚠️ {counts['problem']}"]
     for a in accounts[:BOARD_LIMIT]:
         lines.append(f"• {a['name']} — {status_label(a.get('status'))}")
     if len(accounts) > BOARD_LIMIT:
