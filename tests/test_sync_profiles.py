@@ -86,6 +86,27 @@ def test_create_skips_duplicate_when_profile_exists(conn):
     assert db.get_account(conn, "vk-1")["cloud_id"] == "CID-OLD"  # переиспользован
 
 
+def test_create_reused_local_goes_to_cloud_when_group_set(conn):
+    db.upsert_account(conn, acc("vk-1", action="create"), now="T1")
+    cloud_calls = []
+    state = {"clouded": False}
+
+    def to_cloud(ids, group=None):
+        cloud_calls.append((ids, group))
+        state["clouded"] = True
+
+    res = sp.process_actions(
+        conn, apply=True, now="T2", cloud_group="Default Group",
+        find_by_name=lambda name: [{"id": "OLD"}],          # существует, локальный (нет cloud_id)
+        create_profile=lambda cfg: "NEW",                   # не должен вызываться
+        to_cloud=to_cloud,
+        get_profile=lambda pid: {"cloud_id": "CID-NEW"} if state["clouded"] else {},
+    )
+    assert res[0]["result"] == "created"
+    assert cloud_calls == [(["OLD"], "Default Group")]      # переиспользуемый ушёл в облако
+    assert db.get_account(conn, "vk-1")["cloud_id"] == "CID-NEW"
+
+
 def test_create_without_group_stays_local(conn):
     db.upsert_account(conn, acc("vk-1", action="create"), now="T1")
     cloud_calls = []

@@ -140,6 +140,12 @@ def process_actions(conn, *, apply: bool = False, now=None,
                 if existing:
                     pid = str(existing[0].get("id"))
                     cid = existing[0].get("cloud_id") or (get_profile(pid) or {}).get("cloud_id")
+                    if not cid and cloud_group:   # локальный, но задана группа → в облако
+                        try:
+                            to_cloud([pid], group=cloud_group)
+                        except Exception:
+                            pass
+                        cid = (get_profile(pid) or {}).get("cloud_id")
                 else:
                     cid = _do_create(acc, create_profile, to_cloud, get_profile, proxy_type,
                                      cloud_group=cloud_group)
