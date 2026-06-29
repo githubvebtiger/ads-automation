@@ -255,6 +255,32 @@ def test_board_get_set():
     c.close()
 
 
+def test_parse_role_lines():
+    text = "111 admin\n222 issuer, 333 user\n444 off\nмусор\n555 boss"
+    assert bot.parse_role_lines(text) == [
+        (111, "admin"), (222, "issuer"), (333, "user"), (444, "off")]
+    # '555 boss' — невалидная роль, пропущена
+
+
+def test_db_roles_merge(monkeypatch, tmp_path):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db")
+    monkeypatch.delenv("TELEGRAM_ADMINS", raising=False)
+    monkeypatch.delenv("TELEGRAM_ISSUERS", raising=False)
+    monkeypatch.delenv("TELEGRAM_USERS", raising=False)
+    monkeypatch.setattr(bot, "ADMINS_FILE", tmp_path / "noadm.txt")
+    monkeypatch.setattr(bot, "ISSUERS_FILE", tmp_path / "noiss.txt")
+    monkeypatch.setattr(bot, "USERS_FILE", tmp_path / "nousr.txt")
+    with db.connect() as c:
+        db.set_role(c, "111", "admin")
+        db.set_role(c, "222", "user")
+    assert bot._role(111) == "admin"        # роль из БД подхватывается
+    assert bot._role(222) == "user"
+    assert bot._role(999) is None
+    with db.connect() as c:
+        db.remove_role(c, "111")
+    assert bot._role(111) is None           # доступ снят
+
+
 def test_cancel_request():
     c = sqlite3.connect(":memory:")
     c.row_factory = sqlite3.Row

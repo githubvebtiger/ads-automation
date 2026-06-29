@@ -119,6 +119,36 @@ def is_admin(chat_id, admins: set[int]) -> bool:
     return int(chat_id) in admins
 
 
+# --- роли, добавленные из бота (хранятся в БД, мержатся с файлами/env) ---------
+
+def _db_roles() -> dict[str, set[int]]:
+    out = {"admin": set(), "issuer": set(), "user": set()}
+    try:
+        with db.connect() as conn:
+            for r in db.list_roles(conn):
+                cid = str(r["chat_id"])
+                if cid.lstrip("-").isdigit() and r["role"] in out:
+                    out[r["role"]].add(int(cid))
+    except Exception:
+        pass
+    return out
+
+
+def owner_ids() -> set[int]:
+    """Главные админы — из файла/env. Защищены: их нельзя снять из бота."""
+    return admin_ids()
+
+
+def _admin_all() -> set[int]:
+    return admin_ids() | _db_roles()["admin"]
+
+
+def _staff_ids() -> set[int]:
+    """Кому слать оповещения о новых заявках: все админы + выдающие."""
+    dbr = _db_roles()
+    return admin_ids() | dbr["admin"] | issuer_ids() | dbr["issuer"]
+
+
 def role_of(chat_id, admins: set[int], issuers: set[int], users: set[int]) -> str | None:
     """Роль по приоритету: admin → issuer → user → None (нет доступа)."""
     cid = int(chat_id)
@@ -300,6 +330,26 @@ def parse_fulfillments(text: str) -> list[dict]:
     return items
 
 
+VALID_ROLES = ("admin", "issuer", "user", "off")
+
+
+def parse_role_lines(text: str) -> list[tuple]:
+    """Пары `<chat_id> admin|issuer|user|off` (через пробел/запятую/строки) →
+    [(chat_id:int, role:str)]. off — снять доступ. Мусор пропускается."""
+    toks = text.replace(",", " ").split()
+    out = []
+    i = 0
+    while i < len(toks):
+        cid = toks[i]
+        if (cid.lstrip("-").isdigit() and i + 1 < len(toks)
+                and toks[i + 1].lower() in VALID_ROLES):
+            out.append((int(cid), toks[i + 1].lower()))
+            i += 2
+        else:
+            i += 1
+    return out
+
+
 # --- кнопки меню (по ролям) ---------------------------------------------------
 
 BTN_STATUS = "📊 Статус"
@@ -314,6 +364,7 @@ BTN_RETRY = "♻️ Повторить вход"
 BTN_CHECK_PROXY = "🔌 Проверить прокси"
 BTN_LOG = "🪵 Логи"
 BTN_CANCEL_REQ = "🚫 Отменить заявки"
+BTN_ROLES = "🔑 Доступы"
 
 _CANCEL = "\n\n(для отмены — /cancel)"
 REQUEST_HINT = ("Пришлите имена профилей, которым нужна замена "
@@ -330,7 +381,9 @@ DELETE_HINT = ("Пришлите имена аккаунтов (через пр�
 
 
 def _role(chat_id) -> str | None:
-    return role_of(chat_id, admin_ids(), issuer_ids(), user_ids())
+    dbr = _db_roles()
+    return role_of(chat_id, admin_ids() | dbr["admin"],
+                   issuer_ids() | dbr["issuer"], user_ids() | dbr["user"])
 
 
 def _menu_markup(role: str | None):
@@ -338,7 +391,7 @@ def _menu_markup(role: str | None):
     if role == "admin":
         rows = [[BTN_STATUS, BTN_BY_EMPLOYEE], [BTN_ADD, BTN_DELETE],
                 [BTN_REQUESTS, BTN_CANCEL_REQ], [BTN_REQUEST, BTN_RETRY],
-                [BTN_CHECK_PROXY, BTN_APPLY], [BTN_LOG]]
+                [BTN_CHECK_PROXY, BTN_APPLY], [BTN_LOG, BTN_ROLES]]
     elif role == "issuer":
         rows = [[BTN_REQUESTS]]
     elif role == "user":
@@ -363,6 +416,7 @@ HELP_TEXT = {
               "🔌 Проверить прокси — проверить живость прокси\n"
               "🔄 Применить замены — пересоздать профили из очереди\n"
               "🪵 Логи — последние записи бота (и файл для пересылки)\n"
+              "🔑 Доступы — добавить/убрать админов, выдающих, сотрудников\n"
               "/cancel — отменить текущий ввод"),
     "issuer": ("Что умеет бот (выдающий):\n"
                "📥 Заявки — список заявок. Выдай креды кнопкой (логин:пароль) "
@@ -582,7 +636,7 @@ async def on_callback(update, context):
         await q.message.reply_text(f"Заявки приняты: {len(names)}",
                                    reply_markup=_menu_markup(role))
         await _update_board(context, chat_id, force_new=True)
-        await _notify(context, issuer_ids() | admin_ids(),
+        await _notify(context, _staff_ids(),
                       f"Новые заявки на замену от {who}: {', '.join(names)}")
         return
 
@@ -686,6 +740,17 @@ def _board_save(chat_id, message_id):
         db.set_board(conn, str(chat_id), message_id)
 
 
+def _roles_overview() -> str:
+    owners = sorted(owner_ids())
+    dbr = _db_roles()
+    lines = ["🔑 Доступы:",
+             "Главные админы (защищены): " + (", ".join(map(str, owners)) or "—")]
+    for r, title in (("admin", "Админы"), ("issuer", "Выдающие"), ("user", "Сотрудники")):
+        ids = sorted(dbr[r] - set(owners))
+        lines.append(f"{title}: " + (", ".join(map(str, ids)) or "—"))
+    return "\n".join(lines)
+
+
 def _unknown_profiles(names: list[str]) -> set[str]:
     """Имена, которых НЕТ в Undetectable (для предупреждения об опечатках).
     Best-effort: если Undetectable недоступен — возвращаем пусто (не блокируем)."""
@@ -727,7 +792,7 @@ async def on_text(update, context):
     # --- кнопки --- (любая кнопка прерывает незавершённый ввод)
     if text in (BTN_STATUS, BTN_APPLY, BTN_REQUESTS, BTN_REQUEST, BTN_ADD, BTN_DELETE,
                 BTN_MY_REQUESTS, BTN_BY_EMPLOYEE, BTN_RETRY, BTN_CHECK_PROXY, BTN_LOG,
-                BTN_CANCEL_REQ):
+                BTN_CANCEL_REQ, BTN_ROLES):
         context.user_data["awaiting"] = None
         # сбрасываем незавершённые сценарии, чтобы старые inline-кнопки не сработали
         for _k in ("delete_names", "fulfill_target", "add_accounts", "request_names"):
@@ -740,6 +805,17 @@ async def on_text(update, context):
         return await cmd_by_employee(update, context)
     if text == BTN_LOG:
         return await cmd_log(update, context)
+    if text == BTN_ROLES:
+        if role != "admin":
+            await update.message.reply_text("Команда доступна только админу.")
+            return
+        overview = await asyncio.to_thread(_roles_overview)
+        context.user_data["awaiting"] = "roles"
+        await update.message.reply_text(
+            overview + "\n\nЧтобы изменить — строками `<chat_id> admin|issuer|user|off`\n"
+            "(off — убрать доступ). Свой chat_id человек узнаёт командой /whoami." + _CANCEL,
+            parse_mode="Markdown")
+        return
     if text == BTN_CANCEL_REQ:
         if role != "admin":
             await update.message.reply_text("Команда доступна только админу.")
@@ -913,6 +989,43 @@ async def on_text(update, context):
         await update.message.reply_text(preview, reply_markup=kb)
         return
 
+    # --- админ: управление доступами (роли) ---
+    if awaiting == "roles":
+        context.user_data["awaiting"] = None
+        if role != "admin":
+            await update.message.reply_text("Команда доступна только админу.")
+            return
+        pairs = parse_role_lines(text)
+        if not pairs:
+            await update.message.reply_text(
+                "Не понял. Формат: `<chat_id> admin|issuer|user|off`",
+                parse_mode="Markdown")
+            return
+        owners = owner_ids()
+
+        def _save():
+            applied, protected = [], []
+            with db.connect() as conn:
+                for cid, r in pairs:
+                    if r == "off":
+                        if cid in owners:           # главного админа из бота не снять
+                            protected.append(cid)
+                            continue
+                        db.remove_role(conn, cid)
+                        applied.append(f"{cid}: доступ убран")
+                    else:
+                        db.set_role(conn, cid, r)
+                        applied.append(f"{cid}: {r}")
+            return applied, protected
+
+        applied, protected = await asyncio.to_thread(_save)
+        msg = ("Готово:\n" + "\n".join(applied)) if applied else "Изменений нет."
+        if protected:
+            msg += ("\n⚠️ Защищены (главные админы, снять можно только через файл): "
+                    + ", ".join(map(str, protected)))
+        await update.message.reply_text(msg, reply_markup=_menu_markup(role))
+        return
+
     # --- админ: отмена заявок (снимает request, аккаунт остаётся) ---
     if awaiting == "cancelreq":
         context.user_data["awaiting"] = None
@@ -1070,7 +1183,7 @@ async def _job_login(context):
     # Капча требует ручной проверки — отдельно пингуем админов.
     captcha = [res["name"] for res in results or [] if res.get("result") == "captcha"]
     if captcha:
-        await _notify(context, admin_ids(),
+        await _notify(context, _admin_all(),
                       "🧩 Капча при входе: " + ", ".join(captcha) + " — нужна ручная проверка.")
 
 

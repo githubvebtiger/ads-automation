@@ -51,6 +51,10 @@ CREATE TABLE IF NOT EXISTS boards (
     chat_id    TEXT PRIMARY KEY,   -- чат заявителя
     message_id INTEGER             -- id «доски» заказа для редактирования на месте
 );
+CREATE TABLE IF NOT EXISTS roles (
+    chat_id TEXT PRIMARY KEY,      -- кому выдан доступ (добавляется из бота)
+    role    TEXT                   -- admin | issuer | user
+);
 """
 
 # Колонки, добавленные позже (имя, тип) — для миграции старых БД.
@@ -220,6 +224,25 @@ def pending_requests(conn) -> list[dict]:
         "SELECT * FROM accounts WHERE request='requested' AND TRIM(name) != '' ORDER BY name"
     ).fetchall()
     return [dict(r) for r in rows]
+
+
+def set_role(conn, chat_id: str, role: str) -> None:
+    """Назначает роль (admin/issuer/user) chat_id (добавление доступа из бота)."""
+    conn.execute(
+        "INSERT INTO roles(chat_id, role) VALUES(?, ?) "
+        "ON CONFLICT(chat_id) DO UPDATE SET role=excluded.role",
+        (str(chat_id), role),
+    )
+
+
+def remove_role(conn, chat_id: str) -> int:
+    """Снимает доступ chat_id. Возвращает число удалённых строк."""
+    return conn.execute("DELETE FROM roles WHERE chat_id=?", (str(chat_id),)).rowcount
+
+
+def list_roles(conn) -> list[dict]:
+    return [dict(r) for r in
+            conn.execute("SELECT chat_id, role FROM roles ORDER BY role, chat_id").fetchall()]
 
 
 def get_board(conn, chat_id: str) -> int | None:
