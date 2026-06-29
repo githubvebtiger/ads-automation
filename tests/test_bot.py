@@ -169,6 +169,23 @@ def test_parse_fulfillments_keeps_email_login():
     assert items[0]["vk_login"] == "user@mail.com"   # не телефон — '+' не добавляем
 
 
+def test_parse_fulfillments_spaces_around_colon():
+    # реальный формат пользователя: имя  логин  :  пароль
+    text = ("vk-17027619361  +17027619361  :  4lAR4XWFp07f6b6s\n"
+            "vk-66986180740 +66986180740 : Ie1iiDJ8")
+    items = bot.parse_fulfillments(text)
+    assert items == [
+        {"name": "vk-17027619361", "vk_login": "+17027619361", "vk_password": "4lAR4XWFp07f6b6s"},
+        {"name": "vk-66986180740", "vk_login": "+66986180740", "vk_password": "Ie1iiDJ8"},
+    ]
+
+
+def test_parse_credential_spaces_around_colon():
+    assert bot.parse_credential("+7999 : pw") == {"vk_login": "+7999", "vk_password": "pw"}
+    assert bot.parse_credential("79990000000:pass") == {
+        "vk_login": "+79990000000", "vk_password": "pass"}
+
+
 def test_status_label():
     assert bot.status_label("logged_in") == "✅ готов"
     assert bot.status_label("captcha") == "🧩 капча"

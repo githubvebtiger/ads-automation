@@ -233,35 +233,41 @@ def parse_request_names(text: str) -> list[str]:
     return [tok for tok in text.replace(",", " ").split() if tok.strip()]
 
 
+def _vk_login_form(login: str) -> str:
+    """Телефон → с '+'; email/прочее — как есть."""
+    return login if login.startswith("+") else ("+" + login if login.isdigit() else login)
+
+
 def parse_credential(text: str) -> dict | None:
-    """Одна пара `логин:пароль` (имя профиля не нужно — оно из заявки).
+    """Одна пара логин/пароль (имя профиля не нужно — оно из заявки).
+
+    Терпимо к пробелам вокруг ':' — принимает `логин:пароль`, `логин : пароль`,
+    а также `имя логин:пароль` (имя/мусор перед логином игнорируется).
     Возвращает {vk_login, vk_password} или None."""
-    for tok in text.replace("\t", " ").split():
-        if ":" in tok:
-            login, password = tok.split(":", 1)
-            login, password = login.strip(), password.strip()
-            if login and password:
-                vk_login = login if login.startswith("+") else (
-                    "+" + login if login.isdigit() else login)
-                return {"vk_login": vk_login, "vk_password": password}
-    return None
+    s = (text or "").replace("\t", " ")
+    if ":" not in s:
+        return None
+    before, after = s.split(":", 1)
+    before_toks, after_toks = before.split(), after.split()
+    if not before_toks or not after_toks:
+        return None
+    login = before_toks[-1]          # последнее слово до ':' = логин
+    password = after_toks[0]         # первое слово после ':' = пароль
+    return {"vk_login": _vk_login_form(login), "vk_password": password}
 
 
 def parse_fulfillments(text: str) -> list[dict]:
-    """Выдача кредов: строки вида `имя_профиля логин:пароль`.
+    """Выдача кредов: строки вида `имя_профиля логин:пароль` (пробелы вокруг ':' ок).
     Возвращает [{name, vk_login, vk_password}]. Нераспознанные строки пропускает."""
     items = []
     for line in text.splitlines():
-        parts = [p for p in line.replace("\t", " ").split() if p and p != ":"]
-        if len(parts) < 2 or ":" not in parts[1]:
+        toks = line.split()
+        if len(toks) < 2:
             continue
-        name = parts[0].strip()
-        login, password = parts[1].split(":", 1)
-        login, password = login.strip(), password.strip()
-        if not name or not login or not password:
-            continue
-        vk_login = login if login.startswith("+") else ("+" + login if login.isdigit() else login)
-        items.append({"name": name, "vk_login": vk_login, "vk_password": password})
+        name = toks[0]
+        cred = parse_credential(" ".join(toks[1:]))   # терпимо к пробелам вокруг ':'
+        if cred:
+            items.append({"name": name, **cred})
     return items
 
 
