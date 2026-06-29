@@ -218,6 +218,28 @@ def test_summarize_by_employee():
     assert "Итого: ✅2 / ⏳1 / ⚠️1" in txt
 
 
+def test_render_board():
+    assert "пусто" in bot._render_board([])
+    txt = bot._render_board([
+        {"name": "vk-1", "status": "logged_in"},
+        {"name": "vk-2", "status": "requested"},
+    ])
+    assert "vk-1 — ✅ готов" in txt
+    assert "vk-2 — ⏳ ждёт выдачи" in txt
+
+
+def test_board_get_set():
+    c = sqlite3.connect(":memory:")
+    c.row_factory = sqlite3.Row
+    db.init(c)
+    assert db.get_board(c, "555") is None
+    db.set_board(c, "555", 4242)
+    assert db.get_board(c, "555") == 4242
+    db.set_board(c, "555", 9999)             # перезапись
+    assert db.get_board(c, "555") == 9999
+    c.close()
+
+
 def test_accounts_for_requester():
     c = sqlite3.connect(":memory:")
     c.row_factory = sqlite3.Row

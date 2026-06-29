@@ -495,6 +495,50 @@ async def _notify(context, chat_ids, text):
             pass  # уведомление не должно ронять обработку
 
 
+# --- «Доска» заказа: одно сообщение со всеми заявками, статусы меняются на месте ---
+
+BOARD_LIMIT = 30
+
+
+def _render_board(accounts: list[dict]) -> str:
+    if not accounts:
+        return "📋 Ваши замены: пока пусто."
+    lines = ["📋 Ваши замены:"]
+    for a in accounts[:BOARD_LIMIT]:
+        lines.append(f"• {a['name']} — {status_label(a.get('status'))}")
+    if len(accounts) > BOARD_LIMIT:
+        lines.append(f"…и ещё {len(accounts) - BOARD_LIMIT}")
+    return "\n".join(lines)
+
+
+def _board_data(chat_id):
+    with db.connect() as conn:
+        return db.accounts_for_requester(conn, str(chat_id)), db.get_board(conn, str(chat_id))
+
+
+def _board_save(chat_id, message_id):
+    with db.connect() as conn:
+        db.set_board(conn, str(chat_id), message_id)
+
+
+async def _update_board(context, chat_id, force_new: bool = False):
+    """Создаёт/обновляет «доску» заказа для чата. force_new — прислать новое
+    сообщение (новый заказ); иначе редактируем существующее на месте."""
+    accounts, msg_id = await asyncio.to_thread(_board_data, chat_id)
+    text = _render_board(accounts)
+    if msg_id and not force_new:
+        try:
+            await context.bot.edit_message_text(text, chat_id=int(chat_id), message_id=msg_id)
+            return
+        except Exception:
+            pass  # сообщение удалено/слишком старое/без изменений — пошлём новое
+    try:
+        sent = await context.bot.send_message(int(chat_id), text)
+        await asyncio.to_thread(_board_save, chat_id, sent.message_id)
+    except Exception:
+        pass
+
+
 async def on_text(update, context):
     text = (update.message.text or "").strip()
     chat_id = update.effective_chat.id
@@ -664,9 +708,9 @@ async def on_text(update, context):
                                            requested_chat=str(chat_id))
 
         await asyncio.to_thread(_save)
-        await update.message.reply_text(
-            f"Заявки приняты: {len(names)}\n" + "\n".join("• " + n for n in names),
-            reply_markup=_menu_markup(role))
+        await update.message.reply_text(f"Заявки приняты: {len(names)}",
+                                        reply_markup=_menu_markup(role))
+        await _update_board(context, chat_id, force_new=True)   # доска заказа со статусами
         await _notify(context, issuer_ids() | admin_ids(),
                       f"Новые заявки на замену от {who}: {', '.join(names)}")
         return
@@ -686,16 +730,20 @@ async def on_text(update, context):
 
         def _save():
             with db.connect() as conn:
-                return db.fulfill_request(conn, name, cred["vk_login"], cred["vk_password"])
+                n = db.fulfill_request(conn, name, cred["vk_login"], cred["vk_password"])
+                acc = db.get_account(conn, name) if n else None
+                return n, (acc.get("requested_chat") if acc else None)
 
-        n = await asyncio.to_thread(_save)
+        n, req_chat = await asyncio.to_thread(_save)
         if n:
             await update.message.reply_text(
-                f"Выдано для {name}. Профиль пересоздастся и залогинится фоном.",
+                f"✅ Выдано для {name}. Профиль пересоздастся и залогинится фоном.",
                 reply_markup=_menu_markup(role))
+            if req_chat:
+                await _update_board(context, req_chat)
         else:
             await update.message.reply_text(
-                f"Заявка на «{name}» не найдена (возможно, уже выдана).",
+                f"⚠️ Заявка на «{name}» не найдена (возможно, уже выдана или опечатка в имени).",
                 reply_markup=_menu_markup(role))
         return
 
@@ -711,22 +759,31 @@ async def on_text(update, context):
             return
 
         def _save():
-            done, missing = [], []
+            done, missing, chats = [], [], set()
             with db.connect() as conn:
                 for it in items:
                     n = db.fulfill_request(conn, it["name"], it["vk_login"], it["vk_password"])
-                    (done if n else missing).append(it["name"])
-            return done, missing
+                    if n:
+                        done.append(it["name"])
+                        acc = db.get_account(conn, it["name"])
+                        if acc and acc.get("requested_chat"):
+                            chats.add(acc["requested_chat"])
+                    else:
+                        missing.append(it["name"])
+            return done, missing, chats
 
-        done, missing = await asyncio.to_thread(_save)
+        done, missing, chats = await asyncio.to_thread(_save)
         lines_in = len([ln for ln in text.splitlines() if ln.strip()])
-        msg = f"Выдано: {len(done)}"
+        # Проверка совпадения имён: показываем, что совпало с заявками, а что НЕТ.
+        msg = f"✅ Выдано ({len(done)}): " + (", ".join(done) or "—")
         if missing:
-            msg += f"\nНе найдено заявок: {', '.join(missing)}"
+            msg += ("\n⚠️ НЕ найдено заявок (проверьте имя профиля): "
+                    + ", ".join(missing))
         if len(items) < lines_in:
             msg += f"\nНе разобрано строк: {lines_in - len(items)} (формат `имя логин:пароль`)"
-        await update.message.reply_text(msg + f"\n\nНажми «{BTN_APPLY}», чтобы применить.",
-                                        reply_markup=_menu_markup(role))
+        await update.message.reply_text(msg, reply_markup=_menu_markup(role))
+        for chat in chats:                       # обновим доску заявителя (fulfilled)
+            await _update_board(context, chat)
         return
 
     await cmd_start(update, context)
@@ -766,13 +823,11 @@ async def _job_login(context):
         secs = res.get("seconds")
         print(f"  логин {res['name']}: {res['result']}"
               + (f" за {secs}s" if secs is not None else ""))
-    for res in results or []:
-        if res.get("notify"):
-            chat, text = res["notify"]
-            try:
-                await context.bot.send_message(int(chat), text)
-            except Exception:
-                pass
+    # Обновляем «доску» заказа каждого заявителя, чей профиль изменился (на месте,
+    # одним сообщением, вместо потока отдельных уведомлений).
+    chats = {res["notify"][0] for res in results or [] if res.get("notify")}
+    for chat in chats:
+        await _update_board(context, chat)
     # Капча требует ручной проверки — отдельно пингуем админов.
     captcha = [res["name"] for res in results or [] if res.get("result") == "captcha"]
     if captcha:

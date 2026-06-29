@@ -47,6 +47,10 @@ CREATE TABLE IF NOT EXISTS accounts (
     attempts     INTEGER DEFAULT 0,  -- число попыток входа (для авто-ретрая с бэк-оффом)
     updated_at   TEXT
 );
+CREATE TABLE IF NOT EXISTS boards (
+    chat_id    TEXT PRIMARY KEY,   -- чат заявителя
+    message_id INTEGER             -- id «доски» заказа для редактирования на месте
+);
 """
 
 # Колонки, добавленные позже (имя, тип) — для миграции старых БД.
@@ -205,6 +209,20 @@ def pending_requests(conn) -> list[dict]:
         "SELECT * FROM accounts WHERE request='requested' AND TRIM(name) != '' ORDER BY name"
     ).fetchall()
     return [dict(r) for r in rows]
+
+
+def get_board(conn, chat_id: str) -> int | None:
+    """id сообщения-доски заказа для чата (или None)."""
+    row = conn.execute("SELECT message_id FROM boards WHERE chat_id=?", (str(chat_id),)).fetchone()
+    return row["message_id"] if row else None
+
+
+def set_board(conn, chat_id: str, message_id: int) -> None:
+    conn.execute(
+        "INSERT INTO boards(chat_id, message_id) VALUES(?, ?) "
+        "ON CONFLICT(chat_id) DO UPDATE SET message_id=excluded.message_id",
+        (str(chat_id), message_id),
+    )
 
 
 def delete_account(conn, name: str) -> int:
