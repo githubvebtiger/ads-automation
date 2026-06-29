@@ -13,9 +13,11 @@
 """
 
 import asyncio
+import logging
 import os
 import sys
 from collections import Counter
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 # UTF-8 вывод на Windows (cp1251 иначе роняет кириллицу/эмодзи в логах).
@@ -24,6 +26,32 @@ for _stream in (sys.stdout, sys.stderr):
         _stream.reconfigure(encoding="utf-8")
     except (AttributeError, ValueError):
         pass
+
+LOG_FILE = Path(__file__).parent / "logs" / "bot.log"
+LOG_TAIL_LINES = int(os.environ.get("VK_LOG_TAIL_LINES", "50"))
+log = logging.getLogger("vkbot")
+
+
+def _setup_logging() -> None:
+    """Лог в файл (с ротацией) + в консоль. Чтобы админ видел и мог переслать."""
+    if log.handlers:
+        return
+    LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    log.setLevel(logging.INFO)
+    fmt = logging.Formatter("%(asctime)s %(levelname)s %(message)s", "%Y-%m-%d %H:%M:%S")
+    fh = RotatingFileHandler(LOG_FILE, maxBytes=1_000_000, backupCount=3, encoding="utf-8")
+    fh.setFormatter(fmt)
+    sh = logging.StreamHandler()
+    sh.setFormatter(fmt)
+    log.addHandler(fh)
+    log.addHandler(sh)
+
+
+def _read_log_tail(n: int) -> list[str] | None:
+    try:
+        return LOG_FILE.read_text(encoding="utf-8", errors="replace").splitlines()[-n:]
+    except OSError:
+        return None
 
 import db
 import worker
@@ -283,6 +311,7 @@ BTN_MY_REQUESTS = "📋 Мои заявки"
 BTN_BY_EMPLOYEE = "👥 Сотрудники"
 BTN_RETRY = "♻️ Повторить вход"
 BTN_CHECK_PROXY = "🔌 Проверить прокси"
+BTN_LOG = "🪵 Логи"
 
 _CANCEL = "\n\n(для отмены — /cancel)"
 REQUEST_HINT = ("Пришлите имена профилей, которым нужна замена "
@@ -306,7 +335,8 @@ def _menu_markup(role: str | None):
     from telegram import ReplyKeyboardMarkup
     if role == "admin":
         rows = [[BTN_STATUS, BTN_BY_EMPLOYEE], [BTN_ADD, BTN_DELETE],
-                [BTN_REQUESTS, BTN_REQUEST], [BTN_RETRY, BTN_CHECK_PROXY], [BTN_APPLY]]
+                [BTN_REQUESTS, BTN_REQUEST], [BTN_RETRY, BTN_CHECK_PROXY],
+                [BTN_APPLY, BTN_LOG]]
     elif role == "issuer":
         rows = [[BTN_REQUESTS]]
     elif role == "user":
@@ -329,6 +359,7 @@ HELP_TEXT = {
               "♻️ Повторить вход — вернуть упавших (failed/flood) в очередь\n"
               "🔌 Проверить прокси — проверить живость прокси\n"
               "🔄 Применить замены — пересоздать профили из очереди\n"
+              "🪵 Логи — последние записи бота (и файл для пересылки)\n"
               "/cancel — отменить текущий ввод"),
     "issuer": ("Что умеет бот (выдающий):\n"
                "📥 Заявки — список заявок. Выдай креды кнопкой (логин:пароль) "
@@ -365,6 +396,22 @@ async def cmd_cancel(update, context):
         context.user_data.pop(k, None)
     role = _role(update.effective_chat.id)
     await update.message.reply_text("Отменено.", reply_markup=_menu_markup(role))
+
+
+async def cmd_log(update, context):
+    """Админ: последние записи лога + кнопка прислать файл целиком (чтобы переслать)."""
+    if _role(update.effective_chat.id) != "admin":
+        await update.message.reply_text("Команда доступна только админу.")
+        return
+    tail = await asyncio.to_thread(_read_log_tail, LOG_TAIL_LINES)
+    if not tail:
+        await update.message.reply_text("Лог пуст или ещё не создан.",
+                                        reply_markup=_menu_markup("admin"))
+        return
+    text = "\n".join(tail)[-3800:]   # лимит сообщения Telegram
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+    kb = InlineKeyboardMarkup([[InlineKeyboardButton("📎 Файл лога", callback_data="logfile")]])
+    await update.message.reply_text("🪵 Последние записи лога:\n" + text, reply_markup=kb)
 
 
 async def cmd_whoami(update, context):
@@ -468,6 +515,18 @@ async def on_callback(update, context):
     q = update.callback_query
     await q.answer()
     data = q.data or ""
+
+    # --- прислать файл лога (для пересылки) ---
+    if data == "logfile":
+        if _role(q.from_user.id) != "admin":
+            await q.message.reply_text("Команда доступна только админу.")
+            return
+        try:
+            with open(LOG_FILE, "rb") as fh:
+                await context.bot.send_document(q.message.chat_id, document=fh, filename="bot.log")
+        except Exception as exc:
+            await q.message.reply_text(f"Не удалось отправить файл лога: {exc}")
+        return
 
     # --- подтверждение добавления аккаунтов ---
     if data == "add_cancel":
@@ -664,7 +723,7 @@ async def on_text(update, context):
 
     # --- кнопки --- (любая кнопка прерывает незавершённый ввод)
     if text in (BTN_STATUS, BTN_APPLY, BTN_REQUESTS, BTN_REQUEST, BTN_ADD, BTN_DELETE,
-                BTN_MY_REQUESTS, BTN_BY_EMPLOYEE, BTN_RETRY, BTN_CHECK_PROXY):
+                BTN_MY_REQUESTS, BTN_BY_EMPLOYEE, BTN_RETRY, BTN_CHECK_PROXY, BTN_LOG):
         context.user_data["awaiting"] = None
         # сбрасываем незавершённые сценарии, чтобы старые inline-кнопки не сработали
         for _k in ("delete_names", "fulfill_target", "add_accounts", "request_names"):
@@ -675,6 +734,8 @@ async def on_text(update, context):
         return await cmd_my_requests(update, context)
     if text == BTN_BY_EMPLOYEE:
         return await cmd_by_employee(update, context)
+    if text == BTN_LOG:
+        return await cmd_log(update, context)
     if text == BTN_RETRY:
         if role != "admin":
             await update.message.reply_text("Команда доступна только админу.")
@@ -917,9 +978,12 @@ async def _job_recreate(context):
             return worker.recreate_pending(conn)
     try:
         async with _worker_lock:
-            await asyncio.to_thread(run)
-    except Exception as exc:  # фоновая задача не должна падать насовсем
-        print("job recreate error:", exc)
+            res = await asyncio.to_thread(run)
+        done = Counter(r["result"] for r in res or [])
+        if done:
+            log.info("пересоздание: %s", ", ".join(f"{k}={v}" for k, v in done.items()))
+    except Exception:  # фоновая задача не должна падать насовсем
+        log.exception("job recreate error")
 
 
 async def _job_login(context):
@@ -933,13 +997,13 @@ async def _job_login(context):
     try:
         async with _worker_lock:
             results = await asyncio.to_thread(run)
-    except Exception as exc:
-        print("job login error:", exc)
+    except Exception:
+        log.exception("job login error")
         return
     for res in results or []:
         secs = res.get("seconds")
-        print(f"  логин {res['name']}: {res['result']}"
-              + (f" за {secs}s" if secs is not None else ""))
+        log.info("логин %s: %s%s", res["name"], res["result"],
+                 f" за {secs}s" if secs is not None else "")
     # Обновляем «доску» заказа каждого заявителя, чей профиль изменился (на месте,
     # одним сообщением, вместо потока отдельных уведомлений).
     chats = {res["notify"][0] for res in results or [] if res.get("notify")}
@@ -961,16 +1025,18 @@ async def _job_retry(context):
     try:
         async with _worker_lock:
             requeued = await asyncio.to_thread(run)
-    except Exception as exc:
-        print("job retry error:", exc)
+    except Exception:
+        log.exception("job retry error")
         return
     if requeued:
-        print(f"  авто-ретрай: вернул в очередь {len(requeued)}: {', '.join(requeued)}")
+        log.info("авто-ретрай: вернул в очередь %d: %s", len(requeued), ", ".join(requeued))
 
 
 def main() -> None:
     from telegram.ext import (Application, CallbackQueryHandler, CommandHandler,
                               MessageHandler, filters)
+
+    _setup_logging()
 
     app = Application.builder().token(load_token()).build()
     app.add_handler(CommandHandler("start", cmd_start))
@@ -982,21 +1048,26 @@ def main() -> None:
     app.add_handler(CommandHandler("employees", cmd_by_employee))
     app.add_handler(CommandHandler("apply", cmd_apply))
     app.add_handler(CommandHandler("requests", cmd_requests))
+    app.add_handler(CommandHandler("log", cmd_log))
     app.add_handler(CallbackQueryHandler(on_callback))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
+
+    async def _on_error(update, context):     # ошибки хендлеров — в лог (увидит админ)
+        log.exception("handler error: %s", getattr(context, "error", None))
+
+    app.add_error_handler(_on_error)
 
     if app.job_queue is not None:
         app.job_queue.run_repeating(_job_recreate, interval=RECREATE_INTERVAL, first=10)
         app.job_queue.run_repeating(_job_login, interval=LOGIN_INTERVAL, first=20)
         app.job_queue.run_repeating(_job_retry, interval=RETRY_INTERVAL, first=RETRY_INTERVAL)
-        print(f"Воркер: пересоздание каждые {RECREATE_INTERVAL}s, "
-              f"логин волнами каждые {LOGIN_INTERVAL}s по {LOGIN_CONCURRENCY} параллельно, "
-              f"авто-ретрай каждые {RETRY_INTERVAL}s")
+        log.info("Воркер: пересоздание %ss, логин %ss по %d, авто-ретрай %ss",
+                 RECREATE_INTERVAL, LOGIN_INTERVAL, LOGIN_CONCURRENCY, RETRY_INTERVAL)
     else:
-        print("ВНИМАНИЕ: job_queue недоступен — установи python-telegram-bot[job-queue]. "
-              "Фоновый воркер НЕ запущен (бот работает, авто-логина нет).")
+        log.warning("job_queue недоступен — поставь python-telegram-bot[job-queue]. "
+                    "Фоновый воркер НЕ запущен.")
 
-    print("Бот запущен (polling). Ctrl+C для остановки.")
+    log.info("Бот запущен (polling). Ctrl+C для остановки.")
     app.run_polling()
 
 

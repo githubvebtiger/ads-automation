@@ -231,6 +231,18 @@ def test_render_board():
     assert "vk-3 — ❌ не вышло" in txt
 
 
+def test_read_log_tail(monkeypatch, tmp_path):
+    f = tmp_path / "bot.log"
+    f.write_text("l1\nl2\nl3\nl4\n", encoding="utf-8")
+    monkeypatch.setattr(bot, "LOG_FILE", f)
+    assert bot._read_log_tail(2) == ["l3", "l4"]
+
+
+def test_read_log_tail_missing(monkeypatch, tmp_path):
+    monkeypatch.setattr(bot, "LOG_FILE", tmp_path / "nope.log")
+    assert bot._read_log_tail(5) is None
+
+
 def test_board_get_set():
     c = sqlite3.connect(":memory:")
     c.row_factory = sqlite3.Row
