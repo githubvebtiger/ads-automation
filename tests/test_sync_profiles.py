@@ -150,6 +150,27 @@ def test_replace_reuses_old_profile_proxy(conn):
     assert db.get_account(conn, "vk-1")["cloud_id"] == "CID-2"
 
 
+def test_replace_survives_tocloud_failure(conn):
+    # сбой to_cloud ПОСЛЕ создания профиля не должен ронять действие в error
+    # и зацикливать удаление+пересоздание — профиль уже создан.
+    db.upsert_account(conn, acc("vk-1", action="replace"), now="T1")
+
+    def boom_cloud(ids, group=None):
+        raise RuntimeError("Unknown group")
+
+    res = sp.process_actions(
+        conn, apply=True, now="T2",
+        find_by_name=lambda name: [{"id": "OLD", "status": "Available"}],
+        get_info=lambda pid: {"proxy": "http://9.9.9.9:1:u:p", "cloud_group": "G"},
+        delete_by_name=lambda name, confirm=False: None,
+        create_profile=lambda cfg: "PID",
+        to_cloud=boom_cloud,
+        get_profile=lambda pid: {"cloud_id": "CID"},
+    )
+    assert res[0]["result"] == "replaced"                 # не error, не цикл
+    assert db.get_account(conn, "vk-1")["action"] is None  # снято с очереди
+
+
 def test_replace_missing_old_profile_falls_back_to_db_proxy(conn):
     db.upsert_account(conn, acc("vk-1", action="replace"), now="T1")
     seq = []

@@ -57,19 +57,29 @@ def _do_create(acc, create_profile, to_cloud, get_profile, proxy_type,
     elif acc.get("proxy"):
         config["proxy"] = f"{proxy_type}://{acc['proxy']}"
     pid = create_profile(config)
+    # Профиль уже создан. Облако и чтение cloud_id — best-effort: их сбой НЕ должен
+    # пробрасываться выше, иначе action не очистится и следующий прогон удалит+пересоздаст
+    # только что созданный профиль (бесконечный цикл при replace).
     if cloud_group:
-        to_cloud([pid], group=cloud_group)
-    return (get_profile(pid) or {}).get("cloud_id")
+        try:
+            to_cloud([pid], group=cloud_group)
+        except Exception:
+            pass
+    try:
+        return (get_profile(pid) or {}).get("cloud_id")
+    except Exception:
+        return None
 
 
 def _do_delete(acc, find_by_name, stop_profile, delete_by_name, ignore_missing=False) -> bool:
-    """Удаляет профиль по имени; если запущен — сначала останавливает.
+    """Удаляет профиль по имени; запущенные дубли — сначала останавливает.
     ignore_missing=True (для replace): нет профиля — не ошибка, просто пропускаем."""
     matches = find_by_name(acc["name"])
     if not matches and ignore_missing:
         return False
-    if matches and str(matches[0].get("status")).lower() == "started":
-        stop_profile(str(matches[0].get("id")))
+    for m in matches:                       # гасим ВСЕ запущенные (на случай дублей)
+        if str(m.get("status")).lower() == "started":
+            stop_profile(str(m.get("id")))
     delete_by_name(acc["name"], confirm=True)
     return True
 
@@ -121,6 +131,7 @@ def process_actions(conn, *, apply: bool = False, now=None,
                 if cid:
                     db.set_cloud_id(conn, name, cid, now)
                 db.set_status(conn, name, res, now)
+                db.reset_attempts(conn, name, now)   # новые креды → бюджет ретраев заново
                 db.clear_action(conn, name, now)
             elif action == "create":
                 # ВАЖНО: если профиль с таким именем уже есть — НЕ плодим дубль,
@@ -136,6 +147,7 @@ def process_actions(conn, *, apply: bool = False, now=None,
                 if cid:
                     db.set_cloud_id(conn, name, cid, now)
                 db.set_status(conn, name, res, now)
+                db.reset_attempts(conn, name, now)
                 db.clear_action(conn, name, now)
             else:
                 db.set_status(conn, name, f"unknown_action:{action}", now)

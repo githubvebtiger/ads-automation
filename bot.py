@@ -448,10 +448,11 @@ async def on_callback(update, context):
         names, cooling = await asyncio.to_thread(_do)
         if not names and not cooling:
             msg = "Нет подходящих аккаунтов для повтора."
+        elif not names:
+            msg = f"Ничего не возвращено — все на кулдауне после флуда: {len(cooling)} (попробуй позже или жми снова с запасом по времени)."
         else:
             msg = f"Возвращено в очередь на вход: {len(names)}"
-            if names:
-                msg += "\n" + ", ".join(names[:20]) + ("…" if len(names) > 20 else "")
+            msg += "\n" + ", ".join(names[:20]) + ("…" if len(names) > 20 else "")
             if cooling:
                 msg += f"\n⏳ На кулдауне после флуда (пропущены): {len(cooling)}"
         await q.message.reply_text(msg, reply_markup=_menu_markup("admin"))
@@ -487,6 +488,9 @@ async def on_text(update, context):
     if text in (BTN_STATUS, BTN_APPLY, BTN_REQUESTS, BTN_REQUEST, BTN_ADD, BTN_DELETE,
                 BTN_MY_REQUESTS, BTN_BY_EMPLOYEE, BTN_RETRY, BTN_CHECK_PROXY):
         context.user_data["awaiting"] = None
+        # сбрасываем незавершённые сценарии, чтобы старые inline-кнопки не сработали
+        context.user_data.pop("delete_names", None)
+        context.user_data.pop("fulfill_target", None)
     if text == BTN_STATUS:
         return await cmd_status(update, context)
     if text == BTN_MY_REQUESTS:

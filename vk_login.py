@@ -70,7 +70,6 @@ CAPTCHA_MARKERS = (
     "капч",
     "не робот",
     "not a robot",
-    "robot",
     "код с картинки",
     "с картинки",
     "с изображения",
@@ -141,11 +140,15 @@ def _body_text(page) -> str:
 
 
 def _first_visible(page, selectors: list[str]):
-    """Первый видимый элемент из списка селекторов (или None)."""
+    """Первый видимый элемент из списка селекторов (или None).
+    Глушим исключения — при гонке навигации query_selector может бросить."""
     for sel in selectors:
-        el = page.query_selector(sel)
-        if el and el.is_visible():
-            return el
+        try:
+            el = page.query_selector(sel)
+            if el and el.is_visible():
+                return el
+        except Exception:
+            continue
     return None
 
 
@@ -209,11 +212,12 @@ def _login_field_visible(page) -> bool:
     return _first_visible(page, LOGIN_SELECTORS) is not None
 
 
-def _poll(page, context, attempts: int, interval_ms: int, check_password: bool) -> str:
+def _poll(page, context, attempts: int, interval_ms: int, check_password: bool,
+          check_registration: bool = True) -> str:
     """Общий цикл ожидания экрана VK ID (медленный прокси = долгий спиннер).
 
     Возвращает: 'logged_in' | 'password' (только если check_password) |
-    'flood' | '2fa' | ('timeout' если ждали пароль, иначе 'failed').
+    'registration' | 'flood' | 'captcha' | '2fa' | ('timeout'/'failed').
     Поле пароля приоритетнее текстовых маркеров, чтобы не спутать экраны.
     """
     for _ in range(attempts):
@@ -222,13 +226,12 @@ def _poll(page, context, attempts: int, interval_ms: int, check_password: bool) 
         body = _body_text(page)
         # Регистрацию проверяем РАНЬШЕ поля пароля: на форме создания аккаунта
         # тоже есть поле пароля («придумайте пароль»), иначе туда впишется пароль.
-        if any(w in body for w in REGISTRATION_MARKERS):
+        # После ввода пароля (check_registration=False) НЕ проверяем — те же фразы
+        # бывают на пост-парольных экранах и дают ложный no_account.
+        if check_registration and any(w in body for w in REGISTRATION_MARKERS):
             return "registration"
-        if check_password:
-            for sel in PASSWORD_SELECTORS:
-                el = page.query_selector(sel)
-                if el and el.is_visible():
-                    return "password"
+        if check_password and _first_visible(page, PASSWORD_SELECTORS):
+            return "password"
         if any(w in body for w in FLOOD_MARKERS):
             return "flood"
         if any(w in body for w in CAPTCHA_MARKERS):   # раньше 2fa: «код с картинки»
@@ -247,8 +250,10 @@ def _wait_for_next_step(page, context, attempts: int = WAIT_ATTEMPTS,
 
 def _wait_for_auth(page, context, attempts: int = WAIT_ATTEMPTS,
                    interval_ms: int = 500) -> str:
-    """После отправки пароля ждём авторизацию (cookie) либо причину неуспеха."""
-    return _poll(page, context, attempts, interval_ms, check_password=False)
+    """После отправки пароля ждём авторизацию (cookie) либо причину неуспеха.
+    check_registration=False: после пароля registration-маркеры дают ложь."""
+    return _poll(page, context, attempts, interval_ms, check_password=False,
+                 check_registration=False)
 
 
 def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = "") -> str:
@@ -256,6 +261,9 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = 
 
     tag — префикс для скриншотов (имя профиля), чтобы при параллельных входах
     файлы не перезатирали друг друга (logs/<tag>_03_after_login.png)."""
+    vk_login = vk_login or ""        # None-safe: без кредов не падаем на "@" in None
+    vk_password = vk_password or ""
+
     def shot(name: str) -> None:
         _screenshot(page, f"{tag}_{name}" if tag else name)
 

@@ -235,7 +235,10 @@ def accounts_needing_login(conn) -> list[dict]:
     placeholders = ",".join("?" * len(NEEDS_LOGIN_STATUSES))
     rows = conn.execute(
         f"SELECT * FROM accounts WHERE status IN ({placeholders}) "
-        f"AND (action IS NULL OR action='') ORDER BY updated_at",
+        f"AND (action IS NULL OR action='') "
+        f"AND vk_login IS NOT NULL AND vk_login != '' "      # без кредов не логиним
+        f"AND vk_password IS NOT NULL AND vk_password != '' "
+        f"ORDER BY updated_at",
         NEEDS_LOGIN_STATUSES,
     ).fetchall()
     return [dict(r) for r in rows]

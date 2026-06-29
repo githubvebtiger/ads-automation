@@ -165,6 +165,23 @@ def test_requeue_due_respects_max_attempts(conn):
     assert worker.requeue_due(conn, now_dt=now, max_attempts=3) == []  # попытки исчерпаны
 
 
+def test_requeue_due_retries_error_status(conn):
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    old = (now - timedelta(minutes=60)).isoformat(timespec="seconds")
+    _ready(conn, "e", status="failed")
+    db.set_status(conn, "e", "error: TimeoutError: boom", old)   # транзиентная ошибка
+    assert worker.requeue_due(conn, now_dt=now) == ["e"]
+    assert db.get_account(conn, "e")["status"] == "created"
+
+
+def test_login_batch_skips_credless(conn):
+    db.upsert_account(conn, {"name": "vk-1", "vk_login": "", "vk_password": "",
+                             "proxy": "", "action": "", "sheet": "s"}, now="T1")
+    db.set_status(conn, "vk-1", "created", "T1")
+    assert worker.login_batch(conn, login_fn=lambda a: "logged_in") == []  # без кредов не логиним
+
+
 def test_recreate_pending_runs_queue(conn):
     db.upsert_account(conn, {"name": "vk-new", "vk_login": "+1", "vk_password": "p",
                              "proxy": "1.2.3.4:1:u:pw", "action": "create", "sheet": "s"}, now="T1")

@@ -197,11 +197,12 @@ def plan_sheet_updates(values: list[list], db_by_name: dict,
     fields = fields or EXPORT_FIELDS
     if not values:
         return []
-    headers = values[0]
+    headers = [str(h).strip().lower() for h in values[0]]   # как в write_status
     if "name" not in headers:
         return []
     name_i = headers.index("name")
-    col_of = {f: headers.index(h) + 1 for f, h in fields.items() if h in headers}
+    col_of = {f: headers.index(h.strip().lower()) + 1
+              for f, h in fields.items() if h.strip().lower() in headers}
 
     updates = []
     for offset, row in enumerate(values[1:], start=2):
@@ -226,7 +227,7 @@ def export_statuses(spreadsheet=None, db_accounts=None, fields=None, **open_kw) 
     Возвращает число обновлённых ячеек.
     """
     sh = spreadsheet or open_spreadsheet(**open_kw)
-    by_name = {a["name"]: a for a in (db_accounts or [])}
+    by_name = {a["name"]: a for a in (db_accounts or []) if a.get("name")}
     total = 0
     for ws in sh.worksheets():
         ups = plan_sheet_updates(ws.get_all_values(), by_name, fields)

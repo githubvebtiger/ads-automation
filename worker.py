@@ -144,12 +144,15 @@ def requeue_due(conn, now_dt: datetime | None = None, now_iso: str | None = None
     cooldowns = cooldowns or RETRY_COOLDOWN_MIN
     requeued = []
     for a in db.list_accounts(conn):
-        st = a.get("status")
-        if st not in cooldowns:
+        st = a.get("status") or ""
+        cd = cooldowns.get(st)
+        if cd is None and st.startswith("error"):
+            cd = cooldowns.get("failed")    # транзиентные ошибки входа тоже ретраим
+        if cd is None:
             continue
         if (a.get("attempts") or 0) >= max_attempts:
             continue
-        if _minutes_since(a.get("updated_at"), now_dt) < cooldowns[st]:
+        if _minutes_since(a.get("updated_at"), now_dt) < cd:
             continue
         db.set_status(conn, a["name"], "created", now_iso)   # подхватит login_batch
         requeued.append(a["name"])

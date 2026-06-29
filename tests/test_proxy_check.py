@@ -11,6 +11,11 @@ def test_proxy_url_no_auth():
     assert proxy_check._proxy_url("1.2.3.4:8000", "socks5") == "socks5://1.2.3.4:8000"
 
 
+def test_proxy_url_password_with_colon():
+    # пароль прокси содержит ':' — берём всё после 3-го поля как пароль
+    assert proxy_check._proxy_url("1.2.3.4:8000:u:pa:ss", "http") == "http://u:pa:ss@1.2.3.4:8000"
+
+
 def test_proxy_url_bad_format():
     assert proxy_check._proxy_url("garbage", "http") is None
     assert proxy_check._proxy_url("", "http") is None

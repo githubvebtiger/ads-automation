@@ -14,10 +14,12 @@ PROXY_TYPE = os.environ.get("VK_PROXY_TYPE", "http")
 
 
 def _proxy_url(proxy: str, proxy_type: str) -> str | None:
-    """host:port:user:pass → type://user:pass@host:port (или None, если формат не тот)."""
+    """host:port:user:pass → type://user:pass@host:port (или None, если формат не тот).
+    Пароль может содержать ':' — берём всё после 3-го поля как пароль."""
     parts = proxy.split(":")
-    if len(parts) == 4:
-        host, port, user, pw = parts
+    if len(parts) >= 4:
+        host, port, user = parts[0], parts[1], parts[2]
+        pw = ":".join(parts[3:])
         return f"{proxy_type}://{user}:{pw}@{host}:{port}"
     if len(parts) == 2:
         host, port = parts

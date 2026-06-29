@@ -44,7 +44,7 @@ def _load_proxies() -> list[str]:
     """Прокси из файла test-proxies.txt или из VK_TEST_PROXY (один на всех)."""
     if PROXY_FILE.exists():
         return [ln.strip() for ln in PROXY_FILE.read_text(encoding="utf-8").splitlines()
-                if ln.strip() and not ln.startswith("#")]
+                if ln.strip() and not ln.strip().startswith("#")]
     one = os.environ.get("VK_TEST_PROXY", "").strip()
     return [one] if one else []
 
