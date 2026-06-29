@@ -426,6 +426,61 @@ async def on_callback(update, context):
     await q.answer()
     data = q.data or ""
 
+    # --- подтверждение добавления аккаунтов ---
+    if data == "add_cancel":
+        context.user_data.pop("add_accounts", None)
+        await q.message.reply_text("Добавление отменено.")
+        return
+    if data == "add_confirm":
+        if _role(q.from_user.id) != "admin":
+            await q.message.reply_text("Команда доступна только админу.")
+            return
+        accounts = context.user_data.pop("add_accounts", None)
+        if not accounts:
+            await q.message.reply_text("Список устарел — повторите.")
+            return
+
+        def _save():
+            with db.connect() as conn:
+                return save_accounts(conn, accounts)
+
+        n = await asyncio.to_thread(_save)
+        await q.message.reply_text(
+            f"Добавлено: {n}. Профили создадутся и залогинятся фоном.",
+            reply_markup=_menu_markup("admin"))
+        return
+
+    # --- подтверждение запроса замены ---
+    if data == "req_cancel":
+        context.user_data.pop("request_names", None)
+        await q.message.reply_text("Запрос отменён.")
+        return
+    if data == "req_confirm":
+        role = _role(q.from_user.id)
+        if role not in ("admin", "issuer", "user"):
+            await q.message.reply_text("Доступ не настроен.")
+            return
+        names = context.user_data.pop("request_names", None)
+        if not names:
+            await q.message.reply_text("Список устарел — повторите.")
+            return
+        chat_id = q.message.chat_id
+        who = q.from_user.username or str(chat_id)
+
+        def _save():
+            with db.connect() as conn:
+                for nm in names:
+                    db.request_replacement(conn, nm, requested_by=who,
+                                           requested_chat=str(chat_id))
+
+        await asyncio.to_thread(_save)
+        await q.message.reply_text(f"Заявки приняты: {len(names)}",
+                                   reply_markup=_menu_markup(role))
+        await _update_board(context, chat_id, force_new=True)
+        await _notify(context, issuer_ids() | admin_ids(),
+                      f"Новые заявки на замену от {who}: {', '.join(names)}")
+        return
+
     # --- подтверждение удаления ---
     if data == "del_cancel":
         context.user_data.pop("delete_names", None)
@@ -521,6 +576,20 @@ def _board_save(chat_id, message_id):
         db.set_board(conn, str(chat_id), message_id)
 
 
+def _unknown_profiles(names: list[str]) -> set[str]:
+    """Имена, которых НЕТ в Undetectable (для предупреждения об опечатках).
+    Best-effort: если Undetectable недоступен — возвращаем пусто (не блокируем)."""
+    import undetectable
+    missing = set()
+    for n in names:
+        try:
+            if not undetectable.find_profiles_by_name(n):
+                missing.add(n)
+        except Exception:
+            return set()
+    return missing
+
+
 async def _update_board(context, chat_id, force_new: bool = False):
     """Создаёт/обновляет «доску» заказа для чата. force_new — прислать новое
     сообщение (новый заказ); иначе редактируем существующее на месте."""
@@ -550,8 +619,8 @@ async def on_text(update, context):
                 BTN_MY_REQUESTS, BTN_BY_EMPLOYEE, BTN_RETRY, BTN_CHECK_PROXY):
         context.user_data["awaiting"] = None
         # сбрасываем незавершённые сценарии, чтобы старые inline-кнопки не сработали
-        context.user_data.pop("delete_names", None)
-        context.user_data.pop("fulfill_target", None)
+        for _k in ("delete_names", "fulfill_target", "add_accounts", "request_names"):
+            context.user_data.pop(_k, None)
     if text == BTN_STATUS:
         return await cmd_status(update, context)
     if text == BTN_MY_REQUESTS:
@@ -647,20 +716,19 @@ async def on_text(update, context):
                 reply_markup=_menu_markup(role))
             return
 
-        def _save():
-            with db.connect() as conn:
-                return save_accounts(conn, accounts)
-
-        n = await asyncio.to_thread(_save)
-        names = "\n".join("• " + a["name"] for a in accounts)
-        suffix = " (прокси живые)" if CHECK_PROXY_ON_ADD else ""
-        msg = f"Добавлено: {n}{suffix}\n{names}\n\nПрофили создадутся и залогинятся фоном."
-        no_proxy = [a["name"] for a in accounts if not a["proxy"]]
-        if no_proxy:
-            msg += f"\n⚠️ Без прокси: {', '.join(no_proxy)} — вход может не пройти."
+        # ПРЕВЬЮ: показываем разбор и просим подтверждения (не сохраняем сразу).
+        context.user_data["add_accounts"] = accounts
+        lines = [("✅ " if a["proxy"] else "⚠️ ") + a["name"]
+                 + ("" if a["proxy"] else " (без прокси)") for a in accounts]
+        preview = "Будет создано:\n" + "\n".join(lines)
         if bad:
-            msg += f"\n\n⛔ Пропущены (прокси не отвечает): {', '.join(a['name'] for a in bad)}"
-        await update.message.reply_text(msg, reply_markup=_menu_markup(role))
+            preview += f"\n\n⛔ Пропущены (прокси не отвечает): {', '.join(a['name'] for a in bad)}"
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+        kb = InlineKeyboardMarkup([[
+            InlineKeyboardButton(f"Создать {len(accounts)}", callback_data="add_confirm"),
+            InlineKeyboardButton("Отмена", callback_data="add_cancel"),
+        ]])
+        await update.message.reply_text(preview, reply_markup=kb)
         return
 
     # --- админ: удаление аккаунтов → сначала подтверждение ---
@@ -701,18 +769,19 @@ async def on_text(update, context):
             await update.message.reply_text("Не понял имена.\n" + REQUEST_HINT, parse_mode="Markdown")
             return
 
-        def _save():
-            with db.connect() as conn:
-                for n in names:
-                    db.request_replacement(conn, n, requested_by=who,
-                                           requested_chat=str(chat_id))
-
-        await asyncio.to_thread(_save)
-        await update.message.reply_text(f"Заявки приняты: {len(names)}",
-                                        reply_markup=_menu_markup(role))
-        await _update_board(context, chat_id, force_new=True)   # доска заказа со статусами
-        await _notify(context, issuer_ids() | admin_ids(),
-                      f"Новые заявки на замену от {who}: {', '.join(names)}")
+        # ПРЕВЬЮ: проверяем, какие имена есть в Undetectable (ловим опечатки), и подтверждаем.
+        missing = await asyncio.to_thread(_unknown_profiles, names)
+        context.user_data["request_names"] = names
+        lines = [("• " + n) + (" — ⚠️ нет такого профиля" if n in missing else "") for n in names]
+        preview = "Запросить замену:\n" + "\n".join(lines)
+        if missing:
+            preview += "\n\n⚠️ Профили с пометкой не найдены в Undetectable — проверьте имя."
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+        kb = InlineKeyboardMarkup([[
+            InlineKeyboardButton(f"Запросить {len(names)}", callback_data="req_confirm"),
+            InlineKeyboardButton("Отмена", callback_data="req_cancel"),
+        ]])
+        await update.message.reply_text(preview, reply_markup=kb)
         return
 
     # --- выдающий: выдача кредов под конкретную заявку (после кнопки) ---
