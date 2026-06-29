@@ -170,6 +170,7 @@ def test_recreate_pending_runs_queue(conn):
                              "proxy": "1.2.3.4:1:u:pw", "action": "create", "sheet": "s"}, now="T1")
     res = worker.recreate_pending(
         conn,
+        find_by_name=lambda name: [],
         create_profile=lambda cfg: "PID",
         to_cloud=lambda ids: None,
         get_profile=lambda pid: {"cloud_id": "CID"},

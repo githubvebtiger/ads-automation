@@ -102,27 +102,39 @@ def process_actions(conn, *, apply: bool = False, now=None,
                 db.set_status(conn, name, "deleted", now)
                 db.clear_action(conn, name, now)
                 res = "deleted"
-            elif action in ("create", "replace"):
-                # replace: сначала вытянуть прокси со старого профиля (getinfo),
-                # затем удалить его. Если create упадёт — action НЕ очистится
-                # (следующий прогон до-создаст; само-восстановление).
+            elif action == "replace":
+                # replace: вытянуть прокси/группу со старого профиля (getinfo),
+                # удалить его и создать заново. Если create упадёт — action НЕ
+                # очистится (следующий прогон до-создаст; само-восстановление).
+                matches = find_by_name(name)
                 proxy_override = None
                 group = cloud_group
-                if action == "replace":
-                    matches = find_by_name(name)
-                    if matches:
-                        info = get_info(str(matches[0].get("id"))) or {}
-                        proxy_override = info.get("proxy") or None
-                        group = info.get("cloud_group") or cloud_group   # та же группа, что у старого
-                    _do_delete(acc, find_by_name, stop_profile, delete_by_name,
-                               ignore_missing=True)
+                if matches:
+                    info = get_info(str(matches[0].get("id"))) or {}
+                    proxy_override = info.get("proxy") or None
+                    group = info.get("cloud_group") or cloud_group
+                _do_delete(acc, find_by_name, stop_profile, delete_by_name,
+                           ignore_missing=True)
                 cid = _do_create(acc, create_profile, to_cloud, get_profile, proxy_type,
                                  proxy_override=proxy_override, cloud_group=group)
+                res = "replaced" + ("" if cid else "_no_cloud_id")
                 if cid:
                     db.set_cloud_id(conn, name, cid, now)
-                res = "created" if action == "create" else "replaced"
-                if not cid:
-                    res += "_no_cloud_id"      # видимый сигнал: облачный id не получен
+                db.set_status(conn, name, res, now)
+                db.clear_action(conn, name, now)
+            elif action == "create":
+                # ВАЖНО: если профиль с таким именем уже есть — НЕ плодим дубль,
+                # переиспользуем существующий (повторное добавление безопасно).
+                existing = find_by_name(name)
+                if existing:
+                    pid = str(existing[0].get("id"))
+                    cid = existing[0].get("cloud_id") or (get_profile(pid) or {}).get("cloud_id")
+                else:
+                    cid = _do_create(acc, create_profile, to_cloud, get_profile, proxy_type,
+                                     cloud_group=cloud_group)
+                res = "created" + ("" if cid else "_no_cloud_id")
+                if cid:
+                    db.set_cloud_id(conn, name, cid, now)
                 db.set_status(conn, name, res, now)
                 db.clear_action(conn, name, now)
             else:

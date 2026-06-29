@@ -57,6 +57,7 @@ def test_create_sets_cloud_id_and_clears_action(conn):
     cloud_calls = []
     res = sp.process_actions(
         conn, apply=True, now="T2", cloud_group="GroupX",
+        find_by_name=lambda name: [],                        # профиля ещё нет
         create_profile=lambda cfg: created.update(cfg) or "PID",
         to_cloud=lambda ids, group=None: cloud_calls.append((ids, group)),
         get_profile=lambda pid: {"cloud_id": "CID-1"},
@@ -70,11 +71,27 @@ def test_create_sets_cloud_id_and_clears_action(conn):
     assert cloud_calls == [(["PID"], "GroupX")]              # отправлен в заданную группу
 
 
+def test_create_skips_duplicate_when_profile_exists(conn):
+    db.upsert_account(conn, acc("vk-1", action="create"), now="T1")
+    created = []
+    res = sp.process_actions(
+        conn, apply=True, now="T2",
+        find_by_name=lambda name: [{"id": "OLD", "cloud_id": "CID-OLD"}],   # уже есть
+        create_profile=lambda cfg: created.append(cfg) or "NEW",
+        to_cloud=lambda ids, group=None: None,
+        get_profile=lambda pid: {"cloud_id": "CID-OLD"},
+    )
+    assert res[0]["result"] == "created"
+    assert created == []                                      # дубль НЕ создавали
+    assert db.get_account(conn, "vk-1")["cloud_id"] == "CID-OLD"  # переиспользован
+
+
 def test_create_without_group_stays_local(conn):
     db.upsert_account(conn, acc("vk-1", action="create"), now="T1")
     cloud_calls = []
     sp.process_actions(
         conn, apply=True, now="T2",                          # cloud_group по умолчанию None
+        find_by_name=lambda name: [],
         create_profile=lambda cfg: "PID",
         to_cloud=lambda ids, group=None: cloud_calls.append(group),
         get_profile=lambda pid: {"cloud_id": "CID"},
@@ -162,6 +179,7 @@ def test_error_isolated_per_account(conn):
         return "PID"
 
     res = sp.process_actions(conn, apply=True, now="T2",
+                             find_by_name=lambda name: [],
                              create_profile=create,
                              to_cloud=lambda ids, group=None: None,
                              get_profile=lambda pid: {"cloud_id": "CID"})
@@ -184,6 +202,7 @@ def test_create_without_cloud_id_flags_status(conn):
     db.upsert_account(conn, acc("vk-1", action="create"), now="T1")
     res = sp.process_actions(
         conn, apply=True, now="T2",
+        find_by_name=lambda name: [],
         create_profile=lambda cfg: "PID",
         to_cloud=lambda ids, group=None: None,
         get_profile=lambda pid: {},              # cloud_id не пришёл
