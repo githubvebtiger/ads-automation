@@ -182,9 +182,12 @@ def reset_attempts(conn, name: str, now: str | None = None) -> None:
 # --- конвейер замен (заявки) --------------------------------------------------
 
 def request_replacement(conn, name: str, requested_by: str | None = None,
-                        requested_chat: str | None = None, now: str | None = None) -> None:
+                        requested_chat: str | None = None, now: str | None = None) -> bool:
     """Сотрудник просит замену профиля по имени. Создаёт строку, если её нет.
-    requested_chat — chat_id заявителя для финального уведомления."""
+    Пустое имя игнорируется (возвращает False). requested_chat — chat_id для уведомления."""
+    name = (name or "").strip()
+    if not name:
+        return False
     now = now or _now()
     conn.execute("INSERT OR IGNORE INTO accounts (name, updated_at) VALUES (?, ?)", (name, now))
     conn.execute(
@@ -192,12 +195,14 @@ def request_replacement(conn, name: str, requested_by: str | None = None,
         "status='requested', updated_at=? WHERE name=?",
         (requested_by, requested_chat, now, name),
     )
+    return True
 
 
 def pending_requests(conn) -> list[dict]:
-    """Заявки на замену, ожидающие выдачи кредов (request='requested')."""
+    """Заявки на замену, ожидающие выдачи кредов (request='requested').
+    Пустые имена не показываем (мусорные строки)."""
     rows = conn.execute(
-        "SELECT * FROM accounts WHERE request='requested' ORDER BY name"
+        "SELECT * FROM accounts WHERE request='requested' AND TRIM(name) != '' ORDER BY name"
     ).fetchall()
     return [dict(r) for r in rows]
 
