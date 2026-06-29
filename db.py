@@ -202,6 +202,17 @@ def request_replacement(conn, name: str, requested_by: str | None = None,
     return True
 
 
+def cancel_request(conn, name: str, now: str | None = None) -> int:
+    """Отменяет ПЕНДИНГ-заявку на замену (снимает request, ставит status='cancelled').
+    Аккаунт и его профиль не трогает. Возвращает 1, если заявка была, иначе 0."""
+    cur = conn.execute(
+        "UPDATE accounts SET request=NULL, status='cancelled', updated_at=? "
+        "WHERE name=? AND request='requested'",
+        (now or _now(), name),
+    )
+    return cur.rowcount
+
+
 def pending_requests(conn) -> list[dict]:
     """Заявки на замену, ожидающие выдачи кредов (request='requested').
     Пустые имена не показываем (мусорные строки)."""

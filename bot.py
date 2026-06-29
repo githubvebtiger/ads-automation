@@ -159,6 +159,7 @@ STATUS_LABELS = {
     "flood_control": "⏳ лимит VK, ждёт",
     "failed": "❌ не вышло",
     "deleted": "🗑 удалён",
+    "cancelled": "🚫 заявка отменена",
 }
 
 
@@ -176,8 +177,8 @@ def _status_class(status: str | None) -> str:
         return "ok"
     if s in ("failed", "captcha", "no_account", "bad_proxy") or s.startswith("error"):
         return "problem"
-    if s == "deleted":
-        return "deleted"
+    if s in ("deleted", "cancelled"):
+        return "deleted"        # не считаем в сводках готово/ждёт/проблема
     return "wait"
 
 
@@ -312,6 +313,7 @@ BTN_BY_EMPLOYEE = "👥 Сотрудники"
 BTN_RETRY = "♻️ Повторить вход"
 BTN_CHECK_PROXY = "🔌 Проверить прокси"
 BTN_LOG = "🪵 Логи"
+BTN_CANCEL_REQ = "🚫 Отменить заявки"
 
 _CANCEL = "\n\n(для отмены — /cancel)"
 REQUEST_HINT = ("Пришлите имена профилей, которым нужна замена "
@@ -335,8 +337,8 @@ def _menu_markup(role: str | None):
     from telegram import ReplyKeyboardMarkup
     if role == "admin":
         rows = [[BTN_STATUS, BTN_BY_EMPLOYEE], [BTN_ADD, BTN_DELETE],
-                [BTN_REQUESTS, BTN_REQUEST], [BTN_RETRY, BTN_CHECK_PROXY],
-                [BTN_APPLY, BTN_LOG]]
+                [BTN_REQUESTS, BTN_CANCEL_REQ], [BTN_REQUEST, BTN_RETRY],
+                [BTN_CHECK_PROXY, BTN_APPLY], [BTN_LOG]]
     elif role == "issuer":
         rows = [[BTN_REQUESTS]]
     elif role == "user":
@@ -355,6 +357,7 @@ HELP_TEXT = {
               "➕ Добавить аккаунты — завести (логин:пароль ip:порт:user:pass)\n"
               "🗑 Убрать из очереди — снять с учёта (профиль в Undetectable остаётся)\n"
               "📥 Заявки — выдать креды по заявкам\n"
+              "🚫 Отменить заявки — убрать ошибочные заявки (аккаунт остаётся)\n"
               "🔁 Запросить замену — создать заявку\n"
               "♻️ Повторить вход — вернуть упавших (failed/flood) в очередь\n"
               "🔌 Проверить прокси — проверить живость прокси\n"
@@ -723,7 +726,8 @@ async def on_text(update, context):
 
     # --- кнопки --- (любая кнопка прерывает незавершённый ввод)
     if text in (BTN_STATUS, BTN_APPLY, BTN_REQUESTS, BTN_REQUEST, BTN_ADD, BTN_DELETE,
-                BTN_MY_REQUESTS, BTN_BY_EMPLOYEE, BTN_RETRY, BTN_CHECK_PROXY, BTN_LOG):
+                BTN_MY_REQUESTS, BTN_BY_EMPLOYEE, BTN_RETRY, BTN_CHECK_PROXY, BTN_LOG,
+                BTN_CANCEL_REQ):
         context.user_data["awaiting"] = None
         # сбрасываем незавершённые сценарии, чтобы старые inline-кнопки не сработали
         for _k in ("delete_names", "fulfill_target", "add_accounts", "request_names"):
@@ -736,6 +740,22 @@ async def on_text(update, context):
         return await cmd_by_employee(update, context)
     if text == BTN_LOG:
         return await cmd_log(update, context)
+    if text == BTN_CANCEL_REQ:
+        if role != "admin":
+            await update.message.reply_text("Команда доступна только админу.")
+            return
+        reqs = await asyncio.to_thread(_db_pending_requests)
+        if not reqs:
+            await update.message.reply_text("Активных заявок нет.",
+                                            reply_markup=_menu_markup(role))
+            return
+        context.user_data["awaiting"] = "cancelreq"
+        lst = "\n".join("• " + r["name"] for r in reqs)
+        await update.message.reply_text(
+            "Отмена заявок. Текущие:\n" + lst +
+            "\n\nПришлите имена для отмены (через пробел/запятую) или `все`." + _CANCEL,
+            parse_mode="Markdown")
+        return
     if text == BTN_RETRY:
         if role != "admin":
             await update.message.reply_text("Команда доступна только админу.")
@@ -891,6 +911,44 @@ async def on_text(update, context):
             InlineKeyboardButton("Отмена", callback_data="req_cancel"),
         ]])
         await update.message.reply_text(preview, reply_markup=kb)
+        return
+
+    # --- админ: отмена заявок (снимает request, аккаунт остаётся) ---
+    if awaiting == "cancelreq":
+        context.user_data["awaiting"] = None
+        if role != "admin":
+            await update.message.reply_text("Команда доступна только админу.")
+            return
+        if text.strip().lower() in ("все", "всё", "all"):
+            reqs = await asyncio.to_thread(_db_pending_requests)
+            names = [r["name"] for r in reqs]
+        else:
+            names = parse_request_names(text)
+        if not names:
+            await update.message.reply_text("Не понял имена.", reply_markup=_menu_markup(role))
+            return
+
+        def _save():
+            cancelled, chats = [], set()
+            with db.connect() as conn:
+                for nm in names:
+                    if db.cancel_request(conn, nm):
+                        cancelled.append(nm)
+                        acc = db.get_account(conn, nm)
+                        if acc and acc.get("requested_chat"):
+                            chats.add(acc["requested_chat"])
+            return cancelled, chats
+
+        cancelled, chats = await asyncio.to_thread(_save)
+        msg = f"Отменено заявок: {len(cancelled)}"
+        if cancelled:
+            msg += ": " + ", ".join(cancelled)
+        not_found = [n for n in names if n not in cancelled]
+        if not_found:
+            msg += f"\nНе было активных заявок: {', '.join(not_found)}"
+        await update.message.reply_text(msg, reply_markup=_menu_markup(role))
+        for chat in chats:                       # обновим доску заявителя
+            await _update_board(context, chat)
         return
 
     # --- выдающий: выдача кредов под конкретную заявку (после кнопки) ---

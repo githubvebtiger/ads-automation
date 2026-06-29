@@ -255,6 +255,20 @@ def test_board_get_set():
     c.close()
 
 
+def test_cancel_request():
+    c = sqlite3.connect(":memory:")
+    c.row_factory = sqlite3.Row
+    db.init(c)
+    db.request_replacement(c, "vk-1", requested_by="ivan", requested_chat="555", now="T1")
+    assert [r["name"] for r in db.pending_requests(c)] == ["vk-1"]
+    assert db.cancel_request(c, "vk-1") == 1          # отменили
+    assert db.pending_requests(c) == []               # из заявок ушла
+    assert db.get_account(c, "vk-1")["status"] == "cancelled"
+    assert db.get_account(c, "vk-1") is not None      # аккаунт остался
+    assert db.cancel_request(c, "vk-1") == 0          # повторно — нечего отменять
+    c.close()
+
+
 def test_accounts_for_requester():
     c = sqlite3.connect(":memory:")
     c.row_factory = sqlite3.Row
