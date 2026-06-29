@@ -284,16 +284,18 @@ BTN_BY_EMPLOYEE = "👥 Сотрудники"
 BTN_RETRY = "♻️ Повторить вход"
 BTN_CHECK_PROXY = "🔌 Проверить прокси"
 
+_CANCEL = "\n\n(для отмены — /cancel)"
 REQUEST_HINT = ("Пришлите имена профилей, которым нужна замена "
-                "(через пробел/запятую/с новой строки). Например:\n`vk-79990000000 vk-79991112222`")
+                "(через пробел/запятую/с новой строки). Например:\n"
+                "`vk-79990000000 vk-79991112222`" + _CANCEL)
 FULFILL_HINT = ("Выдайте креды строками `имя_профиля логин:пароль`. Например:\n"
-                "`vk-79990000000 79990000000:newPass`")
+                "`vk-79990000000 79990000000:newPass`" + _CANCEL)
 ADD_HINT = ("Пришлите аккаунты строками `логин:пароль ip:порт:proxy_user:proxy_pass`. Например:\n"
             "`79990000000:pass 1.2.3.4:11223:user:pw`\n"
-            "Профили создадутся и залогинятся фоном (имя профиля = vk-<логин>).")
+            "Профили создадутся и залогинятся фоном (имя профиля = vk-<логин>)." + _CANCEL)
 DELETE_HINT = ("Пришлите имена аккаунтов (через пробел/запятую/с новой строки), чтобы убрать их из очереди.\n"
                "Удалится только запись в базе — профиль в Undetectable останется.\n"
-               "Слово `все` — убрать все аккаунты, добавленные через бота.")
+               "Слово `все` — убрать все аккаунты, добавленные через бота." + _CANCEL)
 
 
 def _role(chat_id) -> str | None:
@@ -316,12 +318,53 @@ def _menu_markup(role: str | None):
 
 # --- Telegram-хендлеры (тонкая обёртка над чистой логикой) ---------------------
 
+HELP_TEXT = {
+    "admin": ("Что умеет бот (админ):\n"
+              "📊 Статус — сводка по всем аккаунтам\n"
+              "👥 Сотрудники — итоги по каждому сотруднику\n"
+              "➕ Добавить аккаунты — завести (логин:пароль ip:порт:user:pass)\n"
+              "🗑 Убрать из очереди — снять с учёта (профиль в Undetectable остаётся)\n"
+              "📥 Заявки — выдать креды по заявкам\n"
+              "🔁 Запросить замену — создать заявку\n"
+              "♻️ Повторить вход — вернуть упавших (failed/flood) в очередь\n"
+              "🔌 Проверить прокси — проверить живость прокси\n"
+              "🔄 Применить замены — пересоздать профили из очереди\n"
+              "/cancel — отменить текущий ввод"),
+    "issuer": ("Что умеет бот (выдающий):\n"
+               "📥 Заявки — список заявок. Выдай креды кнопкой (логин:пароль) "
+               "или пачкой строками (имя_профиля логин:пароль).\n"
+               "/cancel — отменить ввод"),
+    "user": ("Что умеет бот (сотрудник):\n"
+             "🔁 Запросить замену — пришли имена профилей (через пробел/запятую)\n"
+             "📋 Мои заявки — статусы твоих замен\n"
+             "/cancel — отменить ввод"),
+}
+
+
 async def cmd_start(update, context):
     role = _role(update.effective_chat.id)
     hello = {"admin": "Вы админ.", "issuer": "Вы выдающий.", "user": "Вы сотрудник."}.get(
         role, "Доступ не настроен — сообщите админу свой chat_id.")
+    tail = "\nНапишите /help — подсказка по кнопкам." if role else ""
     await update.message.reply_text(
-        f"{hello}\nВаш chat_id: {update.effective_chat.id}", reply_markup=_menu_markup(role))
+        f"{hello}\nВаш chat_id: {update.effective_chat.id}{tail}",
+        reply_markup=_menu_markup(role))
+
+
+async def cmd_help(update, context):
+    role = _role(update.effective_chat.id)
+    if not role:
+        await update.message.reply_text("Доступ не настроен — сообщите админу свой chat_id.")
+        return
+    await update.message.reply_text(HELP_TEXT[role], reply_markup=_menu_markup(role))
+
+
+async def cmd_cancel(update, context):
+    context.user_data["awaiting"] = None
+    for k in ("delete_names", "fulfill_target", "add_accounts", "request_names"):
+        context.user_data.pop(k, None)
+    role = _role(update.effective_chat.id)
+    await update.message.reply_text("Отменено.", reply_markup=_menu_markup(role))
 
 
 async def cmd_whoami(update, context):
@@ -926,6 +969,8 @@ def main() -> None:
 
     app = Application.builder().token(load_token()).build()
     app.add_handler(CommandHandler("start", cmd_start))
+    app.add_handler(CommandHandler("help", cmd_help))
+    app.add_handler(CommandHandler("cancel", cmd_cancel))
     app.add_handler(CommandHandler("whoami", cmd_whoami))
     app.add_handler(CommandHandler("status", cmd_status))
     app.add_handler(CommandHandler("my", cmd_my_requests))
