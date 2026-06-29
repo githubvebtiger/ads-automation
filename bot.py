@@ -270,7 +270,7 @@ BTN_APPLY = "🔄 Применить замены"
 BTN_REQUEST = "🔁 Запросить замену"
 BTN_REQUESTS = "📥 Заявки"
 BTN_ADD = "➕ Добавить аккаунты"
-BTN_DELETE = "🗑 Удалить аккаунты"
+BTN_DELETE = "🗑 Убрать из очереди"
 BTN_MY_REQUESTS = "📋 Мои заявки"
 BTN_BY_EMPLOYEE = "👥 Сотрудники"
 BTN_RETRY = "♻️ Повторить вход"
@@ -283,9 +283,9 @@ FULFILL_HINT = ("Выдайте креды строками `имя_профил
 ADD_HINT = ("Пришлите аккаунты строками `логин:пароль ip:порт:proxy_user:proxy_pass`. Например:\n"
             "`79990000000:pass 1.2.3.4:11223:user:pw`\n"
             "Профили создадутся и залогинятся фоном (имя профиля = vk-<логин>).")
-DELETE_HINT = ("Пришлите имена профилей для удаления (через пробел/запятую/с новой строки).\n"
-               "Удалятся и профиль в Undetectable, и запись в базе (выход из всех очередей).\n"
-               "Слово `все` — удалить все аккаунты, добавленные через бота.")
+DELETE_HINT = ("Пришлите имена аккаунтов (через пробел/запятую/с новой строки), чтобы убрать их из очереди.\n"
+               "Удалится только запись в базе — профиль в Undetectable останется.\n"
+               "Слово `все` — убрать все аккаунты, добавленные через бота.")
 
 
 def _role(chat_id) -> str | None:
@@ -423,11 +423,9 @@ async def on_callback(update, context):
             await q.message.reply_text("Список устарел — повторите.")
             return
         import cleanup_accounts
-        async with _worker_lock:
-            result = await asyncio.to_thread(cleanup_accounts.delete_accounts, names)
-        total = sum(result.values())
+        removed = await asyncio.to_thread(cleanup_accounts.remove_from_queue, names)
         await q.message.reply_text(
-            f"Удалено аккаунтов: {len(result)} (профилей в Undetectable: {total}).",
+            f"Убрано из очереди: {removed}. Профили в Undetectable не тронуты.",
             reply_markup=_menu_markup("admin"))
         return
 
@@ -619,11 +617,11 @@ async def on_text(update, context):
         from telegram import InlineKeyboardButton, InlineKeyboardMarkup
         preview = ", ".join(names[:10]) + ("…" if len(names) > 10 else "")
         kb = InlineKeyboardMarkup([[
-            InlineKeyboardButton(f"🗑 Удалить {len(names)}", callback_data="del_confirm"),
+            InlineKeyboardButton(f"🗑 Убрать {len(names)}", callback_data="del_confirm"),
             InlineKeyboardButton("Отмена", callback_data="del_cancel"),
         ]])
         await update.message.reply_text(
-            f"Удалить {len(names)} аккаунт(ов)? Это снесёт профиль и запись в базе.\n{preview}",
+            f"Убрать {len(names)} аккаунт(ов) из очереди? Профили в Undetectable останутся.\n{preview}",
             reply_markup=kb)
         return
 

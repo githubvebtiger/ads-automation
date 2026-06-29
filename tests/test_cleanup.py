@@ -30,6 +30,22 @@ def test_delete_accounts_removes_db_rows(monkeypatch, tmp_path):
         assert db.get_account(c, "vk-2") is not None         # чужую не тронули
 
 
+def test_remove_from_queue_keeps_profiles(monkeypatch, tmp_path):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db")
+    # если бы трогали Undetectable — упали бы (функция не должна вызываться)
+    def boom(*a, **k):
+        raise AssertionError("Undetectable не должен вызываться при remove_from_queue")
+    monkeypatch.setattr(undetectable, "find_profiles_by_name", boom)
+    with db.connect() as c:
+        db.upsert_account(c, {"name": "vk-1", "vk_login": "+1", "vk_password": "p",
+                              "proxy": "", "action": "", "sheet": "bot:x"}, now="T1")
+    removed = cleanup_accounts.remove_from_queue(["vk-1", "vk-missing"])
+    assert removed == 1                                   # только существующая строка
+    with db.connect() as c:
+        assert db.get_account(c, "vk-1") is None          # из БД ушла
+        assert db.list_accounts(c) == []                  # профиль Undetectable не трогали
+
+
 def test_delete_accounts_stops_and_deletes_profiles(monkeypatch, tmp_path):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db")
     events = []

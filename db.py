@@ -202,6 +202,12 @@ def pending_requests(conn) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+def delete_account(conn, name: str) -> int:
+    """Удаляет строку аккаунта из БД (из очереди/учёта). Профиль в Undetectable
+    НЕ трогает. Возвращает число удалённых строк (0/1)."""
+    return conn.execute("DELETE FROM accounts WHERE name=?", (name,)).rowcount
+
+
 def accounts_for_requester(conn, chat_id: str) -> list[dict]:
     """Аккаунты, замену которых запрашивал этот chat_id (для «Мои заявки»)."""
     rows = conn.execute(
