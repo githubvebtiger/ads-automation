@@ -270,6 +270,12 @@ def test_render_board():
     assert "vk-3 — ❌ не вышло" in txt
 
 
+def test_welcome_text_covers_all_roles():
+    # /start показывает онбординг по роли (включая «нет доступа» = None)
+    for r in ("admin", "issuer", "user", None):
+        assert r in bot.WELCOME_TEXT and bot.WELCOME_TEXT[r].strip()
+
+
 def test_needs_2fa_counts_as_problem():
     # needs_2fa/captcha ждут ручного действия — в сводке это «проблема», не «ждёт»
     assert bot._status_class("needs_2fa") == "problem"
