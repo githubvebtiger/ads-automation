@@ -1,0 +1,16 @@
+# Cloudflare Tunnel - locally-managed config (example).
+# Copy to:  %USERPROFILE%\.cloudflared\config.yml
+# Replace <TUNNEL-UUID>, the credentials path, and the hostname.
+#
+# Get the UUID + credentials file from:  cloudflared tunnel create ads
+# Point the hostname at the tunnel with: cloudflared tunnel route dns ads app.YOUR-DOMAIN
+
+tunnel: <TUNNEL-UUID>
+credentials-file: C:\Users\Administrator\.cloudflared\<TUNNEL-UUID>.json
+
+ingress:
+  # Public HTTPS hostname -> local Mini App backend (uvicorn on 127.0.0.1:8080).
+  - hostname: app.YOUR-DOMAIN
+    service: http://127.0.0.1:8080
+  # Everything else -> 404 (required catch-all).
+  - service: http_status:404

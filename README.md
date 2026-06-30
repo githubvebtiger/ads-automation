@@ -173,8 +173,17 @@ Telegram (отдельных паролей нет).
      ```powershell
      cloudflared tunnel --url http://127.0.0.1:8080
      ```
-   - Постоянный адрес (рекомендуется): именованный туннель на своём домене
-     (`cloudflared tunnel login` → `tunnel create` → `tunnel route dns` → запуск как службы).
+   - Постоянный адрес (рекомендуется, нужен домен на Cloudflare):
+     ```powershell
+     cloudflared tunnel login                         # авторизовать домен (откроется браузер)
+     cloudflared tunnel create ads                    # создаст туннель + credentials .json (запомни UUID)
+     # скопируй ops\cloudflared-config.example.yml в %USERPROFILE%\.cloudflared\config.yml,
+     # подставь UUID, путь к .json и hostname (app.ВАШ-ДОМЕН)
+     cloudflared tunnel route dns ads app.ВАШ-ДОМЕН   # создаст DNS-запись
+     cloudflared tunnel run ads                        # проверить вручную
+     cloudflared service install                       # поставить как службу Windows (автозапуск)
+     ```
+     Стабильный адрес будет `https://app.ВАШ-ДОМЕН` — его и пропиши в `VK_WEBAPP_URL`.
 4. Прописать адрес Mini App боту (в окружении, под которым работает задача) и перезапустить:
    ```powershell
    [Environment]::SetEnvironmentVariable('VK_WEBAPP_URL','https://ВАШ-АДРЕС','Machine')
