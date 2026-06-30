@@ -12,18 +12,35 @@
 # Remove:
 #   Unregister-ScheduledTask -TaskName AdsCaddy -Confirm:$false
 #
+# You can pass the caddy.exe path explicitly:
+#   powershell -ExecutionPolicy Bypass -File ops\install-caddy.ps1 C:\caddy\caddy.exe
+#
 # NOTE: keep this file ASCII-only (Windows PowerShell 5.1 / no BOM).
+
+param([string]$CaddyPath)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 
-$caddy = (Get-Command caddy -ErrorAction SilentlyContinue).Source
+# Find caddy.exe: explicit arg -> PATH -> common locations. The scheduled task runs
+# as SYSTEM (no user PATH), so we resolve to a full path here and bake it in.
+$caddy = $CaddyPath
+if (-not $caddy) { $caddy = (Get-Command caddy -ErrorAction SilentlyContinue).Source }
 if (-not $caddy) {
-    Write-Host 'Caddy not found in PATH. Install it first:'
-    Write-Host '  winget install CaddyServer.Caddy'
-    Write-Host 'then reopen PowerShell and run this script again.'
+    foreach ($c in @("C:\caddy\caddy.exe",
+                     "$root\caddy.exe",
+                     "$env:LOCALAPPDATA\Microsoft\WinGet\Links\caddy.exe")) {
+        if (Test-Path $c) { $caddy = $c; break }
+    }
+}
+if (-not $caddy -or -not (Test-Path $caddy)) {
+    Write-Host 'Caddy not found. Either:'
+    Write-Host '  A) download caddy.exe and put it at C:\caddy\caddy.exe, then run this script again; or'
+    Write-Host '  B) winget install CaddyServer.Caddy  (then REOPEN PowerShell so PATH refreshes); or'
+    Write-Host '  C) pass the path: ops\install-caddy.ps1 C:\path\to\caddy.exe'
     exit 1
 }
+Write-Host "Using caddy: $caddy"
 
 $cfg = Join-Path $root 'ops\Caddyfile'
 if (-not (Test-Path $cfg)) {
