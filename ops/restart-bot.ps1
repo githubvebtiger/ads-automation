@@ -25,4 +25,5 @@ Write-Host 'Starting AdsBot task...'
 Start-ScheduledTask -TaskName AdsBot
 Start-Sleep -Seconds 3
 Write-Host '--- logs\bot.log (tail) ---'
-Get-Content (Join-Path $root 'logs\bot.log') -Tail 6
+# -Encoding utf8: the log file is UTF-8; without this PS 5.1 prints mojibake.
+Get-Content (Join-Path $root 'logs\bot.log') -Tail 6 -Encoding utf8
