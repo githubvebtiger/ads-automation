@@ -411,6 +411,18 @@ def parse_request_names(text: str) -> list[str]:
     return [tok for tok in text.replace(",", " ").split() if tok.strip()]
 
 
+def parse_subjects(text: str) -> list[str]:
+    """Список нормализованных subject (@username/chat_id) из текста — БЕЗ роли
+    (роль выбрана кнопкой). Сохраняет порядок, убирает дубли и мусор."""
+    out = []
+    for tok in text.replace(",", " ").split():
+        if _looks_like_subject(tok):
+            s = _norm_subject(tok)
+            if s and s not in out:
+                out.append(s)
+    return out
+
+
 def _vk_login_form(login: str) -> str:
     """Телефон → с '+'; email/прочее — как есть."""
     return login if login.startswith("+") else ("+" + login if login.isdigit() else login)
@@ -840,6 +852,49 @@ async def on_callback(update, context):
         context.user_data["awaiting"] = "fulfill_one"
         await _safe_reply(q.message, f"Профиль {name}: пришлите `логин:пароль`",
                           parse_mode="Markdown")
+        return
+
+    # --- доступы: выбрана роль кнопкой → просим @username ---
+    if data.startswith("roleadd:"):
+        if _role(q.from_user.id, q.from_user.username) != "admin":
+            await q.message.reply_text("Команда доступна только админу.")
+            return
+        r = data.split(":", 1)[1]
+        if r not in ("admin", "issuer", "user"):
+            return
+        context.user_data["awaiting"] = "roles_add"
+        context.user_data["role_add"] = r
+        await _safe_reply(q.message,
+            f"Пришлите @username для роли «{ROLE_TITLES[r]}» "
+            "(можно несколько через пробел/строки).\n"
+            "Человек получит доступ, как только напишет боту /start." + _CANCEL,
+            parse_mode="Markdown")
+        return
+
+    # --- доступы: убрать человека одним тапом ---
+    if data.startswith("roledel:"):
+        if _role(q.from_user.id, q.from_user.username) != "admin":
+            await q.message.reply_text("Команда доступна только админу.")
+            return
+        subj = data.split(":", 1)[1]
+        owners = {str(o) for o in owner_ids()}
+
+        def _do():
+            if subj in owners:
+                return False
+            with db.connect() as conn:
+                _revoke_all(conn, subj)
+            return True
+
+        ok = await asyncio.to_thread(_do)
+        view_text, kb = await asyncio.to_thread(_roles_view)
+        if not ok:
+            view_text += "\n⚠️ Главного админа из бота снять нельзя."
+        try:
+            await q.edit_message_text(view_text, reply_markup=kb)
+        except Exception:
+            await q.message.reply_text(view_text, reply_markup=kb)
+        return
 
 
 async def _notify(context, chat_ids, text):
@@ -886,6 +941,9 @@ def _fmt_subject(s: str) -> str:
     return s if _is_numeric(s) else "@" + s
 
 
+ROLE_TITLES = {"admin": "Админ", "issuer": "Выдающий", "user": "Сотрудник"}
+
+
 def _roles_overview() -> str:
     owners = {str(o) for o in owner_ids()}
     dbr = _db_roles()
@@ -898,6 +956,28 @@ def _roles_overview() -> str:
     for r, title in (("admin", "Админы"), ("issuer", "Выдающие"), ("user", "Сотрудники")):
         lines.append(f"{title}: " + fmt(dbr[r] - owners))
     return "\n".join(lines)
+
+
+def _roles_view():
+    """Текст обзора доступов + инлайн-клавиатура: добавить роль кнопкой и убрать
+    любого (кроме владельцев) одним тапом по ❌."""
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+    owners = {str(o) for o in owner_ids()}
+    dbr = _db_roles()
+    rows = [[
+        InlineKeyboardButton("➕ Админ", callback_data="roleadd:admin"),
+        InlineKeyboardButton("➕ Выдающий", callback_data="roleadd:issuer"),
+        InlineKeyboardButton("➕ Сотрудник", callback_data="roleadd:user"),
+    ]]
+    for r in ("admin", "issuer", "user"):
+        for subj in sorted(dbr[r] - owners):
+            rows.append([InlineKeyboardButton(
+                f"❌ {_fmt_subject(subj)} ({ROLE_TITLES[r]})",
+                callback_data="roledel:" + subj)])
+    text = (_roles_overview()
+            + "\n\nДобавить — кнопкой роли ниже, затем пришлите @username.\n"
+              "Убрать — ❌ напротив человека.")
+    return text, InlineKeyboardMarkup(rows)
 
 
 def _unknown_profiles(names: list[str]) -> set[str]:
@@ -946,7 +1026,7 @@ async def on_text(update, context):
                 BTN_CANCEL_REQ, BTN_ROLES):
         context.user_data["awaiting"] = None
         # сбрасываем незавершённые сценарии, чтобы старые inline-кнопки не сработали
-        for _k in ("delete_names", "fulfill_target", "add_accounts", "request_names"):
+        for _k in ("delete_names", "fulfill_target", "add_accounts", "request_names", "role_add"):
             context.user_data.pop(_k, None)
     if text == BTN_STATUS:
         return await cmd_status(update, context)
@@ -960,13 +1040,11 @@ async def on_text(update, context):
         if role != "admin":
             await update.message.reply_text("Команда доступна только админу.")
             return
-        overview = await asyncio.to_thread(_roles_overview)
+        view_text, kb = await asyncio.to_thread(_roles_view)
+        # awaiting="roles" оставляем как «продвинутый» путь: можно и строками
+        # `@username role`; кнопки выше — основной способ.
         context.user_data["awaiting"] = "roles"
-        await _safe_reply(update.message,
-            overview + "\n\nЧтобы изменить — строками `@username admin|issuer|user|off`\n"
-            "(off — убрать доступ; вместо @username можно chat_id).\n"
-            "Человек получит доступ, как только напишет боту /start." + _CANCEL,
-            parse_mode="Markdown")
+        await update.message.reply_text(view_text, reply_markup=kb)
         return
     if text == BTN_CANCEL_REQ:
         if role != "admin":
@@ -1141,7 +1219,33 @@ async def on_text(update, context):
         await update.message.reply_text(preview, reply_markup=kb)
         return
 
-    # --- админ: управление доступами (роли) ---
+    # --- админ: добавить @username(ы) под выбранную кнопкой роль ---
+    if awaiting == "roles_add":
+        context.user_data["awaiting"] = None
+        r = context.user_data.pop("role_add", None)
+        if role != "admin":
+            await update.message.reply_text("Команда доступна только админу.")
+            return
+        if r not in ("admin", "issuer", "user"):
+            await update.message.reply_text("Роль не выбрана — откройте «🔑 Доступы» заново.",
+                                            reply_markup=_menu_markup(role))
+            return
+        subjects = parse_subjects(text)
+        if not subjects:
+            await _safe_reply(update.message,
+                "Не понял. Пришлите @username, например `@ivan` или `@ivan @petr`.",
+                parse_mode="Markdown")
+            return
+        owners = {str(o) for o in owner_ids()}
+        pairs = [(s, r) for s in subjects]
+        applied, protected = await asyncio.to_thread(_apply_role_changes, pairs, owners)
+        msg = ("Готово:\n" + "\n".join(applied)) if applied else "Изменений нет."
+        if protected:
+            msg += "\n⚠️ Защищены (главные админы): " + ", ".join(protected)
+        await update.message.reply_text(msg, reply_markup=_menu_markup(role))
+        return
+
+    # --- админ: управление доступами (роли) строками (продвинутый путь) ---
     if awaiting == "roles":
         context.user_data["awaiting"] = None
         if role != "admin":

@@ -424,6 +424,25 @@ def test_apply_role_changes_sets_role(_empty_roles):
     assert bot._role(0, "ivan") == "issuer"
 
 
+def test_parse_subjects():
+    # роль выбрана кнопкой — в тексте только @username/chat_id, без слова роли
+    assert bot.parse_subjects("@Ivan, @petr_99  12345") == ["ivan", "petr_99", "12345"]
+    assert bot.parse_subjects("@ivan @ivan") == ["ivan"]          # дубли убраны
+    assert bot.parse_subjects("   ") == []                         # мусор → пусто
+
+
+def test_roles_view_has_add_and_remove_buttons(_empty_roles):
+    pytest.importorskip("telegram")   # _roles_view строит инлайн-клавиатуру PTB
+    with db.connect() as c:
+        db.set_role(c, "ivan", "issuer")
+    text, kb = bot._roles_view()
+    flat = [b for row in kb.inline_keyboard for b in row]
+    cbs = [b.callback_data for b in flat]
+    assert "roleadd:admin" in cbs and "roleadd:issuer" in cbs and "roleadd:user" in cbs
+    assert "roledel:ivan" in cbs                                   # кнопка удаления существующего
+    assert "@ivan" in text
+
+
 def test_roles_overview_shows_usernames(_empty_roles):
     with db.connect() as c:
         db.set_role(c, "ivan", "issuer")
