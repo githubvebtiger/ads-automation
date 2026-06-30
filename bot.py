@@ -111,6 +111,8 @@ RECREATE_INTERVAL = int(os.environ.get("VK_RECREATE_INTERVAL", "120"))   # пе�
 LOGIN_INTERVAL = int(os.environ.get("VK_LOGIN_INTERVAL", "60"))          # частота волн логина
 RETRY_INTERVAL = int(os.environ.get("VK_RETRY_INTERVAL", "600"))         # авто-ретрай failed/flood
 SWEEP_INTERVAL = int(os.environ.get("VK_SWEEP_INTERVAL", "600"))         # метёлка зависших профилей (0=выкл)
+# Публичный HTTPS-адрес Mini App (из Cloudflare Tunnel). Пусто = веб-интерфейс выключен.
+WEBAPP_URL = os.environ.get("VK_WEBAPP_URL", "").strip()
 # Профили независимы (свой аккаунт+прокси) — общего лимита VK нет; ограничивают
 # только время входа и RAM/CPU VPS. На «Старт» (4 ГБ) держим 1.
 LOGIN_CONCURRENCY = int(os.environ.get("VK_LOGIN_CONCURRENCY", "1"))
@@ -630,7 +632,7 @@ def _role(chat_id, username=None) -> str | None:
 
 
 def _menu_markup(role: str | None):
-    from telegram import ReplyKeyboardMarkup
+    from telegram import KeyboardButton, ReplyKeyboardMarkup, WebAppInfo
     if role == "admin":
         rows = [[BTN_STATUS, BTN_BY_EMPLOYEE], [BTN_ADD, BTN_DELETE],
                 [BTN_REQUESTS, BTN_CANCEL_REQ], [BTN_REQUEST, BTN_RETRY],
@@ -641,6 +643,11 @@ def _menu_markup(role: str | None):
         rows = [[BTN_REQUEST], [BTN_MY_REQUESTS]]
     else:
         rows = [["/whoami"]]
+    # Если задан адрес Mini App — первой кнопкой делаем «Открыть приложение»
+    # (удобный веб-интерфейс прямо в Telegram). Доступно всем с ролью.
+    if WEBAPP_URL and role:
+        rows = [[KeyboardButton("🚀 Открыть приложение",
+                                web_app=WebAppInfo(url=WEBAPP_URL))]] + rows
     return ReplyKeyboardMarkup(rows, resize_keyboard=True)
 
 
@@ -1672,7 +1679,20 @@ def main() -> None:
                   os.environ.get("VK_BOT_LOCK_PORT", "50571"))
         return
 
-    app = Application.builder().token(load_token()).build()
+    async def _post_init(application):
+        """Ставим кнопку-меню Telegram на Mini App (если задан адрес)."""
+        if not WEBAPP_URL:
+            return
+        try:
+            from telegram import MenuButtonWebApp, WebAppInfo
+            await application.bot.set_chat_menu_button(
+                menu_button=MenuButtonWebApp(text="Открыть",
+                                             web_app=WebAppInfo(url=WEBAPP_URL)))
+            log.info("Mini App подключён: %s", WEBAPP_URL)
+        except Exception:
+            log.exception("не удалось поставить кнопку Mini App")
+
+    app = Application.builder().token(load_token()).post_init(_post_init).build()
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("help", cmd_help))
     app.add_handler(CommandHandler("cancel", cmd_cancel))

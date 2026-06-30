@@ -75,6 +75,9 @@ python batch_login.py     # все аккаунты с profile_id из accounts.
 | `VK_BOT_LOCK_PORT` | порт single-instance-лока бота | `50571` |
 | `VK_BACKUP_KEEP` | сколько копий БД хранить (`backup_db.py`) | `14` |
 | `VK_ROLES_CACHE_TTL` | кэш ролей в боте (с), снижает нагрузку на БД | `5` |
+| `VK_WEBAPP_URL` | публичный HTTPS-адрес Mini App (пусто = веб-интерфейс выкл.) | — |
+| `VK_WEBAPP_PORT` | локальный порт бэкенда Mini App (uvicorn) | `8080` |
+| `VK_WEBAPP_INIT_MAX_AGE` | макс. возраст подписи Telegram initData (с) | `86400` |
 
 ### Замер времени входа (`bench_login.py`)
 
@@ -153,6 +156,35 @@ powershell -ExecutionPolicy Bypass -File ops\restart-bot.ps1
 Бот держит **single-instance lock** (порт `VK_BOT_LOCK_PORT`, по умолчанию 50571):
 второй экземпляр не стартует (иначе Telegram даёт 409 Conflict). Если видишь в логе
 «Бот уже запущен» — где-то висит старый процесс, сними задачу/процесс и запусти заново.
+
+### Веб-интерфейс (Telegram Mini App)
+Удобные экраны для сотрудника/выдающего/админа прямо в Telegram. Бот остаётся
+мотором (воркер + уведомления), сайт пишет в ту же базу. Вход — через подпись
+Telegram (отдельных паролей нет).
+
+1. Зависимости: `pip install -r requirements.txt` (добавляет fastapi/uvicorn).
+2. Запустить бэкенд как службу (слушает только localhost):
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File ops\install-webapp.ps1
+   Start-ScheduledTask -TaskName AdsWebApp
+   ```
+3. Опубликовать по HTTPS через **Cloudflare Tunnel** (наружу порты не открываем):
+   - Быстрый тест (без аккаунта/домена) — даёт временный адрес `https://…trycloudflare.com`:
+     ```powershell
+     cloudflared tunnel --url http://127.0.0.1:8080
+     ```
+   - Постоянный адрес (рекомендуется): именованный туннель на своём домене
+     (`cloudflared tunnel login` → `tunnel create` → `tunnel route dns` → запуск как службы).
+4. Прописать адрес Mini App боту (в окружении, под которым работает задача) и перезапустить:
+   ```powershell
+   [Environment]::SetEnvironmentVariable('VK_WEBAPP_URL','https://ВАШ-АДРЕС','Machine')
+   powershell -ExecutionPolicy Bypass -File ops\restart-bot.ps1
+   ```
+   После этого у бота появляется кнопка-меню «Открыть» и кнопка «🚀 Открыть приложение».
+
+Важно: URL Mini App должен быть HTTPS и доступен с телефонов команды; бэкенд при этом
+слушает только `127.0.0.1` — наружу его публикует туннель. Токен бота используется и
+ботом, и веб-приложением (один и тот же файл/переменная).
 
 ### Бэкап и восстановление БД
 БД (`data/ads.db`) — единственный источник правды. Копии кладутся в `data/backups/`.
