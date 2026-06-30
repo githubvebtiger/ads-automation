@@ -134,12 +134,21 @@ python -m pytest -q
 powershell -ExecutionPolicy Bypass -File ops\install-autostart.ps1
 ```
 Регистрирует:
-- **AdsBot** — запуск бота при старте системы через `ops\run-bot.ps1`, который сам
-  перезапускает `bot.py` при падении (лог перезапусков — `logs\supervisor.log`).
+- **AdsBot** — запускает `python bot.py` **напрямую** при старте системы;
+  Планировщик перезапускает при падении (RestartCount). Прямой запуск важен:
+  при `Stop-ScheduledTask` гасится именно процесс бота, без «осиротевшего» python,
+  который держал бы порт-лок.
 - **AdsBotBackup** — ежедневный бэкап БД в 04:00 (`backup_db.py --keep 30`).
 
-Запустить бота сейчас: `Start-ScheduledTask -TaskName AdsBot`.
+Запустить сейчас: `Start-ScheduledTask -TaskName AdsBot`.
 Остановить: `Stop-ScheduledTask -TaskName AdsBot`. Снять: `Unregister-ScheduledTask -TaskName AdsBot,AdsBotBackup -Confirm:$false`.
+
+**После `git pull` — перезапуск одной командой** (останавливает задачу, добивает
+любой висящий `bot.py`, стартует заново, показывает хвост лога):
+```powershell
+powershell -ExecutionPolicy Bypass -File ops\restart-bot.ps1
+```
+`ops\run-bot.ps1` оставлен для ручного запуска в консоли (отладка) — задача его не использует.
 
 Бот держит **single-instance lock** (порт `VK_BOT_LOCK_PORT`, по умолчанию 50571):
 второй экземпляр не стартует (иначе Telegram даёт 409 Conflict). Если видишь в логе
