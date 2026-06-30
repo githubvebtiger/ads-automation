@@ -297,8 +297,34 @@ def test_board_get_set():
 def test_parse_role_lines():
     text = "111 admin\n222 issuer, 333 user\n444 off\nмусор\n555 boss"
     assert bot.parse_role_lines(text) == [
-        (111, "admin"), (222, "issuer"), (333, "user"), (444, "off")]
-    # '555 boss' — невалидная роль, пропущена
+        ("111", "admin"), ("222", "issuer"), ("333", "user"), ("444", "off")]
+    # '555 boss' — невалидная роль, пропущена; subject теперь строка
+
+
+def test_parse_role_lines_usernames():
+    text = "@Ivan admin\npetrov_99 issuer\n@bob off\n@x user"  # @x — слишком короткий
+    assert bot.parse_role_lines(text) == [
+        ("ivan", "admin"), ("petrov_99", "issuer"), ("bob", "off")]
+
+
+def test_parse_role_lines_rejects_all_digit_username():
+    # «@12345» не username (юзернеймы не бывают числовыми) → трактуется как chat_id 12345
+    assert bot.parse_role_lines("@12345 admin") == [("12345", "admin")]
+    assert bot._looks_like_subject("@12abc") is False   # username не начинается с цифры
+
+
+def test_parse_role_lines_reserved_word_needs_at():
+    # bare-слово роли субъектом не считаем (страховка от «admin admin»)
+    assert bot.parse_role_lines("admin admin") == []
+    assert bot.parse_role_lines("off off") == []
+    # с явным @ — это уже username-субъект
+    assert bot.parse_role_lines("@admin admin") == [("admin", "admin")]
+
+
+def test_norm_subject():
+    assert bot._norm_subject("@Ivan") == "ivan"
+    assert bot._norm_subject("  123 ") == "123"
+    assert bot._norm_subject("BoB_99") == "bob_99"
 
 
 def test_db_roles_merge(monkeypatch, tmp_path):
@@ -318,6 +344,93 @@ def test_db_roles_merge(monkeypatch, tmp_path):
     with db.connect() as c:
         db.remove_role(c, "111")
     assert bot._role(111) is None           # доступ снят
+
+
+@pytest.fixture
+def _empty_roles(monkeypatch, tmp_path):
+    """Чистая БД + без файлов/env ролей — для тестов выдачи доступа."""
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db")
+    for env in ("TELEGRAM_ADMINS", "TELEGRAM_ISSUERS", "TELEGRAM_USERS"):
+        monkeypatch.delenv(env, raising=False)
+    monkeypatch.setattr(bot, "ADMINS_FILE", tmp_path / "noadm.txt")
+    monkeypatch.setattr(bot, "ISSUERS_FILE", tmp_path / "noiss.txt")
+    monkeypatch.setattr(bot, "USERS_FILE", tmp_path / "nousr.txt")
+
+
+def test_role_by_username(_empty_roles):
+    with db.connect() as c:
+        db.set_role(c, "ivan", "issuer")        # доступ по @username
+    assert bot._role(777, "Ivan") == "issuer"   # регистр не важен
+    assert bot._role(777, "@ivan") == "issuer"
+    assert bot._role(777, "other") is None      # чужой username — нет доступа
+    assert bot._role(777, None) is None         # без username не совпадёт
+
+
+def test_contact_resolves_username_for_notifications(_empty_roles):
+    with db.connect() as c:
+        db.set_role(c, "ivan", "issuer")
+    bot._remember_contact(777, "Ivan")          # человек написал боту → знаем chat_id
+    assert 777 in bot._db_role_ids("issuer")    # теперь дойдут уведомления
+    assert 777 in bot._staff_ids()
+    # идемпотентность: повтор не плодит дублей и не падает
+    bot._remember_contact(777, "ivan")
+    assert bot._db_role_ids("issuer") == {777}
+
+
+def test_staff_ids_skip_username_only(_empty_roles):
+    with db.connect() as c:
+        db.set_role(c, "ivan", "issuer")        # только username, chat_id неизвестен
+    assert bot._staff_ids() == set()            # некому слать, пока не написал боту
+
+
+def test_revoke_by_username_fully_removes_access(_empty_roles):
+    with db.connect() as c:
+        db.set_role(c, "ivan", "issuer")
+    bot._remember_contact(777, "ivan")          # контакт известен
+    assert bot._role(777, "ivan") == "issuer"
+    bot._apply_role_changes([("ivan", "off")], owners=set())
+    assert bot._role(777, "ivan") is None        # доступ полностью отозван
+    assert bot._staff_ids() == set()             # и из рассылки тоже убран
+
+
+def test_revoke_removes_both_identities(_empty_roles):
+    # человек выдан ДВАЖДЫ: по username и по chat_id; off по любому снимает оба
+    with db.connect() as c:
+        db.set_role(c, "ivan", "issuer")
+        db.set_role(c, "777", "issuer")
+    bot._remember_contact(777, "ivan")
+    bot._apply_role_changes([("ivan", "off")], owners=set())   # снимаем по username
+    assert bot._role(777, "other_handle") is None              # chat_id-строка тоже убрана
+    assert bot._role(777, "ivan") is None
+
+
+def test_owner_cannot_be_demoted_or_removed(_empty_roles, monkeypatch):
+    monkeypatch.setattr(bot, "admin_ids", lambda env_value=None: {5332761435})
+    owners = {str(o) for o in bot.owner_ids()}
+    # попытка понизить владельца до user и снять его
+    applied, protected = bot._apply_role_changes(
+        [("5332761435", "user"), ("5332761435", "off")], owners)
+    assert applied == []                          # ничего не применилось
+    assert len(protected) == 2                    # обе попытки заблокированы
+    assert bot._role(5332761435) == "admin"       # владелец остался админом
+    with db.connect() as c:                        # и в БД нет мусорной строки про него
+        assert db.list_roles(c) == []
+
+
+def test_apply_role_changes_sets_role(_empty_roles):
+    applied, protected = bot._apply_role_changes([("ivan", "issuer")], owners=set())
+    assert applied == ["@ivan: issuer"]
+    assert protected == []
+    assert bot._role(0, "ivan") == "issuer"
+
+
+def test_roles_overview_shows_usernames(_empty_roles):
+    with db.connect() as c:
+        db.set_role(c, "ivan", "issuer")
+        db.set_role(c, "12345", "user")
+    text = bot._roles_overview()
+    assert "@ivan" in text
+    assert "12345" in text
 
 
 def test_cancel_request():

@@ -15,6 +15,7 @@
 import asyncio
 import logging
 import os
+import re
 import sys
 from collections import Counter
 from logging.handlers import RotatingFileHandler
@@ -137,18 +138,72 @@ def is_admin(chat_id, admins: set[int]) -> bool:
 
 
 # --- роли, добавленные из бота (хранятся в БД, мержатся с файлами/env) ---------
+# Доступ можно выдать по @username ИЛИ по chat_id. Username хранится в нижнем
+# регистре без «@». При обращении человека сопоставляем и chat_id, и его username.
 
-def _db_roles() -> dict[str, set[int]]:
+# Username должен начинаться с буквы — это исключает коллизию «@12345» с chat_id
+# (Telegram-юзернеймы не бывают чисто числовыми), т.е. пространства id и username
+# не пересекаются.
+_USERNAME_RE = re.compile(r"^@?[A-Za-z][A-Za-z0-9_]{2,31}$")
+
+
+def _norm_subject(s) -> str:
+    """Нормализует «кого»: @Ivan → ivan, ' 123 ' → 123 (для сравнения/хранения)."""
+    return ("" if s is None else str(s)).strip().lstrip("@").lower()
+
+
+def _is_numeric(s: str) -> bool:
+    return s.lstrip("-").isdigit()
+
+
+def _looks_like_subject(s: str) -> bool:
+    """Похоже ли на chat_id или @username (для разбора ввода)."""
+    s = s.strip()
+    return _is_numeric(s.lstrip("@")) or bool(_USERNAME_RE.match(s))
+
+
+def _subjects(chat_id, username=None) -> set[str]:
+    """Множество идентификаторов человека: его chat_id и (если есть) @username."""
+    out = {str(chat_id)}
+    if username:
+        out.add(_norm_subject(username))
+    return out
+
+
+def _db_roles() -> dict[str, set[str]]:
+    """Роли из БД: {role: {subject, ...}}, где subject — chat_id или username."""
     out = {"admin": set(), "issuer": set(), "user": set()}
     try:
         with db.connect() as conn:
             for r in db.list_roles(conn):
-                cid = str(r["chat_id"])
-                if cid.lstrip("-").isdigit() and r["role"] in out:
-                    out[r["role"]].add(int(cid))
+                if r["role"] in out:
+                    out[r["role"]].add(_norm_subject(r["chat_id"]))
     except Exception:
         pass
     return out
+
+
+def _resolve_ids(subjects: set[str]) -> set[int]:
+    """Превращает множество subject (chat_id/username) в числовые chat_id:
+    числовые — напрямую, username — через справочник contacts (если человек уже
+    писал боту). По username, которого ещё нет в contacts, слать некому."""
+    ids = {int(s) for s in subjects if _is_numeric(s)}
+    unames = [s for s in subjects if not _is_numeric(s)]
+    if unames:
+        try:
+            with db.connect() as conn:
+                for u in unames:
+                    cid = db.get_contact_chat_id(conn, u)
+                    if cid and _is_numeric(str(cid)):
+                        ids.add(int(cid))
+        except Exception:
+            pass
+    return ids
+
+
+def _db_role_ids(role: str) -> set[int]:
+    """Числовые chat_id данной роли из БД (для рассылки уведомлений)."""
+    return _resolve_ids(_db_roles()[role])
 
 
 def owner_ids() -> set[int]:
@@ -157,13 +212,60 @@ def owner_ids() -> set[int]:
 
 
 def _admin_all() -> set[int]:
-    return admin_ids() | _db_roles()["admin"]
+    return admin_ids() | _db_role_ids("admin")
 
 
 def _staff_ids() -> set[int]:
-    """Кому слать оповещения о новых заявках: все админы + выдающие."""
-    dbr = _db_roles()
-    return admin_ids() | dbr["admin"] | issuer_ids() | dbr["issuer"]
+    """Кому слать оповещения о новых заявках: все админы + выдающие (по chat_id)."""
+    return (admin_ids() | _db_role_ids("admin")
+            | issuer_ids() | _db_role_ids("issuer"))
+
+
+def _remember_contact(chat_id, username) -> None:
+    """Запоминает @username → chat_id (когда человек пишет боту). Чтобы доходили
+    уведомления тем, кому доступ выдан по @username. Доступ это не меняет —
+    снятие роли по @username по-прежнему полностью отзывает доступ."""
+    if not username:
+        return
+    try:
+        with db.connect() as conn:
+            db.set_contact(conn, _norm_subject(username), str(chat_id))
+    except Exception:
+        pass
+
+
+def _revoke_all(conn, subj: str) -> None:
+    """Полностью отзывает доступ человека: снимает роль и по chat_id, и по всем
+    его @username (через справочник contacts) — в обе стороны, чтобы не осталось
+    параллельной выдачи на другой идентификатор."""
+    db.remove_role(conn, subj)
+    if _is_numeric(subj):                       # сняли по chat_id → убрать и username-строки
+        for u in db.usernames_for_chat_id(conn, subj):
+            db.remove_role(conn, u)
+    else:                                       # сняли по username → убрать и его chat_id-строку
+        cid = db.get_contact_chat_id(conn, subj)
+        if cid:
+            db.remove_role(conn, str(cid))
+
+
+def _apply_role_changes(pairs, owners: set[str]):
+    """Применяет пары (subject, role) из ввода админа. Защищает владельцев
+    (их нельзя ни снять, ни понизить из бота) и полностью отзывает доступ при
+    off. Возвращает (applied:list[str], protected:list[str]) для отчёта."""
+    applied, protected = [], []
+    with db.connect() as conn:
+        for subj, r in pairs:
+            show = _fmt_subject(subj)
+            if subj in owners:                  # главного админа из бота не трогаем
+                protected.append(show)
+                continue
+            if r == "off":
+                _revoke_all(conn, subj)
+                applied.append(f"{show}: доступ убран")
+            else:
+                db.set_role(conn, subj, r)
+                applied.append(f"{show}: {r}")
+    return applied, protected
 
 
 def role_of(chat_id, admins: set[int], issuers: set[int], users: set[int]) -> str | None:
@@ -351,16 +453,20 @@ VALID_ROLES = ("admin", "issuer", "user", "off")
 
 
 def parse_role_lines(text: str) -> list[tuple]:
-    """Пары `<chat_id> admin|issuer|user|off` (через пробел/запятую/строки) →
-    [(chat_id:int, role:str)]. off — снять доступ. Мусор пропускается."""
+    """Пары `@username|<chat_id> admin|issuer|user|off` (через пробел/запятую/
+    строки) → [(subject:str, role:str)]. subject нормализован (@Ivan→ivan).
+    off — снять доступ. Мусор пропускается."""
     toks = text.replace(",", " ").split()
     out = []
     i = 0
     while i < len(toks):
-        cid = toks[i]
-        if (cid.lstrip("-").isdigit() and i + 1 < len(toks)
-                and toks[i + 1].lower() in VALID_ROLES):
-            out.append((int(cid), toks[i + 1].lower()))
+        subj = toks[i]
+        # bare-слово, совпадающее с ролью («admin admin», «off off»), субъектом не
+        # считаем — чтобы не выдать роль случайно; нужен явный «@admin admin».
+        bare_role_word = (not subj.startswith("@")) and subj.lower() in VALID_ROLES
+        if (i + 1 < len(toks) and toks[i + 1].lower() in VALID_ROLES
+                and _looks_like_subject(subj) and not bare_role_word):
+            out.append((_norm_subject(subj), toks[i + 1].lower()))
             i += 2
         else:
             i += 1
@@ -397,10 +503,21 @@ DELETE_HINT = ("Пришлите имена аккаунтов (через пр�
                "Слово `все` — убрать все аккаунты, добавленные через бота." + _CANCEL)
 
 
-def _role(chat_id) -> str | None:
+def _role(chat_id, username=None) -> str | None:
+    """Роль по приоритету admin → issuer → user. Сопоставляем и chat_id, и
+    @username (файл/env — числовые id; БД — id или username)."""
+    cand = _subjects(chat_id, username)
     dbr = _db_roles()
-    return role_of(chat_id, admin_ids() | dbr["admin"],
-                   issuer_ids() | dbr["issuer"], user_ids() | dbr["user"])
+    file_admin = {str(i) for i in admin_ids()}
+    file_issuer = {str(i) for i in issuer_ids()}
+    file_user = {str(i) for i in user_ids()}
+    if cand & (file_admin | dbr["admin"]):
+        return "admin"
+    if cand & (file_issuer | dbr["issuer"]):
+        return "issuer"
+    if cand & (file_user | dbr["user"]):
+        return "user"
+    return None
 
 
 def _menu_markup(role: str | None):
@@ -433,7 +550,8 @@ HELP_TEXT = {
               "🔌 Проверить прокси — проверить живость прокси\n"
               "🔄 Применить замены — пересоздать профили из очереди\n"
               "🪵 Логи — последние записи бота (и файл для пересылки)\n"
-              "🔑 Доступы — добавить/убрать админов, выдающих, сотрудников\n"
+              "🔑 Доступы — добавить/убрать по @username (или chat_id): "
+              "строки вида `@username user`; человек получит доступ, как напишет /start\n"
               "/cancel — отменить текущий ввод"),
     "issuer": ("Что умеет бот (выдающий):\n"
                "📥 Заявки — список заявок. Выдай креды кнопкой (логин:пароль) "
@@ -447,19 +565,22 @@ HELP_TEXT = {
 
 
 async def cmd_start(update, context):
-    role = _role(update.effective_chat.id)
+    username = update.effective_user.username
+    await asyncio.to_thread(_remember_contact, update.effective_chat.id, username)
+    role = _role(update.effective_chat.id, username)
+    uname = ("@" + username) if username else "—"
     hello = {"admin": "Вы админ.", "issuer": "Вы выдающий.", "user": "Вы сотрудник."}.get(
-        role, "Доступ не настроен — сообщите админу свой chat_id.")
+        role, "Доступ не настроен — сообщите админу свой @username (см. ниже).")
     tail = "\nНапишите /help — подсказка по кнопкам." if role else ""
     await update.message.reply_text(
-        f"{hello}\nВаш chat_id: {update.effective_chat.id}{tail}",
+        f"{hello}\nВаш @username: {uname}\nВаш chat_id: {update.effective_chat.id}{tail}",
         reply_markup=_menu_markup(role))
 
 
 async def cmd_help(update, context):
-    role = _role(update.effective_chat.id)
+    role = _role(update.effective_chat.id, update.effective_user.username)
     if not role:
-        await update.message.reply_text("Доступ не настроен — сообщите админу свой chat_id.")
+        await update.message.reply_text("Доступ не настроен — сообщите админу свой @username.")
         return
     await update.message.reply_text(HELP_TEXT[role], reply_markup=_menu_markup(role))
 
@@ -468,13 +589,13 @@ async def cmd_cancel(update, context):
     context.user_data["awaiting"] = None
     for k in ("delete_names", "fulfill_target", "add_accounts", "request_names"):
         context.user_data.pop(k, None)
-    role = _role(update.effective_chat.id)
+    role = _role(update.effective_chat.id, update.effective_user.username)
     await update.message.reply_text("Отменено.", reply_markup=_menu_markup(role))
 
 
 async def cmd_log(update, context):
     """Админ: последние записи лога + кнопка прислать файл целиком (чтобы переслать)."""
-    if _role(update.effective_chat.id) != "admin":
+    if _role(update.effective_chat.id, update.effective_user.username) != "admin":
         await update.message.reply_text("Команда доступна только админу.")
         return
     tail = await asyncio.to_thread(_read_log_tail, LOG_TAIL_LINES)
@@ -489,7 +610,10 @@ async def cmd_log(update, context):
 
 
 async def cmd_whoami(update, context):
-    await update.message.reply_text(f"Ваш chat_id: {update.effective_chat.id}")
+    username = update.effective_user.username
+    uname = ("@" + username) if username else "— (нет в Telegram; добавить можно по chat_id)"
+    await update.message.reply_text(
+        f"Ваш @username: {uname}\nВаш chat_id: {update.effective_chat.id}")
 
 
 def _db_list_accounts():
@@ -503,7 +627,7 @@ def _db_pending_requests():
 
 
 async def cmd_status(update, context):
-    if _role(update.effective_chat.id) not in ("admin", "issuer"):
+    if _role(update.effective_chat.id, update.effective_user.username) not in ("admin", "issuer"):
         await update.message.reply_text("Команда доступна админу/выдающему.")
         return
     accounts = await asyncio.to_thread(_db_list_accounts)
@@ -513,9 +637,9 @@ async def cmd_status(update, context):
 async def cmd_my_requests(update, context):
     """Сотрудник/любая роль: статусы своих заявок."""
     chat_id = update.effective_chat.id
-    role = _role(chat_id)
+    role = _role(chat_id, update.effective_user.username)
     if role not in ("admin", "issuer", "user"):
-        await update.message.reply_text("Доступ не настроен — сообщите админу свой chat_id.")
+        await update.message.reply_text("Доступ не настроен — сообщите админу свой @username.")
         return
 
     def _load():
@@ -529,7 +653,7 @@ async def cmd_my_requests(update, context):
 
 async def cmd_by_employee(update, context):
     """Админ: сводка по сотрудникам."""
-    if _role(update.effective_chat.id) != "admin":
+    if _role(update.effective_chat.id, update.effective_user.username) != "admin":
         await update.message.reply_text("Команда доступна только админу.")
         return
     accounts = await asyncio.to_thread(_db_list_accounts)
@@ -539,7 +663,7 @@ async def cmd_by_employee(update, context):
 async def cmd_apply(update, context):
     import asyncio
     import sync_profiles
-    if _role(update.effective_chat.id) != "admin":
+    if _role(update.effective_chat.id, update.effective_user.username) != "admin":
         await update.message.reply_text("Команда доступна только админу.")
         return
     await update.message.reply_text("Применяю замены (пересоздание профилей)…")
@@ -556,7 +680,7 @@ async def cmd_apply(update, context):
 
 async def cmd_requests(update, context):
     """Выдающий/админ: список заявок + перевод в режим выдачи кредов."""
-    if _role(update.effective_chat.id) not in ("admin", "issuer"):
+    if _role(update.effective_chat.id, update.effective_user.username) not in ("admin", "issuer"):
         await update.message.reply_text("Команда доступна админу/выдающему.")
         return
     reqs = await asyncio.to_thread(_db_pending_requests)
@@ -592,7 +716,7 @@ async def on_callback(update, context):
 
     # --- прислать файл лога (для пересылки) ---
     if data == "logfile":
-        if _role(q.from_user.id) != "admin":
+        if _role(q.from_user.id, q.from_user.username) != "admin":
             await q.message.reply_text("Команда доступна только админу.")
             return
         try:
@@ -608,7 +732,7 @@ async def on_callback(update, context):
         await q.message.reply_text("Добавление отменено.")
         return
     if data == "add_confirm":
-        if _role(q.from_user.id) != "admin":
+        if _role(q.from_user.id, q.from_user.username) != "admin":
             await q.message.reply_text("Команда доступна только админу.")
             return
         accounts = context.user_data.pop("add_accounts", None)
@@ -632,7 +756,7 @@ async def on_callback(update, context):
         await q.message.reply_text("Запрос отменён.")
         return
     if data == "req_confirm":
-        role = _role(q.from_user.id)
+        role = _role(q.from_user.id, q.from_user.username)
         if role not in ("admin", "issuer", "user"):
             await q.message.reply_text("Доступ не настроен.")
             return
@@ -663,7 +787,7 @@ async def on_callback(update, context):
         await q.message.reply_text("Удаление отменено.")
         return
     if data == "del_confirm":
-        if _role(q.from_user.id) != "admin":
+        if _role(q.from_user.id, q.from_user.username) != "admin":
             await q.message.reply_text("Удаление доступно только админу.")
             return
         names = context.user_data.pop("delete_names", None)
@@ -679,7 +803,7 @@ async def on_callback(update, context):
 
     # --- повтор входа (failed/flood/all) ---
     if data.startswith("retry:"):
-        if _role(q.from_user.id) != "admin":
+        if _role(q.from_user.id, q.from_user.username) != "admin":
             await q.message.reply_text("Команда доступна только админу.")
             return
         flag = data.split(":", 1)[1]
@@ -708,7 +832,7 @@ async def on_callback(update, context):
 
     # --- выдача кредов под заявку ---
     if data.startswith("fulfill:"):
-        if _role(q.from_user.id) not in ("admin", "issuer"):
+        if _role(q.from_user.id, q.from_user.username) not in ("admin", "issuer"):
             await q.message.reply_text("Выдача доступна админу/выдающему.")
             return
         name = data.split(":", 1)[1]
@@ -757,14 +881,22 @@ def _board_save(chat_id, message_id):
         db.set_board(conn, str(chat_id), message_id)
 
 
+def _fmt_subject(s: str) -> str:
+    """Для показа: username — с «@», chat_id — как есть."""
+    return s if _is_numeric(s) else "@" + s
+
+
 def _roles_overview() -> str:
-    owners = sorted(owner_ids())
+    owners = {str(o) for o in owner_ids()}
     dbr = _db_roles()
+
+    def fmt(subjects) -> str:
+        return ", ".join(_fmt_subject(s) for s in sorted(subjects)) or "—"
+
     lines = ["🔑 Доступы:",
-             "Главные админы (защищены): " + (", ".join(map(str, owners)) or "—")]
+             "Главные админы (защищены): " + (", ".join(sorted(owners)) or "—")]
     for r, title in (("admin", "Админы"), ("issuer", "Выдающие"), ("user", "Сотрудники")):
-        ids = sorted(dbr[r] - set(owners))
-        lines.append(f"{title}: " + (", ".join(map(str, ids)) or "—"))
+        lines.append(f"{title}: " + fmt(dbr[r] - owners))
     return "\n".join(lines)
 
 
@@ -803,8 +935,10 @@ async def _update_board(context, chat_id, force_new: bool = False):
 async def on_text(update, context):
     text = (update.message.text or "").strip()
     chat_id = update.effective_chat.id
-    role = _role(chat_id)
-    who = update.effective_user.username or str(chat_id)
+    username = update.effective_user.username
+    await asyncio.to_thread(_remember_contact, chat_id, username)  # @username → chat_id (для уведомлений)
+    role = _role(chat_id, username)
+    who = username or str(chat_id)
 
     # --- кнопки --- (любая кнопка прерывает незавершённый ввод)
     if text in (BTN_STATUS, BTN_APPLY, BTN_REQUESTS, BTN_REQUEST, BTN_ADD, BTN_DELETE,
@@ -829,8 +963,9 @@ async def on_text(update, context):
         overview = await asyncio.to_thread(_roles_overview)
         context.user_data["awaiting"] = "roles"
         await _safe_reply(update.message,
-            overview + "\n\nЧтобы изменить — строками `<chat_id> admin|issuer|user|off`\n"
-            "(off — убрать доступ). Свой chat_id человек узнаёт командой /whoami." + _CANCEL,
+            overview + "\n\nЧтобы изменить — строками `@username admin|issuer|user|off`\n"
+            "(off — убрать доступ; вместо @username можно chat_id).\n"
+            "Человек получит доступ, как только напишет боту /start." + _CANCEL,
             parse_mode="Markdown")
         return
     if text == BTN_CANCEL_REQ:
@@ -907,7 +1042,7 @@ async def on_text(update, context):
         return
     if text == BTN_REQUEST:
         if role not in ("admin", "issuer", "user"):
-            await update.message.reply_text("Доступ не настроен — сообщите админу свой chat_id.")
+            await update.message.reply_text("Доступ не настроен — сообщите админу свой @username.")
             return
         context.user_data["awaiting"] = "request"
         await _safe_reply(update.message, REQUEST_HINT, parse_mode="Markdown")
@@ -1015,31 +1150,16 @@ async def on_text(update, context):
         pairs = parse_role_lines(text)
         if not pairs:
             await _safe_reply(update.message,
-                "Не понял. Формат: `<chat_id> admin|issuer|user|off`",
+                "Не понял. Формат: `@username admin|issuer|user|off`\n"
+                "(можно и chat_id вместо @username)",
                 parse_mode="Markdown")
             return
-        owners = owner_ids()
-
-        def _save():
-            applied, protected = [], []
-            with db.connect() as conn:
-                for cid, r in pairs:
-                    if r == "off":
-                        if cid in owners:           # главного админа из бота не снять
-                            protected.append(cid)
-                            continue
-                        db.remove_role(conn, cid)
-                        applied.append(f"{cid}: доступ убран")
-                    else:
-                        db.set_role(conn, cid, r)
-                        applied.append(f"{cid}: {r}")
-            return applied, protected
-
-        applied, protected = await asyncio.to_thread(_save)
+        owners = {str(o) for o in owner_ids()}
+        applied, protected = await asyncio.to_thread(_apply_role_changes, pairs, owners)
         msg = ("Готово:\n" + "\n".join(applied)) if applied else "Изменений нет."
         if protected:
-            msg += ("\n⚠️ Защищены (главные админы, снять можно только через файл): "
-                    + ", ".join(map(str, protected)))
+            msg += ("\n⚠️ Защищены (главные админы, менять можно только через файл): "
+                    + ", ".join(protected))
         await update.message.reply_text(msg, reply_markup=_menu_markup(role))
         return
 

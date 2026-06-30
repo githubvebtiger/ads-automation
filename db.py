@@ -52,8 +52,12 @@ CREATE TABLE IF NOT EXISTS boards (
     message_id INTEGER             -- id «доски» заказа для редактирования на месте
 );
 CREATE TABLE IF NOT EXISTS roles (
-    chat_id TEXT PRIMARY KEY,      -- кому выдан доступ (добавляется из бота)
+    chat_id TEXT PRIMARY KEY,      -- кому выдан доступ: chat_id ИЛИ @username (добавляется из бота)
     role    TEXT                   -- admin | issuer | user
+);
+CREATE TABLE IF NOT EXISTS contacts (
+    username TEXT PRIMARY KEY,     -- @username (нижний регистр, без «@»)
+    chat_id  TEXT                  -- его chat_id (узнаём, когда человек пишет боту)
 );
 """
 
@@ -243,6 +247,29 @@ def remove_role(conn, chat_id: str) -> int:
 def list_roles(conn) -> list[dict]:
     return [dict(r) for r in
             conn.execute("SELECT chat_id, role FROM roles ORDER BY role, chat_id").fetchall()]
+
+
+def set_contact(conn, username: str, chat_id: str) -> None:
+    """Запоминает @username → chat_id (узнаём, когда человек пишет боту).
+    Нужно, чтобы доставлять уведомления тем, кому доступ выдан по @username."""
+    conn.execute(
+        "INSERT INTO contacts(username, chat_id) VALUES(?, ?) "
+        "ON CONFLICT(username) DO UPDATE SET chat_id=excluded.chat_id",
+        (str(username), str(chat_id)),
+    )
+
+
+def get_contact_chat_id(conn, username: str) -> str | None:
+    row = conn.execute(
+        "SELECT chat_id FROM contacts WHERE username=?", (str(username),)).fetchone()
+    return row["chat_id"] if row else None
+
+
+def usernames_for_chat_id(conn, chat_id: str) -> list[str]:
+    """Все @username, привязанные к этому chat_id (обратный поиск по contacts)."""
+    rows = conn.execute(
+        "SELECT username FROM contacts WHERE chat_id=?", (str(chat_id),)).fetchall()
+    return [r["username"] for r in rows]
 
 
 def get_board(conn, chat_id: str) -> int | None:
