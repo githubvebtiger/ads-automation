@@ -14,8 +14,16 @@ PROXY_TYPE = os.environ.get("VK_PROXY_TYPE", "http")
 
 
 def _proxy_url(proxy: str, proxy_type: str) -> str | None:
-    """host:port:user:pass → type://user:pass@host:port (или None, если формат не тот).
-    Пароль может содержать ':' — берём всё после 3-го поля как пароль."""
+    """`[type://]host:port[:user:pass]` → `type://[user:pass@]host:port` (или None).
+
+    Если в строке есть префикс схемы (`http://`, `socks5://` — формат getinfo),
+    берём тип из него, а не из proxy_type. Пароль может содержать ':' — всё после
+    3-го поля считаем паролем."""
+    proxy = (proxy or "").strip()
+    if "://" in proxy:                       # строка из getinfo: type://host:port:user:pass
+        scheme, proxy = proxy.split("://", 1)
+        if scheme:
+            proxy_type = scheme              # тип из префикса важнее дефолта
     parts = proxy.split(":")
     if len(parts) >= 4:
         host, port, user = parts[0], parts[1], parts[2]

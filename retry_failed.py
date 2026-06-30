@@ -10,7 +10,7 @@
     python retry_failed.py vk-16023844688          # конкретные имена (без кулдауна)
     python retry_failed.py --failed                # все failed
     python retry_failed.py --flood                 # все flood (с учётом кулдауна)
-    python retry_failed.py --all                   # failed + flood + captcha + error*
+    python retry_failed.py --all                   # failed + flood + captcha + bad_proxy + error*
     python retry_failed.py --all --force           # и не ждать кулдаун флуда
 """
 
@@ -49,7 +49,7 @@ def _match(flag: str, status: str) -> bool:
     if flag == "--flood":
         return status == "flood_control"
     if flag == "--all":
-        return (status in ("failed", "flood_control", "captcha")
+        return (status in ("failed", "flood_control", "captcha", "bad_proxy")
                 or status.startswith("error"))
     return False
 

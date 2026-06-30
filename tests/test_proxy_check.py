@@ -21,6 +21,14 @@ def test_proxy_url_bad_format():
     assert proxy_check._proxy_url("", "http") is None
 
 
+def test_proxy_url_strips_scheme_prefix():
+    # строка из getinfo с префиксом схемы — тип берём из префикса, не из аргумента
+    assert (proxy_check._proxy_url("socks5://1.2.3.4:8000:u:p", "http")
+            == "socks5://u:p@1.2.3.4:8000")
+    assert (proxy_check._proxy_url("http://1.2.3.4:8000", "socks5")
+            == "http://1.2.3.4:8000")
+
+
 def test_is_alive_true(monkeypatch):
     class R:
         status_code = 200

@@ -412,6 +412,12 @@ def parse_request_names(text: str) -> list[str]:
     return [tok for tok in text.replace(",", " ").split() if tok.strip()]
 
 
+def _cb_fits(data: str) -> bool:
+    """callback_data в Telegram ограничен 64 байтами (UTF-8) — иначе сборка
+    инлайн-клавиатуры падает с BadRequest."""
+    return len(data.encode("utf-8")) <= 64
+
+
 def parse_subjects(text: str) -> list[str]:
     """Список нормализованных subject (@username/chat_id) из текста — БЕЗ роли
     (роль выбрана кнопкой). Сохраняет порядок, убирает дубли и мусор."""
@@ -706,8 +712,11 @@ async def cmd_requests(update, context):
     # при многих — без кнопок, только список и подсказка слать пачкой (иначе стена кнопок).
     if len(reqs) <= REQUESTS_BUTTONS_MAX:
         from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+        # callback_data ограничен 64 байтами — для слишком длинных имён кнопку не
+        # добавляем (имя остаётся в списке, выдать можно пачкой), иначе сборка падает.
         buttons = [[InlineKeyboardButton(f"Выдать: {r['name']}",
-                                         callback_data="fulfill:" + r["name"])] for r in reqs]
+                                         callback_data="fulfill:" + r["name"])]
+                   for r in reqs if _cb_fits("fulfill:" + r["name"])]
         await _safe_reply(update.message,
             "Заявки на замену:\n" + "\n".join(lines) +
             "\n\nНажми «Выдать» у нужной и пришли только `логин:пароль`,\n"
@@ -972,9 +981,10 @@ def _roles_view():
     ]]
     for r in ("admin", "issuer", "user"):
         for subj in sorted(dbr[r] - owners):
-            rows.append([InlineKeyboardButton(
-                f"❌ {_fmt_subject(subj)} ({ROLE_TITLES[r]})",
-                callback_data="roledel:" + subj)])
+            if _cb_fits("roledel:" + subj):
+                rows.append([InlineKeyboardButton(
+                    f"❌ {_fmt_subject(subj)} ({ROLE_TITLES[r]})",
+                    callback_data="roledel:" + subj)])
     text = (_roles_overview()
             + "\n\nДобавить — кнопкой роли ниже, затем пришлите @username.\n"
               "Убрать — ❌ напротив человека.")

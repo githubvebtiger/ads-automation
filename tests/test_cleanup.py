@@ -46,6 +46,27 @@ def test_remove_from_queue_keeps_profiles(monkeypatch, tmp_path):
         assert db.list_accounts(c) == []                  # профиль Undetectable не трогали
 
 
+def test_delete_accounts_keeps_row_if_profile_delete_fails(monkeypatch, tmp_path):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db")
+    monkeypatch.setattr(undetectable, "find_profiles_by_name",
+                        lambda n: [{"id": "P1", "status": "Available"}])
+
+    def boom(pid):
+        raise undetectable.UndetectableError("API down")
+    monkeypatch.setattr(undetectable, "delete_profile", boom)
+    with db.connect() as c:
+        db.upsert_account(c, {"name": "vk-1", "vk_login": "+1", "vk_password": "p",
+                              "proxy": "", "action": "", "sheet": "bot:x"}, now="T1")
+    res = cleanup_accounts.delete_accounts(["vk-1"])
+    assert res == {"vk-1": 0}                                 # профиль не удалён
+    with db.connect() as c:
+        assert db.get_account(c, "vk-1") is not None          # строку оставили (не осиротили профиль)
+    # с force — удаляем строку всё равно
+    cleanup_accounts.delete_accounts(["vk-1"], force=True)
+    with db.connect() as c:
+        assert db.get_account(c, "vk-1") is None
+
+
 def test_delete_accounts_stops_and_deletes_profiles(monkeypatch, tmp_path):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db")
     events = []

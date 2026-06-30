@@ -175,6 +175,27 @@ def test_requeue_due_retries_error_status(conn):
     assert db.get_account(conn, "e")["status"] == "created"
 
 
+def test_requeue_due_retries_bad_proxy(conn):
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    old = (now - timedelta(minutes=60)).isoformat(timespec="seconds")
+    _ready(conn, "bp", status="bad_proxy")
+    db.set_status(conn, "bp", "bad_proxy", old)              # кулдаун bad_proxy отлежал
+    assert worker.requeue_due(conn, now_dt=now) == ["bp"]
+    assert db.get_account(conn, "bp")["status"] == "created"
+
+
+def test_requeue_due_skips_rows_with_pending_action(conn):
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    old = (now - timedelta(minutes=60)).isoformat(timespec="seconds")
+    _ready(conn, "x", status="failed")
+    db.set_status(conn, "x", "failed", old)
+    db._set_field(conn, "x", "action", "replace", old)       # уже в очереди на пересоздание
+    assert worker.requeue_due(conn, now_dt=now) == []        # не трогаем
+    assert db.get_account(conn, "x")["status"] == "failed"   # статус не перебит
+
+
 def test_login_batch_skips_credless(conn):
     db.upsert_account(conn, {"name": "vk-1", "vk_login": "", "vk_password": "",
                              "proxy": "", "action": "", "sheet": "s"}, now="T1")

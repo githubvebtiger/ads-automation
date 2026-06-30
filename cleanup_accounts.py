@@ -8,7 +8,7 @@
 
 Запуск (на VPS, бот лучше остановить для полной очистки):
     python cleanup_accounts.py vk-1 vk-2 ...        # полное удаление (профиль + БД)
-    python cleanup_accounts.py --bot                # полное, все добавленные через бота
+    python cleanup_accounts.py --bot --yes          # полное, все добавленные через бота (--yes обязателен)
     python cleanup_accounts.py --bot --queue        # убрать из очереди, профили оставить
     python cleanup_accounts.py vk-1 --queue         # из очереди один, профиль оставить
 """
@@ -25,30 +25,39 @@ import db
 import undetectable
 
 
-def _delete_profiles(name: str) -> int:
-    """Удаляет ВСЕ профили Undetectable с этим именем (на случай дублей). Возвращает число."""
-    n = 0
-    for p in undetectable.find_profiles_by_name(name):
+def _delete_profiles(name: str) -> tuple[int, int]:
+    """Удаляет ВСЕ профили Undetectable с этим именем (на случай дублей).
+    Возвращает (удалено, всего_найдено) — если удалено < всего, часть не удалилась."""
+    matches = undetectable.find_profiles_by_name(name)
+    removed = 0
+    for p in matches:
         pid = str(p.get("id"))
         try:
             if str(p.get("status")).lower() == "started":
                 undetectable.stop_profile(pid)
             undetectable.delete_profile(pid)
-            n += 1
+            removed += 1
         except undetectable.UndetectableError as exc:
             print(f"  ⚠️ {name} ({pid}): {exc}")
-    return n
+    return removed, len(matches)
 
 
-def delete_accounts(names: list[str]) -> dict[str, int]:
+def delete_accounts(names: list[str], force: bool = False) -> dict[str, int]:
     """Удаляет профили (вкл. дубли) и строки БД. Возвращает {имя: число удалённых профилей}.
-    Переиспользуется ботом (кнопка «Удалить аккаунты») и CLI ниже."""
+
+    Если профиль удалить НЕ удалось (Undetectable недоступен и т.п.), строку БД
+    НЕ трогаем — иначе профиль осиротеет (его нечем будет найти). force=True снимает
+    эту защиту (удалить строку в любом случае)."""
     result: dict[str, int] = {}
     with db.connect() as conn:
         for name in names:
-            removed = _delete_profiles(name)
-            conn.execute("DELETE FROM accounts WHERE name=?", (name,))
-            conn.commit()
+            removed, total = _delete_profiles(name)
+            if removed >= total or force:
+                conn.execute("DELETE FROM accounts WHERE name=?", (name,))
+                conn.commit()
+            else:
+                print(f"  ⚠️ {name}: профиль удалён не полностью ({removed}/{total}) — "
+                      f"строку БД оставил, чтобы не осиротить профиль (--force чтобы всё равно).")
             result[name] = removed
     return result
 
@@ -81,7 +90,8 @@ def cleanup(names: list[str]) -> None:
 def main() -> None:
     args = sys.argv[1:]
     queue_only = "--queue" in args
-    args = [a for a in args if a != "--queue"]
+    yes = "--yes" in args
+    args = [a for a in args if a not in ("--queue", "--yes")]
     if not args:
         sys.exit("Укажи имена или --bot (опц. --queue). "
                  "Пример: python cleanup_accounts.py --bot --queue")
@@ -89,6 +99,16 @@ def main() -> None:
         names = bot_added_names()
         if not names:
             sys.exit("Нет аккаунтов, добавленных через бота (sheet LIKE 'bot:%').")
+        # Массовое БЕЗВОЗВРАТНОЕ удаление профилей — требуем явного --yes.
+        if not queue_only and not yes:
+            print(f"⛔ Это БЕЗВОЗВРАТНО удалит {len(names)} профилей в Undetectable "
+                  f"и их строки в БД:")
+            for nm in names[:20]:
+                print("   " + nm)
+            if len(names) > 20:
+                print(f"   …и ещё {len(names) - 20}")
+            sys.exit("Для подтверждения добавь --yes. "
+                     "Чтобы только снять с очереди (профили сохранить) — добавь --queue.")
     else:
         names = args
     if queue_only:
