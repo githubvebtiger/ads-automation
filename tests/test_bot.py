@@ -1,11 +1,50 @@
 """Тесты чистой логики бота — без python-telegram-bot и сети."""
 
+import asyncio
 import sqlite3
 
 import pytest
 
 import bot
 import db
+
+
+# --- _safe_reply: устойчивость к битой Markdown-разметке -----------------------
+
+class _FakeMessage:
+    """Заглушка message: первый вызов с parse_mode роняет parse-ошибку."""
+    def __init__(self, fail_on_markdown=True):
+        self.fail_on_markdown = fail_on_markdown
+        self.calls = []
+
+    async def reply_text(self, text, **kwargs):
+        self.calls.append((text, kwargs))
+        if self.fail_on_markdown and kwargs.get("parse_mode"):
+            raise RuntimeError("Can't parse entities: can't find end of the entity")
+        return "ok"
+
+
+def test_safe_reply_falls_back_to_plain_on_parse_error():
+    msg = _FakeMessage(fail_on_markdown=True)
+    res = asyncio.run(bot._safe_reply(msg, "user_name _broken_", parse_mode="Markdown"))
+    assert res == "ok"
+    assert len(msg.calls) == 2                     # первый упал, второй — без разметки
+    assert "parse_mode" not in msg.calls[1][1]     # повтор без Markdown
+
+
+def test_safe_reply_no_retry_when_ok():
+    msg = _FakeMessage(fail_on_markdown=False)
+    res = asyncio.run(bot._safe_reply(msg, "ok text", parse_mode="Markdown"))
+    assert res == "ok"
+    assert len(msg.calls) == 1                      # сработало с первого раза
+
+
+def test_safe_reply_reraises_unrelated_error():
+    class _Boom:
+        async def reply_text(self, text, **kwargs):
+            raise RuntimeError("network down")
+    with pytest.raises(RuntimeError, match="network down"):
+        asyncio.run(bot._safe_reply(_Boom(), "x", parse_mode="Markdown"))
 
 
 # --- load_token ---------------------------------------------------------------

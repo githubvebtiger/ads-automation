@@ -53,6 +53,23 @@ def _read_log_tail(n: int) -> list[str] | None:
     except OSError:
         return None
 
+
+async def _safe_reply(message, text, **kwargs):
+    """reply_text, устойчивый к битой Markdown-разметке.
+
+    Динамические данные (юзернейм с «_», слово вроде chat_id, имя профиля)
+    могут сломать парсер сущностей Telegram и уронить хэндлер
+    («Can't parse entities»). Если такое случилось — повторяем без разметки:
+    лучше прислать сырой текст, чем не прислать ничего.
+    """
+    try:
+        return await message.reply_text(text, **kwargs)
+    except Exception as e:  # telegram.error.BadRequest и подобные
+        if kwargs.get("parse_mode") and "parse" in str(e).lower():
+            kwargs = {k: v for k, v in kwargs.items() if k != "parse_mode"}
+            return await message.reply_text(text, **kwargs)
+        raise
+
 import db
 import worker
 
@@ -554,13 +571,13 @@ async def cmd_requests(update, context):
         from telegram import InlineKeyboardButton, InlineKeyboardMarkup
         buttons = [[InlineKeyboardButton(f"Выдать: {r['name']}",
                                          callback_data="fulfill:" + r["name"])] for r in reqs]
-        await update.message.reply_text(
+        await _safe_reply(update.message,
             "Заявки на замену:\n" + "\n".join(lines) +
             "\n\nНажми «Выдать» у нужной и пришли только `логин:пароль`,\n"
             "или пачкой строками `имя_профиля логин:пароль`.",
             reply_markup=InlineKeyboardMarkup(buttons), parse_mode="Markdown")
     else:
-        await update.message.reply_text(
+        await _safe_reply(update.message,
             f"Заявок на замену: {len(reqs)}\n" + "\n".join(lines) +
             "\n\nПришли креды пачкой — строками `имя_профиля логин:пароль` "
             "(можно частями, в любое время).",
@@ -697,8 +714,8 @@ async def on_callback(update, context):
         name = data.split(":", 1)[1]
         context.user_data["fulfill_target"] = name
         context.user_data["awaiting"] = "fulfill_one"
-        await q.message.reply_text(f"Профиль {name}: пришлите `логин:пароль`",
-                                   parse_mode="Markdown")
+        await _safe_reply(q.message, f"Профиль {name}: пришлите `логин:пароль`",
+                          parse_mode="Markdown")
 
 
 async def _notify(context, chat_ids, text):
@@ -811,7 +828,7 @@ async def on_text(update, context):
             return
         overview = await asyncio.to_thread(_roles_overview)
         context.user_data["awaiting"] = "roles"
-        await update.message.reply_text(
+        await _safe_reply(update.message,
             overview + "\n\nЧтобы изменить — строками `<chat_id> admin|issuer|user|off`\n"
             "(off — убрать доступ). Свой chat_id человек узнаёт командой /whoami." + _CANCEL,
             parse_mode="Markdown")
@@ -827,7 +844,7 @@ async def on_text(update, context):
             return
         context.user_data["awaiting"] = "cancelreq"
         lst = "\n".join("• " + r["name"] for r in reqs)
-        await update.message.reply_text(
+        await _safe_reply(update.message,
             "Отмена заявок. Текущие:\n" + lst +
             "\n\nПришлите имена для отмены (через пробел/запятую) или `все`." + _CANCEL,
             parse_mode="Markdown")
@@ -879,21 +896,21 @@ async def on_text(update, context):
             await update.message.reply_text("Команда доступна только админу.")
             return
         context.user_data["awaiting"] = "add"
-        await update.message.reply_text(ADD_HINT, parse_mode="Markdown")
+        await _safe_reply(update.message, ADD_HINT, parse_mode="Markdown")
         return
     if text == BTN_DELETE:
         if role != "admin":
             await update.message.reply_text("Команда доступна только админу.")
             return
         context.user_data["awaiting"] = "delete"
-        await update.message.reply_text(DELETE_HINT, parse_mode="Markdown")
+        await _safe_reply(update.message, DELETE_HINT, parse_mode="Markdown")
         return
     if text == BTN_REQUEST:
         if role not in ("admin", "issuer", "user"):
             await update.message.reply_text("Доступ не настроен — сообщите админу свой chat_id.")
             return
         context.user_data["awaiting"] = "request"
-        await update.message.reply_text(REQUEST_HINT, parse_mode="Markdown")
+        await _safe_reply(update.message, REQUEST_HINT, parse_mode="Markdown")
         return
 
     awaiting = context.user_data.get("awaiting")
@@ -906,7 +923,7 @@ async def on_text(update, context):
             return
         accounts = parse_accounts(text, sheet=f"bot:{who}")
         if not accounts:
-            await update.message.reply_text("Не разобрал.\n" + ADD_HINT, parse_mode="Markdown")
+            await _safe_reply(update.message, "Не разобрал.\n" + ADD_HINT, parse_mode="Markdown")
             return
 
         bad = []
@@ -948,8 +965,8 @@ async def on_text(update, context):
         else:
             names = parse_request_names(text)
         if not names:
-            await update.message.reply_text("Нечего удалять.\n" + DELETE_HINT,
-                                            parse_mode="Markdown")
+            await _safe_reply(update.message, "Нечего удалять.\n" + DELETE_HINT,
+                              parse_mode="Markdown")
             return
         context.user_data["delete_names"] = names
         from telegram import InlineKeyboardButton, InlineKeyboardMarkup
@@ -971,7 +988,7 @@ async def on_text(update, context):
             return
         names = parse_request_names(text)
         if not names:
-            await update.message.reply_text("Не понял имена.\n" + REQUEST_HINT, parse_mode="Markdown")
+            await _safe_reply(update.message, "Не понял имена.\n" + REQUEST_HINT, parse_mode="Markdown")
             return
 
         # ПРЕВЬЮ: проверяем, какие имена есть в Undetectable (ловим опечатки), и подтверждаем.
@@ -997,7 +1014,7 @@ async def on_text(update, context):
             return
         pairs = parse_role_lines(text)
         if not pairs:
-            await update.message.reply_text(
+            await _safe_reply(update.message,
                 "Не понял. Формат: `<chat_id> admin|issuer|user|off`",
                 parse_mode="Markdown")
             return
@@ -1073,8 +1090,8 @@ async def on_text(update, context):
             return
         cred = parse_credential(text)
         if not name or not cred:
-            await update.message.reply_text("Не понял креды. Формат: `логин:пароль`",
-                                            parse_mode="Markdown")
+            await _safe_reply(update.message, "Не понял креды. Формат: `логин:пароль`",
+                              parse_mode="Markdown")
             return
 
         def _save():
@@ -1104,7 +1121,7 @@ async def on_text(update, context):
             return
         items = parse_fulfillments(text)
         if not items:
-            await update.message.reply_text("Не разобрал.\n" + FULFILL_HINT, parse_mode="Markdown")
+            await _safe_reply(update.message, "Не разобрал.\n" + FULFILL_HINT, parse_mode="Markdown")
             return
 
         def _save():
