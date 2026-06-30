@@ -377,6 +377,18 @@ def test_contact_resolves_username_for_notifications(_empty_roles):
     assert bot._db_role_ids("issuer") == {777}
 
 
+def test_username_takeover_blocked(_empty_roles):
+    with db.connect() as c:
+        db.set_role(c, "ivan", "issuer")
+    bot._remember_contact(100, "ivan")          # легитимный ivan привязан к 100
+    assert bot._role(100, "ivan") == "issuer"
+    # злоумышленник 200 захватил освобождённый @ivan
+    assert bot._role(200, "ivan") is None       # привязка != 200 → доступа нет
+    bot._remember_contact(200, "ivan")          # и привязку не перетянуть
+    with db.connect() as c:
+        assert db.get_contact_chat_id(c, "ivan") == "100"
+
+
 def test_staff_ids_skip_username_only(_empty_roles):
     with db.connect() as c:
         db.set_role(c, "ivan", "issuer")        # только username, chat_id неизвестен
@@ -451,6 +463,36 @@ def test_single_instance_lock(monkeypatch):
         if bot._LOCK_SOCKET:
             bot._LOCK_SOCKET.close()
         bot._LOCK_SOCKET = None
+
+
+def test_log_redaction_scrubs_secrets():
+    import logging
+    f = bot._RedactFilter()
+
+    def red(msg):
+        rec = logging.LogRecord("x", logging.INFO, "f", 1, msg, (), None)
+        f.filter(rec)
+        return rec.getMessage()
+
+    out = red("логин через 1.2.3.4:8000:user:secretpw готово")
+    assert "user:secretpw" not in out and "1.2.3.4:8000" in out      # креды убраны, host оставлен
+    assert "***" in red("proxy http://u:p@host done")
+    assert red("{'name': 'vk-1', 'vk_password': 'hunter2'}").find("hunter2") == -1
+
+
+def test_db_roles_cached(monkeypatch, tmp_path):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db")
+    monkeypatch.setattr(bot, "ROLES_CACHE_TTL", 100)   # включаем кэш (autouse его гасит)
+    bot._ROLES_CACHE["data"] = None
+    calls = []
+    real = db.list_roles
+    monkeypatch.setattr(db, "list_roles", lambda c: (calls.append(1), real(c))[1])
+    bot._db_roles()
+    bot._db_roles()
+    assert len(calls) == 1                              # второй вызов — из кэша
+    bot._roles_cache_clear()
+    bot._db_roles()
+    assert len(calls) == 2                              # после сброса — снова из БД
 
 
 def test_parse_subjects():

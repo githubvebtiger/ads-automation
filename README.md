@@ -74,6 +74,7 @@ python batch_login.py     # все аккаунты с profile_id из accounts.
 | `VK_SWEEP_INTERVAL` | как часто гасить зависшие профили (с); `0` — выключить | `600` |
 | `VK_BOT_LOCK_PORT` | порт single-instance-лока бота | `50571` |
 | `VK_BACKUP_KEEP` | сколько копий БД хранить (`backup_db.py`) | `14` |
+| `VK_ROLES_CACHE_TTL` | кэш ролей в боте (с), снижает нагрузку на БД | `5` |
 
 ### Замер времени входа (`bench_login.py`)
 

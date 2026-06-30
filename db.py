@@ -272,6 +272,12 @@ def usernames_for_chat_id(conn, chat_id: str) -> list[str]:
     return [r["username"] for r in rows]
 
 
+def list_contacts(conn) -> dict[str, str]:
+    """Все привязки {username: chat_id}."""
+    return {r["username"]: r["chat_id"]
+            for r in conn.execute("SELECT username, chat_id FROM contacts").fetchall()}
+
+
 def get_board(conn, chat_id: str) -> int | None:
     """id сообщения-доски заказа для чата (или None)."""
     row = conn.execute("SELECT message_id FROM boards WHERE chat_id=?", (str(chat_id),)).fetchone()

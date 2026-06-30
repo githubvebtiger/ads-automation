@@ -33,6 +33,35 @@ LOG_TAIL_LINES = int(os.environ.get("VK_LOG_TAIL_LINES", "50"))
 log = logging.getLogger("vkbot")
 
 
+# Редакция секретов в логах: лог пересылается админу кнопкой «🪵 Логи», поэтому
+# в него не должны попадать пароли/креды прокси (даже если кто-то залогирует acc).
+_SECRET_PATTERNS = [
+    # ip:port:user:pass → прячем user:pass (host:port оставляем для диагностики)
+    (re.compile(r"(\d{1,3}(?:\.\d{1,3}){3}:\d+):\S+:\S+"), r"\1:***:***"),
+    # type://user:pass@host  → прячем user:pass
+    (re.compile(r"(\w+://)[^:/@\s]+:[^@/\s]+@"), r"\1***:***@"),
+    # 'vk_password': '...'  и  vk_password=...
+    (re.compile(r"('vk_password'\s*:\s*')[^']*(')"), r"\1***\2"),
+    (re.compile(r"(vk_password=)\S+"), r"\1***"),
+]
+
+
+class _RedactFilter(logging.Filter):
+    """Вырезает похожие на секреты подстроки из текста лог-записи."""
+    def filter(self, record) -> bool:
+        try:
+            msg = record.getMessage()
+        except Exception:
+            return True
+        red = msg
+        for pat, repl in _SECRET_PATTERNS:
+            red = pat.sub(repl, red)
+        if red != msg:
+            record.msg = red
+            record.args = ()
+        return True
+
+
 def _setup_logging() -> None:
     """Лог в файл (с ротацией) + в консоль. Чтобы админ видел и мог переслать."""
     if log.handlers:
@@ -40,10 +69,13 @@ def _setup_logging() -> None:
     LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
     log.setLevel(logging.INFO)
     fmt = logging.Formatter("%(asctime)s %(levelname)s %(message)s", "%Y-%m-%d %H:%M:%S")
+    redact = _RedactFilter()
     fh = RotatingFileHandler(LOG_FILE, maxBytes=1_000_000, backupCount=3, encoding="utf-8")
     fh.setFormatter(fmt)
+    fh.addFilter(redact)
     sh = logging.StreamHandler()
     sh.setFormatter(fmt)
+    sh.addFilter(redact)
     log.addHandler(fh)
     log.addHandler(sh)
 
@@ -171,17 +203,50 @@ def _subjects(chat_id, username=None) -> set[str]:
     return out
 
 
-def _db_roles() -> dict[str, set[str]]:
-    """Роли из БД: {role: {subject, ...}}, где subject — chat_id или username."""
-    out = {"admin": set(), "issuer": set(), "user": set()}
+# Кэш ролей: _role() зовётся на КАЖДОЕ сообщение/колбэк. Без кэша это открывало
+# бы БД (с миграцией) каждый раз на event-loop. TTL короткий; при изменении ролей
+# кэш сбрасывается явно (_roles_cache_clear). Значение НЕ мутируем у вызывающих.
+ROLES_CACHE_TTL = float(os.environ.get("VK_ROLES_CACHE_TTL", "5"))
+_ROLES_CACHE = {"data": None, "ts": 0.0}
+
+
+def _roles_cache_clear() -> None:
+    _ROLES_CACHE["data"] = None
+
+
+def _roles_and_contacts() -> tuple[dict[str, set[str]], dict[str, str]]:
+    """(роли, привязки contacts) из БД одним проходом, с кэшем на ROLES_CACHE_TTL.
+    Значения НЕ мутируем у вызывающих."""
+    import time
+    cached = _ROLES_CACHE["data"]
+    if cached is not None and (time.monotonic() - _ROLES_CACHE["ts"]) < ROLES_CACHE_TTL:
+        return cached
+    roles = {"admin": set(), "issuer": set(), "user": set()}
+    contacts: dict[str, str] = {}
     try:
         with db.connect() as conn:
             for r in db.list_roles(conn):
-                if r["role"] in out:
-                    out[r["role"]].add(_norm_subject(r["chat_id"]))
+                if r["role"] in roles:
+                    roles[r["role"]].add(_norm_subject(r["chat_id"]))
+            contacts = db.list_contacts(conn)
     except Exception:
         pass
-    return out
+    _ROLES_CACHE["data"] = (roles, contacts)
+    _ROLES_CACHE["ts"] = time.monotonic()
+    return roles, contacts
+
+
+def _db_roles() -> dict[str, set[str]]:
+    """Роли из БД: {role: {subject, ...}}, где subject — chat_id или username."""
+    return _roles_and_contacts()[0]
+
+
+def _username_ok(uname: str, chat_id, contacts: dict[str, str]) -> bool:
+    """Можно ли выдать доступ по @username этому chat_id. Защита от перехвата
+    освобождённого юзернейма: если username уже привязан (contacts) к ДРУГОМУ
+    chat_id — не выдаём. Нет привязки — выдаём (первый, кто напишет)."""
+    bound = contacts.get(uname)
+    return bound is None or str(bound) == str(chat_id)
 
 
 def _resolve_ids(subjects: set[str]) -> set[int]:
@@ -224,13 +289,27 @@ def _staff_ids() -> set[int]:
 
 def _remember_contact(chat_id, username) -> None:
     """Запоминает @username → chat_id (когда человек пишет боту). Чтобы доходили
-    уведомления тем, кому доступ выдан по @username. Доступ это не меняет —
-    снятие роли по @username по-прежнему полностью отзывает доступ."""
+    уведомления тем, кому доступ выдан по @username.
+
+    Анти-перехват: если username уже привязан к ДРУГОМУ chat_id и при этом имеет
+    роль — НЕ перепривязываем (иначе захвативший освобождённый юзернейм перетянул
+    бы доступ на себя). Иначе обновляем привязку."""
     if not username:
+        return
+    uname = _norm_subject(username)
+    cid = str(chat_id)
+    roles, contacts = _roles_and_contacts()    # из кэша — без БД в типичном случае
+    bound = contacts.get(uname)
+    if bound == cid:
+        return                                 # уже привязан верно — ничего не делаем
+    if bound and bound != cid and any(uname in roles[r] for r in ("admin", "issuer", "user")):
+        log.warning("contacts: @%s уже привязан к другому chat_id и имеет роль — "
+                    "не перепривязываю (анти-перехват)", uname)
         return
     try:
         with db.connect() as conn:
-            db.set_contact(conn, _norm_subject(username), str(chat_id))
+            db.set_contact(conn, uname, cid)
+        _roles_cache_clear()                   # привязки кэшируются вместе с ролями
     except Exception:
         pass
 
@@ -266,6 +345,8 @@ def _apply_role_changes(pairs, owners: set[str]):
             else:
                 db.set_role(conn, subj, r)
                 applied.append(f"{show}: {r}")
+    if applied:
+        _roles_cache_clear()    # роли изменились — сбросить кэш, чтобы доступ применился сразу
     return applied, protected
 
 
@@ -523,19 +604,27 @@ DELETE_HINT = ("Пришлите имена аккаунтов (через пр�
 
 
 def _role(chat_id, username=None) -> str | None:
-    """Роль по приоритету admin → issuer → user. Сопоставляем и chat_id, и
-    @username (файл/env — числовые id; БД — id или username)."""
-    cand = _subjects(chat_id, username)
-    dbr = _db_roles()
-    file_admin = {str(i) for i in admin_ids()}
-    file_issuer = {str(i) for i in issuer_ids()}
-    file_user = {str(i) for i in user_ids()}
-    if cand & (file_admin | dbr["admin"]):
-        return "admin"
-    if cand & (file_issuer | dbr["issuer"]):
-        return "issuer"
-    if cand & (file_user | dbr["user"]):
-        return "user"
+    """Роль по приоритету admin → issuer → user. Сопоставляем chat_id (надёжно) и
+    @username. По username выдаём только если привязка contacts не противоречит —
+    защита от перехвата освобождённого юзернейма (_username_ok)."""
+    cid = str(chat_id)
+    uname = _norm_subject(username) if username else None
+    dbr, contacts = _roles_and_contacts()
+    file = {"admin": {str(i) for i in admin_ids()},
+            "issuer": {str(i) for i in issuer_ids()},
+            "user": {str(i) for i in user_ids()}}
+
+    def has(role: str) -> bool:
+        members = file[role] | dbr[role]
+        if cid in members:                         # по chat_id — всегда
+            return True
+        if uname and uname in members:             # по username — с проверкой привязки
+            return _username_ok(uname, cid, contacts)
+        return False
+
+    for role in ("admin", "issuer", "user"):
+        if has(role):
+            return role
     return None
 
 
@@ -680,7 +769,6 @@ async def cmd_by_employee(update, context):
 
 
 async def cmd_apply(update, context):
-    import asyncio
     import sync_profiles
     if _role(update.effective_chat.id, update.effective_user.username) != "admin":
         await update.message.reply_text("Команда доступна только админу.")
@@ -894,6 +982,7 @@ async def on_callback(update, context):
                 return False
             with db.connect() as conn:
                 _revoke_all(conn, subj)
+            _roles_cache_clear()        # доступ должен пропасть сразу
             return True
 
         ok = await asyncio.to_thread(_do)

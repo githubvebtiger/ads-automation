@@ -1,4 +1,6 @@
-requests[socks]>=2.31
-playwright>=1.44
-gspread>=6.0
-python-telegram-bot[job-queue]>=21
+# Верхние границы по major-версии — чтобы внезапный мажорный релиз не сломал прод
+# и не протащил неотревьюенное изменение (воспроизводимость/supply-chain).
+requests[socks]>=2.31,<3
+playwright>=1.44,<2
+gspread>=6.0,<7
+python-telegram-bot[job-queue]>=21,<22
