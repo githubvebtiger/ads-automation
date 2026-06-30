@@ -270,6 +270,14 @@ def test_render_board():
     assert "vk-3 — ❌ не вышло" in txt
 
 
+def test_needs_2fa_counts_as_problem():
+    # needs_2fa/captcha ждут ручного действия — в сводке это «проблема», не «ждёт»
+    assert bot._status_class("needs_2fa") == "problem"
+    assert bot._status_class("captcha") == "problem"
+    txt = bot._render_board([{"name": "vk-1", "status": "needs_2fa"}])
+    assert "✅ 0 / ⏳ 0 / ⚠️ 1" in txt
+
+
 def test_read_log_tail(monkeypatch, tmp_path):
     f = tmp_path / "bot.log"
     f.write_text("l1\nl2\nl3\nl4\n", encoding="utf-8")

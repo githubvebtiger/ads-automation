@@ -406,8 +406,9 @@ def _status_class(status: str | None) -> str:
     s = status or ""
     if s in ("logged_in", "already_logged_in"):
         return "ok"
-    if s in ("failed", "captcha", "no_account", "bad_proxy") or s.startswith("error"):
-        return "problem"
+    if (s in ("failed", "captcha", "needs_2fa", "no_account", "bad_proxy")
+            or s.startswith("error")):
+        return "problem"        # needs_2fa/captcha ждут ручного действия — это «проблема», не «ждёт»
     if s in ("deleted", "cancelled"):
         return "deleted"        # не считаем в сводках готово/ждёт/проблема
     return "wait"
@@ -654,7 +655,7 @@ HELP_TEXT = {
               "📥 Заявки — выдать креды по заявкам\n"
               "🚫 Отменить заявки — убрать ошибочные заявки (аккаунт остаётся)\n"
               "🔁 Запросить замену — создать заявку\n"
-              "♻️ Повторить вход — вернуть упавших (failed/flood) в очередь\n"
+              "♻️ Повторить вход — вернуть упавших (failed/flood/captcha/proxy/error) в очередь\n"
               "🔌 Проверить прокси — проверить живость прокси\n"
               "🔄 Применить замены — пересоздать профили из очереди\n"
               "🪵 Логи — последние записи бота (и файл для пересылки)\n"
@@ -695,7 +696,7 @@ async def cmd_help(update, context):
 
 async def cmd_cancel(update, context):
     context.user_data["awaiting"] = None
-    for k in ("delete_names", "fulfill_target", "add_accounts", "request_names"):
+    for k in ("delete_names", "fulfill_target", "add_accounts", "request_names", "role_add"):
         context.user_data.pop(k, None)
     role = _role(update.effective_chat.id, update.effective_user.username)
     await update.message.reply_text("Отменено.", reply_markup=_menu_markup(role))
@@ -1170,10 +1171,11 @@ async def on_text(update, context):
         kb = InlineKeyboardMarkup([
             [InlineKeyboardButton("❌ failed", callback_data="retry:failed"),
              InlineKeyboardButton("⏳ flood", callback_data="retry:flood")],
-            [InlineKeyboardButton("Все (failed+flood+captcha)", callback_data="retry:all")],
+            [InlineKeyboardButton("♻️ Все упавшие", callback_data="retry:all")],
         ])
         await update.message.reply_text(
-            "Что повторить? (flood — с учётом кулдауна ~25 мин)", reply_markup=kb)
+            "Что повторить? «Все упавшие» = failed / flood / captcha / bad_proxy / error.\n"
+            "(flood — с учётом кулдауна ~25 мин)", reply_markup=kb)
         return
     if text == BTN_CHECK_PROXY:
         if role != "admin":
