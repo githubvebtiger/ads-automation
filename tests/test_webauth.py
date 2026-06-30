@@ -34,6 +34,13 @@ def test_expired_rejected():
     assert webauth.verify_init_data(init, TOKEN, max_age_sec=0) is not None
 
 
+def test_signature_field_is_ignored():
+    # Telegram добавляет поле signature, которое НЕ входит в HMAC-проверку.
+    init = webauth.build_init_data(TOKEN, {"id": 42}, extra={"signature": "abc123"})
+    data = webauth.verify_init_data(init, TOKEN)
+    assert data is not None and data["user"]["id"] == 42
+
+
 def test_missing_or_empty():
     assert webauth.verify_init_data("", TOKEN) is None
     assert webauth.verify_init_data("user=%7B%7D", TOKEN) is None   # нет hash

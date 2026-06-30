@@ -20,8 +20,15 @@ import time
 from urllib.parse import parse_qsl
 
 
+# Поля, которые НЕ входят в data_check_string при проверке HMAC:
+#   hash      — сама подпись;
+#   signature — Ed25519-подпись для стороннего метода (Telegram добавил позже и в
+#               расчёт hash её НЕ включает) — если её не исключить, проверка падает.
+_EXCLUDE_FROM_CHECK = ("hash", "signature")
+
+
 def _data_check_string(pairs: list[tuple[str, str]]) -> str:
-    items = [f"{k}={v}" for k, v in pairs if k != "hash"]
+    items = [f"{k}={v}" for k, v in pairs if k not in _EXCLUDE_FROM_CHECK]
     items.sort()
     return "\n".join(items)
 
