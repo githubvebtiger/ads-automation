@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Замены аккаунтов</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root {
+    --bg: var(--tg-theme-bg-color, #fff);
+    --text: var(--tg-theme-text-color, #000);
+    --hint: var(--tg-theme-hint-color, #888);
+    --card: var(--tg-theme-secondary-bg-color, #f3f3f3);
+    --btn: var(--tg-theme-button-color, #2ea6ff);
+    --btn-text: var(--tg-theme-button-text-color, #fff);
+    --link: var(--tg-theme-link-color, #2ea6ff);
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin: 0; font: 16px/1.4 -apple-system, system-ui, "Segoe UI", Roboto, sans-serif;
+         background: var(--bg); color: var(--text); padding-bottom: 70px; }
+  header { padding: 14px 16px; }
+  header h1 { font-size: 18px; margin: 0 0 2px; }
+  header .sub { color: var(--hint); font-size: 13px; }
+  main { padding: 0 16px; }
+  .card { background: var(--card); border-radius: 12px; padding: 12px 14px; margin: 10px 0; }
+  .row { display: flex; align-items: center; gap: 8px; }
+  .row .name { flex: 1; font-weight: 500; word-break: break-all; }
+  .muted { color: var(--hint); font-size: 13px; }
+  .chip { font-size: 13px; white-space: nowrap; }
+  textarea, input { width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--hint);
+                    background: var(--bg); color: var(--text); font-size: 16px; }
+  textarea { min-height: 84px; resize: vertical; }
+  button { background: var(--btn); color: var(--btn-text); border: 0; border-radius: 10px;
+           padding: 12px 16px; font-size: 16px; font-weight: 600; cursor: pointer; width: 100%; }
+  button.sec { background: transparent; color: var(--link); }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .summary { display: flex; gap: 16px; font-size: 15px; }
+  .summary b { font-size: 20px; display: block; }
+  .tabs { position: fixed; bottom: 0; left: 0; right: 0; display: flex; background: var(--card);
+          border-top: 1px solid rgba(128,128,128,.2); }
+  .tabs button { background: none; color: var(--hint); border-radius: 0; font-size: 13px;
+                 font-weight: 500; padding: 10px 4px; }
+  .tabs button.active { color: var(--link); }
+  .empty { color: var(--hint); text-align: center; padding: 30px 0; }
+  .toast { position: fixed; bottom: 80px; left: 16px; right: 16px; background: #333; color: #fff;
+           padding: 12px 14px; border-radius: 10px; text-align: center; opacity: 0; transition: .2s;
+           pointer-events: none; z-index: 10; }
+  .toast.show { opacity: .95; }
+  h2 { font-size: 15px; margin: 18px 2px 6px; color: var(--hint); font-weight: 600; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">Замены аккаунтов</h1>
+  <div class="sub" id="subtitle">Загрузка…</div>
+</header>
+<main id="view"></main>
+<nav class="tabs" id="tabs" style="display:none"></nav>
+<div class="toast" id="toast"></div>
+
+<script>
+const tg = window.Telegram?.WebApp;
+let ME = null, TAB = "board", BOARD_TIMER = null;
+
+function toast(msg) {
+  const t = document.getElementById("toast");
+  t.textContent = msg; t.classList.add("show");
+  setTimeout(() => t.classList.remove("show"), 2200);
+}
+
+async function api(path, opts = {}) {
+  const headers = Object.assign({ "Content-Type": "application/json" }, opts.headers || {});
+  if (tg?.initData) headers["X-Telegram-Init-Data"] = tg.initData;
+  const r = await fetch(path, Object.assign({}, opts, { headers }));
+  if (!r.ok) {
+    let detail = "Ошибка " + r.status;
+    try { detail = (await r.json()).detail || detail; } catch (e) {}
+    throw new Error(detail);
+  }
+  return r.json();
+}
+
+const ROLE_NAME = { admin: "Админ", issuer: "Выдающий", user: "Сотрудник" };
+
+function setTabs() {
+  const tabs = [{ id: "board", label: "📋 Мои замены" }];
+  if (ME.role === "admin" || ME.role === "issuer") tabs.push({ id: "pending", label: "📥 Заявки" });
+  if (ME.role === "admin" || ME.role === "issuer") tabs.push({ id: "status", label: "📊 Статус" });
+  const nav = document.getElementById("tabs");
+  nav.style.display = "flex";
+  nav.innerHTML = "";
+  tabs.forEach(t => {
+    const b = document.createElement("button");
+    b.textContent = t.label;
+    b.className = TAB === t.id ? "active" : "";
+    b.onclick = () => { TAB = t.id; render(); };
+    nav.appendChild(b);
+  });
+}
+
+function el(html) { const d = document.createElement("div"); d.innerHTML = html.trim(); return d.firstChild; }
+
+async function renderBoard(view) {
+  view.innerHTML = "";
+  if (ME.role) {
+    const form = el(`<div class="card">
+      <h2 style="margin-top:0">Запросить замену</h2>
+      <textarea id="names" placeholder="Имена профилей через пробел/запятую/с новой строки\nНапример: vk-79990000000 vk-79991112222"></textarea>
+      <div style="height:8px"></div>
+      <button id="reqBtn">Запросить</button>
+    </div>`);
+    view.appendChild(form);
+    form.querySelector("#reqBtn").onclick = async (e) => {
+      const names = form.querySelector("#names").value.trim();
+      if (!names) return toast("Впишите имена профилей");
+      e.target.disabled = true;
+      try {
+        const res = await api("/api/request", { method: "POST", body: JSON.stringify({ names }) });
+        toast("Заявок создано: " + res.created);
+        form.querySelector("#names").value = "";
+        loadBoard(view);
+      } catch (err) { toast(err.message); } finally { e.target.disabled = false; }
+    };
+  }
+  const list = el(`<div id="boardList"></div>`);
+  view.appendChild(list);
+  loadBoard(view);
+}
+
+async function loadBoard(view) {
+  const list = view.querySelector("#boardList");
+  if (!list) return;
+  try {
+    const data = await api("/api/board");
+    if (!data.items.length) { list.innerHTML = `<div class="empty">Замен пока нет.</div>`; return; }
+    list.innerHTML = `<h2>Ваши замены</h2>` + data.items.map(i =>
+      `<div class="card"><div class="row"><span class="name">${esc(i.name)}</span>
+       <span class="chip">${esc(i.label)}</span></div></div>`).join("");
+  } catch (err) { list.innerHTML = `<div class="empty">${esc(err.message)}</div>`; }
+}
+
+async function renderPending(view) {
+  view.innerHTML = `<div class="empty">Загрузка…</div>`;
+  let data;
+  try { data = await api("/api/pending"); }
+  catch (err) { view.innerHTML = `<div class="empty">${esc(err.message)}</div>`; return; }
+  if (!data.items.length) { view.innerHTML = `<div class="empty">Заявок на выдачу нет.</div>`; return; }
+  view.innerHTML = `<h2>Заявки на замену — впишите логин:пароль и выдайте</h2>`;
+  data.items.forEach(it => {
+    const card = el(`<div class="card">
+      <div class="row"><span class="name">${esc(it.name)}</span>
+        <span class="muted">от ${esc(it.requested_by)}</span></div>
+      <div style="height:8px"></div>
+      <div class="grid2">
+        <input class="lg" placeholder="логин">
+        <input class="pw" placeholder="пароль">
+      </div>
+      <div style="height:8px"></div>
+      <button>Выдать</button>
+    </div>`);
+    card.querySelector("button").onclick = async (e) => {
+      const login = card.querySelector(".lg").value.trim();
+      const password = card.querySelector(".pw").value.trim();
+      if (!login || !password) return toast("Впишите логин и пароль");
+      e.target.disabled = true;
+      try {
+        const res = await api("/api/fulfill", { method: "POST",
+          body: JSON.stringify({ items: [{ name: it.name, login, password }] }) });
+        if (res.done.length) { toast("Выдано: " + it.name); card.remove(); }
+        else toast("Заявка не найдена (возможно, уже выдана)");
+      } catch (err) { toast(err.message); } finally { e.target.disabled = false; }
+    };
+    view.appendChild(card);
+  });
+}
+
+async function renderStatus(view) {
+  view.innerHTML = `<div class="empty">Загрузка…</div>`;
+  let s;
+  try { s = await api("/api/status"); }
+  catch (err) { view.innerHTML = `<div class="empty">${esc(err.message)}</div>`; return; }
+  view.innerHTML = `<div class="card summary">
+      <div><b>${s.total}</b><span class="muted">всего</span></div>
+      <div><b>${s.pending_actions}</b><span class="muted">в очереди</span></div>
+    </div><h2>По статусам</h2>` +
+    s.by_status.map(r => `<div class="card"><div class="row">
+      <span class="name">${esc(r.label)}</span><span class="chip">${r.count}</span></div></div>`).join("");
+}
+
+function esc(s) { return String(s ?? "").replace(/[&<>"]/g, c =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+
+function render() {
+  if (BOARD_TIMER) { clearInterval(BOARD_TIMER); BOARD_TIMER = null; }
+  setTabs();
+  document.querySelectorAll(".tabs button").forEach(b =>
+    b.classList.toggle("active", b.textContent.includes(
+      { board: "Мои", pending: "Заявки", status: "Статус" }[TAB])));
+  const view = document.getElementById("view");
+  if (TAB === "board") { renderBoard(view); BOARD_TIMER = setInterval(() => loadBoard(view), 10000); }
+  else if (TAB === "pending") renderPending(view);
+  else if (TAB === "status") renderStatus(view);
+}
+
+async function init() {
+  if (tg) { tg.ready(); tg.expand(); }
+  try {
+    ME = await api("/api/me");
+  } catch (err) {
+    document.getElementById("subtitle").textContent =
+      tg?.initData ? ("Нет доступа. " + err.message) : "Откройте приложение через Telegram.";
+    return;
+  }
+  const uname = ME.username ? ("@" + ME.username) : ("id " + ME.chat_id);
+  if (!ME.role) {
+    document.getElementById("subtitle").textContent =
+      "Доступ не настроен. Сообщите админу: " + uname;
+    document.getElementById("view").innerHTML =
+      `<div class="empty">Когда админ выдаст доступ — здесь появятся ваши замены.</div>`;
+    return;
+  }
+  document.getElementById("subtitle").textContent = ROLE_NAME[ME.role] + " · " + uname;
+  render();
+}
+
+init();
+</script>
+</body>
+</html>
