@@ -424,6 +424,22 @@ def test_apply_role_changes_sets_role(_empty_roles):
     assert bot._role(0, "ivan") == "issuer"
 
 
+def test_sweep_started_profiles_only_managed(monkeypatch, tmp_path):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db")
+    with db.connect() as c:
+        db.upsert_account(c, {"name": "vk-1"}, now="T1")     # управляемый
+    import undetectable
+    monkeypatch.setattr(undetectable, "started_profiles", lambda: [
+        {"id": "P1", "name": "vk-1", "status": "Started"},    # наш — гасим
+        {"id": "P2", "name": "manual-window", "status": "Started"},  # чужой — не трогаем
+    ])
+    stopped_ids = []
+    monkeypatch.setattr(undetectable, "stop_profile", lambda pid: stopped_ids.append(pid))
+    stopped = bot._sweep_started_profiles()
+    assert stopped == ["vk-1"]            # остановлен только управляемый
+    assert stopped_ids == ["P1"]          # чужое окно не закрыто
+
+
 def test_single_instance_lock(monkeypatch):
     monkeypatch.setenv("VK_BOT_LOCK_PORT", "50573")
     bot._LOCK_SOCKET = None

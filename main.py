@@ -139,10 +139,14 @@ def login_account(account: dict, verbose: bool = False, profile_id: str | None =
     finally:
         if close_after:
             try:
-                undetectable.stop_profile(profile_id)   # сессия уже в профиле — гасим браузер
-                log("→ Профиль закрыт (сессия сохранена в профиле).")
+                if undetectable.stop_profile_verified(profile_id):
+                    log("→ Профиль закрыт (сессия сохранена в профиле).")
+                else:
+                    # печатаем всегда (не только verbose) — это риск утечки браузера
+                    print(f"⚠️  Профиль {profile_id} не остановился — возможна утечка "
+                          f"браузера (проверьте Undetectable).")
             except Exception as exc:
-                log(f"⚠️  Не удалось закрыть профиль {profile_id}: {exc}")
+                print(f"⚠️  Ошибка при остановке профиля {profile_id}: {exc}")
 
 
 def main() -> None:

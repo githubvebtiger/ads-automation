@@ -164,6 +164,28 @@ def stop_profile(profile_id: str) -> None:
     _get(f"/profile/stop/{profile_id}")
 
 
+def started_profiles() -> list[dict]:
+    """Профили с запущенным браузером (status == Started)."""
+    return [p for p in list_profiles()
+            if isinstance(p, dict) and str(p.get("status")).lower() == "started"]
+
+
+def stop_profile_verified(profile_id: str, retries: int = 1) -> bool:
+    """Останавливает профиль и проверяет по /list, что он больше не Started.
+    Повторяет до `retries` раз. True — профиль точно остановлен (или его нет).
+
+    Зачем: молчаливый сбой stop накапливает открытые браузеры на VPS
+    («100% CPU»); здесь мы это ловим и сигналим вызывающему."""
+    for _ in range(retries + 1):
+        try:
+            stop_profile(profile_id)
+        except UndetectableError:
+            pass
+        if str(get_profile(profile_id).get("status")).lower() != "started":
+            return True
+    return False
+
+
 def get_profile_info(profile_id: str) -> dict:
     """Полная инфа о профиле через /profile/getinfo/{id}.
 

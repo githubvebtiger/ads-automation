@@ -78,6 +78,7 @@ import worker
 RECREATE_INTERVAL = int(os.environ.get("VK_RECREATE_INTERVAL", "120"))   # пересоздание профилей
 LOGIN_INTERVAL = int(os.environ.get("VK_LOGIN_INTERVAL", "60"))          # частота волн логина
 RETRY_INTERVAL = int(os.environ.get("VK_RETRY_INTERVAL", "600"))         # авто-ретрай failed/flood
+SWEEP_INTERVAL = int(os.environ.get("VK_SWEEP_INTERVAL", "600"))         # метёлка зависших профилей (0=выкл)
 # Профили независимы (свой аккаунт+прокси) — общего лимита VK нет; ограничивают
 # только время входа и RAM/CPU VPS. На «Старт» (4 ГБ) держим 1.
 LOGIN_CONCURRENCY = int(os.environ.get("VK_LOGIN_CONCURRENCY", "1"))
@@ -1444,6 +1445,39 @@ async def _job_retry(context):
         log.info("авто-ретрай: вернул в очередь %d: %s", len(requeued), ", ".join(requeued))
 
 
+def _sweep_started_profiles() -> list[str]:
+    """Останавливает «зависшие» управляемые профили (Started вне волны входа).
+    Трогает только профили, чьи имена есть в нашей БД, — чужие/ручные окна не
+    закрываем. Возвращает имена остановленных."""
+    import undetectable
+    with db.connect() as conn:
+        managed = {a["name"] for a in db.list_accounts(conn)}
+    stopped = []
+    for p in undetectable.started_profiles():
+        if p.get("name") in managed:
+            try:
+                undetectable.stop_profile(str(p.get("id")))
+                stopped.append(str(p.get("name")))
+            except Exception:
+                log.warning("метёлка: не смог остановить %s", p.get("name"))
+    return stopped
+
+
+async def _job_sweep(context):
+    """Защита от утечки браузеров: под _worker_lock (т.е. не во время волны входа)
+    гасит управляемые профили, оставшиеся Started. Закрытие после входа иногда не
+    срабатывает — без метёлки открытые браузеры копятся и кладут VPS (100% CPU)."""
+    try:
+        async with _worker_lock:
+            stopped = await asyncio.to_thread(_sweep_started_profiles)
+    except Exception:
+        log.exception("job sweep error")
+        return
+    if stopped:
+        log.warning("метёлка: остановлено зависших профилей %d: %s",
+                    len(stopped), ", ".join(stopped))
+
+
 _LOCK_SOCKET = None
 
 
@@ -1502,8 +1536,11 @@ def main() -> None:
         app.job_queue.run_repeating(_job_recreate, interval=RECREATE_INTERVAL, first=10)
         app.job_queue.run_repeating(_job_login, interval=LOGIN_INTERVAL, first=20)
         app.job_queue.run_repeating(_job_retry, interval=RETRY_INTERVAL, first=RETRY_INTERVAL)
-        log.info("Воркер: пересоздание %ss, логин %ss по %d, авто-ретрай %ss",
-                 RECREATE_INTERVAL, LOGIN_INTERVAL, LOGIN_CONCURRENCY, RETRY_INTERVAL)
+        if SWEEP_INTERVAL > 0:
+            app.job_queue.run_repeating(_job_sweep, interval=SWEEP_INTERVAL, first=SWEEP_INTERVAL)
+        log.info("Воркер: пересоздание %ss, логин %ss по %d, авто-ретрай %ss, метёлка %ss",
+                 RECREATE_INTERVAL, LOGIN_INTERVAL, LOGIN_CONCURRENCY, RETRY_INTERVAL,
+                 SWEEP_INTERVAL or 0)
     else:
         log.warning("job_queue недоступен — поставь python-telegram-bot[job-queue]. "
                     "Фоновый воркер НЕ запущен.")

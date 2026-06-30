@@ -88,6 +88,27 @@ def test_list_profiles_injects_id_from_key(monkeypatch):
     assert {p["name"] for p in profs} == {"alpha", "beta"}
 
 
+def test_started_profiles(monkeypatch):
+    _patch_list(monkeypatch)
+    started = u.started_profiles()
+    assert [p["id"] for p in started] == ["ID2"]     # только Started
+
+
+def test_stop_profile_verified_success(monkeypatch):
+    # после stop профиль перестаёт быть Started → True
+    state = {"status": "Started"}
+    monkeypatch.setattr(u, "stop_profile", lambda pid: state.update(status="Available"))
+    monkeypatch.setattr(u, "get_profile", lambda pid: dict(state))
+    assert u.stop_profile_verified("ID2") is True
+
+
+def test_stop_profile_verified_still_running(monkeypatch):
+    # stop «не сработал» — профиль остаётся Started → False (сигнал об утечке)
+    monkeypatch.setattr(u, "stop_profile", lambda pid: None)
+    monkeypatch.setattr(u, "get_profile", lambda pid: {"status": "Started"})
+    assert u.stop_profile_verified("ID2", retries=1) is False
+
+
 def test_list_profiles_wrapped_in_list(monkeypatch):
     payload = {"status": "success", "data": {"profiles": [{"id": "X", "name": "n"}]}}
     monkeypatch.setattr(u, "_get", lambda path: payload)
