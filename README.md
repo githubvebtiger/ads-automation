@@ -70,6 +70,9 @@ python batch_login.py     # все аккаунты с profile_id из accounts.
 | `VK_RETRY_INTERVAL` | как часто воркер возвращает упавших в очередь (с) | `600` |
 | `VK_CHECK_PROXY_ON_ADD` | проверять прокси при добавлении (мёртвые отклоняются) | `1` |
 | `VK_PROXY_CHECK_TIMEOUT` | таймаут проверки одного прокси (с) | `12` |
+| `VK_SWEEP_INTERVAL` | как часто гасить зависшие профили (с); `0` — выключить | `600` |
+| `VK_BOT_LOCK_PORT` | порт single-instance-лока бота | `50571` |
+| `VK_BACKUP_KEEP` | сколько копий БД хранить (`backup_db.py`) | `14` |
 
 ### Замер времени входа (`bench_login.py`)
 
@@ -121,6 +124,43 @@ python -m pytest -q
 (`01_login_page.png`, `03_after_login.png`, `05_after_password.png` …). По ним точечно
 поправим селекторы в `vk_login.py` (списки `LOGIN_SELECTORS` / `PASSWORD_SELECTORS` / `SUBMIT_SELECTORS`).
 
+## Эксплуатация (24/7 на VPS) — runbook
+
+### Автозапуск как «служба» (Планировщик задач)
+Один раз, из PowerShell **от администратора**:
+```powershell
+powershell -ExecutionPolicy Bypass -File ops\install-autostart.ps1
+```
+Регистрирует:
+- **AdsBot** — запуск бота при старте системы через `ops\run-bot.ps1`, который сам
+  перезапускает `bot.py` при падении (лог перезапусков — `logs\supervisor.log`).
+- **AdsBotBackup** — ежедневный бэкап БД в 04:00 (`backup_db.py --keep 30`).
+
+Запустить бота сейчас: `Start-ScheduledTask -TaskName AdsBot`.
+Остановить: `Stop-ScheduledTask -TaskName AdsBot`. Снять: `Unregister-ScheduledTask -TaskName AdsBot,AdsBotBackup -Confirm:$false`.
+
+Бот держит **single-instance lock** (порт `VK_BOT_LOCK_PORT`, по умолчанию 50571):
+второй экземпляр не стартует (иначе Telegram даёт 409 Conflict). Если видишь в логе
+«Бот уже запущен» — где-то висит старый процесс, сними задачу/процесс и запусти заново.
+
+### Бэкап и восстановление БД
+БД (`data/ads.db`) — единственный источник правды. Копии кладутся в `data/backups/`.
+```powershell
+python backup_db.py            # разовая копия (VACUUM INTO, консистентно при живом боте)
+python backup_db.py --keep 30  # хранить последние 30
+```
+Восстановление: останови бота (`Stop-ScheduledTask -TaskName AdsBot`), скопируй нужный
+`data\backups\ads-*.db` в `data\ads.db`, запусти снова.
+
+### Защита от утечки браузеров
+Профиль закрывается после входа; если стоп не сработал, метёлка (`VK_SWEEP_INTERVAL`,
+по умолчанию 600с) гасит зависшие **управляемые** профили между волнами. Выключить: `VK_SWEEP_INTERVAL=0`.
+
+### Если что-то не так
+- **409 Conflict в логе** — запущено два бота: оставь один (см. lock выше).
+- **Логи**: `logs\bot.log` (ротация 1 МБ × 3), `logs\supervisor.log` (перезапуски). В боте — кнопка «🪵 Логи».
+- **VK rate-limit**: при частых входах VK ставит flood — пауза ~25 мин (кулдаун `VK_FLOOD_COOLDOWN_MIN`).
+
 ## Структура
 
 | Файл | Назначение |
@@ -128,4 +168,7 @@ python -m pytest -q
 | `undetectable.py` | Local API Undetectable: список/старт/стоп профиля, точка CDP |
 | `vk_login.py` | Вход в VK через Playwright, определение результата по куке `remixsid` |
 | `main.py` | Связывает всё: профиль → запуск → логин |
+| `bot.py` | Telegram-бот + фоновый воркер (пересоздание/логин/ретрай/метёлка) |
+| `backup_db.py` | Резервная копия SQLite (VACUUM INTO + ретеншн) |
+| `ops/` | PowerShell: автозапуск-служба и супервайзер с перезапуском |
 | `accounts.json` | Локальные данные аккаунтов |
