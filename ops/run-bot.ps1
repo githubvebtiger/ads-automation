@@ -1,9 +1,11 @@
-# Запуск бота с автоперезапуском при падении.
-# Используется Планировщиком задач (install-autostart.ps1) как «служба».
-# Логи перезапусков — в logs\supervisor.log.
+# Runs the bot with auto-restart on crash.
+# Used by the scheduled task (install-autostart.ps1) as a lightweight "service".
+# Restart events are logged to logs\supervisor.log.
+# NOTE: keep this file ASCII-only - Windows PowerShell 5.1 reads .ps1 without a
+# BOM as the system ANSI codepage, and non-ASCII would corrupt parsing.
 
 $ErrorActionPreference = 'Stop'
-$root = Split-Path -Parent $PSScriptRoot          # корень проекта (ops\ -> ..)
+$root = Split-Path -Parent $PSScriptRoot          # project root (ops\ -> ..)
 Set-Location $root
 
 $log = Join-Path $root 'logs\supervisor.log'
@@ -14,15 +16,15 @@ function Write-Log($msg) {
     Add-Content -Path $log -Value "$ts $msg" -Encoding utf8
 }
 
-# python из venv, если есть; иначе системный
+# Prefer venv python if present, else system python.
 $py = Join-Path $root '.venv\Scripts\python.exe'
 if (-not (Test-Path $py)) { $py = 'python' }
 
-Write-Log "supervisor: старт ($py)"
+Write-Log "supervisor: start ($py)"
 while ($true) {
-    Write-Log 'запускаю bot.py'
+    Write-Log 'starting bot.py'
     & $py bot.py
     $code = $LASTEXITCODE
-    Write-Log "bot.py завершился с кодом $code — перезапуск через 10с"
+    Write-Log "bot.py exited with code $code - restarting in 10s"
     Start-Sleep -Seconds 10
 }
