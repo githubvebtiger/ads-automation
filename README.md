@@ -168,7 +168,18 @@ Telegram (отдельных паролей нет).
    powershell -ExecutionPolicy Bypass -File ops\install-webapp.ps1
    Start-ScheduledTask -TaskName AdsWebApp
    ```
-3. Опубликовать по HTTPS через **Cloudflare Tunnel** (наружу порты не открываем):
+3. Опубликовать по HTTPS. Вариант **Caddy** (без Cloudflare, авто-сертификат):
+   ```powershell
+   winget install CaddyServer.Caddy            # затем переоткрыть PowerShell
+   # скопируй ops\Caddyfile.example -> ops\Caddyfile, впиши свой hostname
+   powershell -ExecutionPolicy Bypass -File ops\install-caddy.ps1
+   Start-ScheduledTask -TaskName AdsCaddy
+   ```
+   Нужно: A-запись `app.ВАШ-ДОМЕН → IP VPS` и открытые порты **80 и 443**
+   (скрипт открывает их в брандмауэре Windows; в панели VPS-провайдера тоже разреши 80/443).
+   Caddy сам получит и продлит сертификат Let's Encrypt. Адрес: `https://app.ВАШ-ДОМЕН`.
+
+   Альтернатива — **Cloudflare Tunnel** (наружу порты не открываем, но домен на Cloudflare):
    - Быстрый тест (без аккаунта/домена) — даёт временный адрес `https://…trycloudflare.com`:
      ```powershell
      cloudflared tunnel --url http://127.0.0.1:8080

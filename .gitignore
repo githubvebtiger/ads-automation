@@ -8,6 +8,9 @@ telegram-*.txt
 test-proxies.txt
 
 
+# Локальный конфиг Caddy (создаётся из ops/Caddyfile.example)
+ops/Caddyfile
+
 # Артефакты запуска
 logs/
 data/

@@ -1,0 +1,11 @@
+# Caddy reverse proxy with automatic HTTPS (Let's Encrypt).
+# Copy this file to  ops\Caddyfile  (without .example), set your hostname,
+# then run  ops\install-caddy.ps1.
+#
+# Caddy obtains and renews the TLS certificate automatically, as long as:
+#   - app.elarapro.com has an A record pointing to this VPS public IP, and
+#   - inbound TCP 80 and 443 are open (Windows Firewall + VPS provider firewall).
+
+app.elarapro.com {
+    reverse_proxy 127.0.0.1:8080
+}
