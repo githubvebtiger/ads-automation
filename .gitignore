@@ -4,8 +4,7 @@ accounts.json
 gsheets-key.json
 *service_account*.json
 *.iam.gserviceaccount.com.json
-telegram-token.txt
-telegram-admins.txt
+telegram-*.txt
 test-proxies.txt
 
 

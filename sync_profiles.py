@@ -44,12 +44,18 @@ def ingest(conn, accounts, now=None) -> int:
 
 def _do_create(acc, create_profile, to_cloud, get_profile, proxy_type,
                proxy_override: str | None = None,
-               cloud_group: str | None = None) -> str | None:
+               cloud_group: str | None = None,
+               on_created=None) -> tuple[str | None, str | None]:
     """Создаёт профиль с прокси; если задана cloud_group — отправляет в неё.
+    Возвращает (profile_id, cloud_id).
 
     proxy_override (строка type://host:port:login:pass) важнее поля БД —
     при replace сохраняет прокси старого профиля. Без cloud_group в облако НЕ
     отправляем (профиль остаётся локальным) — иначе Undetectable даёт 'Unknown group'.
+
+    on_created(pid) (опц.) вызывается СРАЗУ после создания профиля — чтобы записать
+    profile_id в БД до облачных шагов: при падении посреди процесса не потеряем
+    созданный профиль и не создадим дубль на следующем прогоне.
     """
     config = {"name": acc["name"], "os": "Windows", "browser": "Chrome"}
     if proxy_override:
@@ -57,6 +63,11 @@ def _do_create(acc, create_profile, to_cloud, get_profile, proxy_type,
     elif acc.get("proxy"):
         config["proxy"] = f"{proxy_type}://{acc['proxy']}"
     pid = create_profile(config)
+    if pid and on_created:
+        try:
+            on_created(str(pid))     # зафиксировать profile_id немедленно (crash-safe)
+        except Exception:
+            pass
     # Профиль уже создан. Облако и чтение cloud_id — best-effort: их сбой НЕ должен
     # пробрасываться выше, иначе action не очистится и следующий прогон удалит+пересоздаст
     # только что созданный профиль (бесконечный цикл при replace).
@@ -66,9 +77,9 @@ def _do_create(acc, create_profile, to_cloud, get_profile, proxy_type,
         except Exception:
             pass
     try:
-        return (get_profile(pid) or {}).get("cloud_id")
+        return pid, (get_profile(pid) or {}).get("cloud_id")
     except Exception:
-        return None
+        return pid, None
 
 
 def _do_delete(acc, find_by_name, stop_profile, delete_by_name, ignore_missing=False) -> bool:
@@ -125,8 +136,10 @@ def process_actions(conn, *, apply: bool = False, now=None,
                     group = info.get("cloud_group") or cloud_group
                 _do_delete(acc, find_by_name, stop_profile, delete_by_name,
                            ignore_missing=True)
-                cid = _do_create(acc, create_profile, to_cloud, get_profile, proxy_type,
-                                 proxy_override=proxy_override, cloud_group=group)
+                pid, cid = _do_create(
+                    acc, create_profile, to_cloud, get_profile, proxy_type,
+                    proxy_override=proxy_override, cloud_group=group,
+                    on_created=lambda p: db.set_profile_id(conn, name, p, now))
                 res = "replaced" + ("" if cid else "_no_cloud_id")
                 if cid:
                     db.set_cloud_id(conn, name, cid, now)
@@ -147,8 +160,12 @@ def process_actions(conn, *, apply: bool = False, now=None,
                             pass
                         cid = (get_profile(pid) or {}).get("cloud_id")
                 else:
-                    cid = _do_create(acc, create_profile, to_cloud, get_profile, proxy_type,
-                                     cloud_group=cloud_group)
+                    pid, cid = _do_create(
+                        acc, create_profile, to_cloud, get_profile, proxy_type,
+                        cloud_group=cloud_group,
+                        on_created=lambda p: db.set_profile_id(conn, name, p, now))
+                if pid:
+                    db.set_profile_id(conn, name, str(pid), now)
                 res = "created" + ("" if cid else "_no_cloud_id")
                 if cid:
                     db.set_cloud_id(conn, name, cid, now)

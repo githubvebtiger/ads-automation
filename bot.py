@@ -1444,11 +1444,40 @@ async def _job_retry(context):
         log.info("авто-ретрай: вернул в очередь %d: %s", len(requeued), ", ".join(requeued))
 
 
+_LOCK_SOCKET = None
+
+
+def acquire_single_instance_lock() -> bool:
+    """Не даём второму экземпляру бота стартовать: Telegram допускает только один
+    getUpdates на токен, второй процесс ловит 409 Conflict и оба флапают. Держим
+    bind на localhost-порту весь срок жизни процесса (ОС освободит при выходе).
+    Возвращает True, если лок взят; False — бот уже запущен.
+
+    SO_REUSEADDR НЕ ставим намеренно — иначе второй bind не упадёт."""
+    global _LOCK_SOCKET
+    import socket
+    port = int(os.environ.get("VK_BOT_LOCK_PORT", "50571"))
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.bind(("127.0.0.1", port))
+    except OSError:
+        s.close()
+        return False
+    _LOCK_SOCKET = s            # держим ссылку, чтобы сокет не закрыл сборщик
+    return True
+
+
 def main() -> None:
     from telegram.ext import (Application, CallbackQueryHandler, CommandHandler,
                               MessageHandler, filters)
 
     _setup_logging()
+
+    if not acquire_single_instance_lock():
+        log.error("Бот уже запущен (порт-лок %s занят) — второй экземпляр не стартует. "
+                  "Если это ошибка, поменяйте VK_BOT_LOCK_PORT.",
+                  os.environ.get("VK_BOT_LOCK_PORT", "50571"))
+        return
 
     app = Application.builder().token(load_token()).build()
     app.add_handler(CommandHandler("start", cmd_start))

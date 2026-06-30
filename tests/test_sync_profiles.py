@@ -71,6 +71,44 @@ def test_create_sets_cloud_id_and_clears_action(conn):
     assert cloud_calls == [(["PID"], "GroupX")]              # отправлен в заданную группу
 
 
+def test_create_persists_profile_id(conn):
+    db.upsert_account(conn, acc("vk-1", action="create"), now="T1")
+    sp.process_actions(
+        conn, apply=True, now="T2",
+        find_by_name=lambda name: [],
+        create_profile=lambda cfg: "PID-123",
+        to_cloud=lambda ids, group=None: None,
+        get_profile=lambda pid: {"cloud_id": "CID"},
+    )
+    assert db.get_account(conn, "vk-1")["profile_id"] == "PID-123"   # id сохранён (crash-safe)
+
+
+def test_create_reuse_persists_existing_profile_id(conn):
+    db.upsert_account(conn, acc("vk-1", action="create"), now="T1")
+    sp.process_actions(
+        conn, apply=True, now="T2",
+        find_by_name=lambda name: [{"id": "OLD", "cloud_id": "CID-OLD"}],
+        create_profile=lambda cfg: "NEW",
+        to_cloud=lambda ids, group=None: None,
+        get_profile=lambda pid: {"cloud_id": "CID-OLD"},
+    )
+    assert db.get_account(conn, "vk-1")["profile_id"] == "OLD"       # переиспользованный id записан
+
+
+def test_replace_persists_new_profile_id(conn):
+    db.upsert_account(conn, acc("vk-1", action="replace"), now="T1")
+    sp.process_actions(
+        conn, apply=True, now="T2",
+        find_by_name=lambda name: [{"id": "OLD", "status": "Available"}],
+        get_info=lambda pid: {"proxy": "http://9.9.9.9:1:u:p", "cloud_group": "G"},
+        delete_by_name=lambda name, confirm=False: None,
+        create_profile=lambda cfg: "PID-NEW",
+        to_cloud=lambda ids, group=None: None,
+        get_profile=lambda pid: {"cloud_id": "CID"},
+    )
+    assert db.get_account(conn, "vk-1")["profile_id"] == "PID-NEW"
+
+
 def test_create_skips_duplicate_when_profile_exists(conn):
     db.upsert_account(conn, acc("vk-1", action="create"), now="T1")
     created = []

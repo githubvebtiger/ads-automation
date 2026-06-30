@@ -424,6 +424,19 @@ def test_apply_role_changes_sets_role(_empty_roles):
     assert bot._role(0, "ivan") == "issuer"
 
 
+def test_single_instance_lock(monkeypatch):
+    monkeypatch.setenv("VK_BOT_LOCK_PORT", "50573")
+    bot._LOCK_SOCKET = None
+    try:
+        assert bot.acquire_single_instance_lock() is True     # первый — взял
+        first = bot._LOCK_SOCKET
+        assert bot.acquire_single_instance_lock() is False    # второй — занято
+    finally:
+        if bot._LOCK_SOCKET:
+            bot._LOCK_SOCKET.close()
+        bot._LOCK_SOCKET = None
+
+
 def test_parse_subjects():
     # роль выбрана кнопкой — в тексте только @username/chat_id, без слова роли
     assert bot.parse_subjects("@Ivan, @petr_99  12345") == ["ivan", "petr_99", "12345"]
