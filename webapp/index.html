@@ -202,24 +202,53 @@ function render() {
   else if (TAB === "status") renderStatus(view);
 }
 
+async function showLogin() {
+  // Браузерный режим: кнопка «Войти через Telegram» (Login Widget).
+  let cfg = {};
+  try { cfg = await (await fetch("/api/config")).json(); } catch (e) {}
+  const view = document.getElementById("view");
+  document.getElementById("subtitle").textContent = "Вход";
+  if (!cfg.bot_username) {
+    view.innerHTML = `<div class="empty">Вход не настроен (нет имени бота). Сообщите администратору.</div>`;
+    return;
+  }
+  view.innerHTML = `<div class="card" style="text-align:center">
+      <p>Войдите через Telegram, чтобы продолжить.</p>
+      <div id="tglogin"></div>
+    </div>`;
+  const s = document.createElement("script");
+  s.async = true;
+  s.src = "https://telegram.org/js/telegram-widget.js?22";
+  s.setAttribute("data-telegram-login", cfg.bot_username);
+  s.setAttribute("data-size", "large");
+  s.setAttribute("data-userpic", "false");
+  s.setAttribute("data-auth-url", location.origin + "/auth/telegram");
+  s.setAttribute("data-request-access", "write");
+  document.getElementById("tglogin").appendChild(s);
+}
+
 async function init() {
+  const inTelegram = !!(tg && tg.initData);
   if (tg) { tg.ready(); tg.expand(); }
   try {
     ME = await api("/api/me");
   } catch (err) {
-    document.getElementById("subtitle").textContent =
-      tg?.initData ? ("Нет доступа. " + err.message) : "Откройте приложение через Telegram.";
-    return;
+    if (inTelegram) {
+      document.getElementById("subtitle").textContent = "Нет доступа. " + err.message;
+      return;
+    }
+    return showLogin();           // в браузере — предложить вход через Telegram
   }
   const uname = ME.username ? ("@" + ME.username) : ("id " + ME.chat_id);
+  const logout = inTelegram ? "" : ' · <a href="/auth/logout" style="color:var(--link)">выйти</a>';
   if (!ME.role) {
-    document.getElementById("subtitle").textContent =
-      "Доступ не настроен. Сообщите админу: " + uname;
+    document.getElementById("subtitle").innerHTML =
+      "Доступ не настроен. Сообщите админу: " + esc(uname) + logout;
     document.getElementById("view").innerHTML =
       `<div class="empty">Когда админ выдаст доступ — здесь появятся ваши замены.</div>`;
     return;
   }
-  document.getElementById("subtitle").textContent = ROLE_NAME[ME.role] + " · " + uname;
+  document.getElementById("subtitle").innerHTML = ROLE_NAME[ME.role] + " · " + esc(uname) + logout;
   render();
 }
 

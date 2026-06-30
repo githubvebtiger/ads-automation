@@ -77,7 +77,9 @@ python batch_login.py     # все аккаунты с profile_id из accounts.
 | `VK_ROLES_CACHE_TTL` | кэш ролей в боте (с), снижает нагрузку на БД | `5` |
 | `VK_WEBAPP_URL` | публичный HTTPS-адрес Mini App (пусто = веб-интерфейс выкл.) | — |
 | `VK_WEBAPP_PORT` | локальный порт бэкенда Mini App (uvicorn) | `8080` |
-| `VK_WEBAPP_INIT_MAX_AGE` | макс. возраст подписи Telegram initData (с) | `86400` |
+| `VK_WEBAPP_INIT_MAX_AGE` | макс. возраст подписи Telegram (initData/виджет/сессия), с | `86400` |
+| `VK_BOT_USERNAME` | имя бота без `@` — для кнопки «Войти через Telegram» на сайте | — |
+| `VK_WEBAPP_SECRET` | секрет подписи cookie-сессии (по умолчанию — производный от токена) | — |
 
 ### Замер времени входа (`bench_login.py`)
 
@@ -205,6 +207,22 @@ Telegram (отдельных паролей нет).
 Важно: URL Mini App должен быть HTTPS и доступен с телефонов команды; бэкенд при этом
 слушает только `127.0.0.1` — наружу его публикует туннель. Токен бота используется и
 ботом, и веб-приложением (один и тот же файл/переменная).
+
+### Вход через сайт в браузере (Login Widget)
+Тот же адрес работает и как **обычный сайт** (для ПК и любого браузера), вход —
+кнопкой «Log in with Telegram». В Telegram (Mini App) — вход по initData, в браузере —
+по виджету + cookie-сессия; оба сводятся к той же системе ролей.
+
+Нужно один раз:
+1. В **@BotFather**: `/setdomain` → выбрать бота → ввести домен `app.elarapro.com`
+   (без этого виджет входа Telegram не работает).
+2. Указать имя бота для кнопки и перезапустить веб-приложение:
+   ```powershell
+   [Environment]::SetEnvironmentVariable('VK_BOT_USERNAME','имя_бота_без_@','Machine')
+   Stop-ScheduledTask -TaskName AdsWebApp; Start-ScheduledTask -TaskName AdsWebApp
+   ```
+Теперь `https://app.elarapro.com` открывается в браузере: кнопка «Войти через Telegram» →
+после входа ставится сессия (cookie) и видны экраны под роль. Выход — `/auth/logout`.
 
 ### Бэкап и восстановление БД
 БД (`data/ads.db`) — единственный источник правды. Копии кладутся в `data/backups/`.

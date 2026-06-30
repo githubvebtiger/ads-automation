@@ -44,3 +44,40 @@ def test_signature_field_is_ignored():
 def test_missing_or_empty():
     assert webauth.verify_init_data("", TOKEN) is None
     assert webauth.verify_init_data("user=%7B%7D", TOKEN) is None   # нет hash
+
+
+# --- Login Widget (вход через Telegram на сайте) ---
+
+def test_login_widget_valid():
+    payload = webauth.build_login_widget(TOKEN, {"id": 7, "username": "ivan", "first_name": "Ivan"})
+    data = webauth.verify_login_widget(payload, TOKEN)
+    assert data is not None and data["id"] == "7" and data["username"] == "ivan"
+
+
+def test_login_widget_tampered():
+    payload = webauth.build_login_widget(TOKEN, {"id": 7, "username": "ivan"})
+    payload["id"] = "999"                                  # подмена без пересчёта hash
+    assert webauth.verify_login_widget(payload, TOKEN) is None
+
+
+def test_login_widget_wrong_token():
+    payload = webauth.build_login_widget(TOKEN, {"id": 7})
+    assert webauth.verify_login_widget(payload, "999999:OTHER") is None
+
+
+# --- сессии сайта ---
+
+def test_session_round_trip():
+    tok = webauth.make_session({"chat_id": 5, "username": "ivan"}, "secret", now=1000)
+    s = webauth.read_session(tok, "secret", max_age_sec=100, now=1050)
+    assert s["chat_id"] == 5 and s["username"] == "ivan"
+
+
+def test_session_expired():
+    tok = webauth.make_session({"chat_id": 5}, "secret", now=1000)
+    assert webauth.read_session(tok, "secret", max_age_sec=100, now=2000) is None
+
+
+def test_session_tampered():
+    tok = webauth.make_session({"chat_id": 5}, "secret", now=1000)
+    assert webauth.read_session(tok + "x", "secret") is None

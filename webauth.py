@@ -13,6 +13,7 @@ Telegram при открытии Mini App передаёт строку initData
 Модуль без сторонних зависимостей (stdlib), поэтому тестируется без сети/FastAPI.
 """
 
+import base64
 import hashlib
 import hmac
 import json
@@ -71,6 +72,63 @@ def verify_init_data(init_data: str, bot_token: str,
     return data
 
 
+def verify_login_widget(data: dict, bot_token: str, max_age_sec: int = 86400) -> dict | None:
+    """Проверка данных от Telegram Login Widget («Войти через Telegram» на САЙТЕ).
+
+    ВАЖНО: схема подписи ОТЛИЧАЕТСЯ от Mini App initData —
+        secret_key = SHA256(<bot_token>)            (не HMAC(WebAppData, token))
+        hash       = HMAC_SHA256(key=secret_key, message=data_check_string)
+    data_check_string — поля (кроме hash), отсортированные, склеенные "k=v" через \\n.
+    Возвращает data (с id/username/...), если подпись валидна и не просрочена, иначе None.
+    """
+    if not data or not bot_token or not data.get("hash"):
+        return None
+    received = data["hash"]
+    pairs = [(k, str(v)) for k, v in data.items() if k != "hash"]
+    check = "\n".join(sorted(f"{k}={v}" for k, v in pairs))
+    secret = hashlib.sha256(bot_token.encode()).digest()
+    calc = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(calc, received):
+        return None
+    if max_age_sec:
+        try:
+            auth_date = int(data.get("auth_date", "0"))
+        except (ValueError, TypeError):
+            return None
+        if auth_date <= 0 or (time.time() - auth_date) > max_age_sec:
+            return None
+    return data
+
+
+def make_session(payload: dict, secret: str, now: int | None = None) -> str:
+    """Подписанный токен сессии (для cookie сайта): base64(json).hmac."""
+    payload = dict(payload)
+    payload["ts"] = int(now if now is not None else time.time())
+    body = base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode()).decode()
+    sig = hmac.new(secret.encode(), body.encode(), hashlib.sha256).hexdigest()
+    return f"{body}.{sig}"
+
+
+def read_session(token: str, secret: str, max_age_sec: int = 86400,
+                 now: int | None = None) -> dict | None:
+    """Проверяет токен сессии. Возвращает payload (с chat_id/username) или None."""
+    if not token or "." not in token:
+        return None
+    body, _, sig = token.partition(".")
+    expect = hmac.new(secret.encode(), body.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expect, sig):
+        return None
+    try:
+        data = json.loads(base64.urlsafe_b64decode(body.encode()))
+    except (ValueError, TypeError):
+        return None
+    if max_age_sec:
+        ts = data.get("ts", 0)
+        if (int(now if now is not None else time.time()) - ts) > max_age_sec:
+            return None
+    return data
+
+
 def build_init_data(bot_token: str, user: dict, auth_date: int | None = None,
                     extra: dict | None = None) -> str:
     """Собирает ПОДПИСАННУЮ строку initData (для тестов/отладки, не для прода)."""
@@ -83,3 +141,13 @@ def build_init_data(bot_token: str, user: dict, auth_date: int | None = None,
     h = hmac.new(secret_key, _data_check_string(pairs).encode(), hashlib.sha256).hexdigest()
     from urllib.parse import urlencode
     return urlencode(fields) + "&hash=" + h
+
+
+def build_login_widget(bot_token: str, data: dict, auth_date: int | None = None) -> dict:
+    """Собирает ПОДПИСАННЫЙ payload Login Widget (для тестов/отладки)."""
+    fields = {k: str(v) for k, v in data.items() if k != "hash"}
+    fields.setdefault("auth_date", str(auth_date if auth_date is not None else int(time.time())))
+    check = "\n".join(sorted(f"{k}={v}" for k, v in fields.items()))
+    secret = hashlib.sha256(bot_token.encode()).digest()
+    fields["hash"] = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+    return fields

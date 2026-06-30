@@ -11,10 +11,11 @@
     uvicorn webapp:app --host 127.0.0.1 --port 8080
 """
 
+import hashlib
 import os
 
-from fastapi import Depends, FastAPI, Header, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -26,6 +27,9 @@ import webauth
 
 WEBAPP_DIR = Path(__file__).parent / "webapp"
 INIT_MAX_AGE = int(os.environ.get("VK_WEBAPP_INIT_MAX_AGE", "86400"))
+# Имя бота без @ — для кнопки «Войти через Telegram» на сайте.
+BOT_USERNAME = os.environ.get("VK_BOT_USERNAME", "").lstrip("@")
+COOKIE = "session"
 
 app = FastAPI(title="ads-automation webapp")
 
@@ -38,17 +42,36 @@ def _bot_token() -> str:
     return _token_cache["v"]
 
 
-def current_user(x_telegram_init_data: str = Header(default="", alias="X-Telegram-Init-Data")) -> dict:
-    """Зависимость: проверяет подпись Telegram и возвращает {chat_id, username, role}."""
-    data = webauth.verify_init_data(x_telegram_init_data, _bot_token(), INIT_MAX_AGE)
-    if not data or not data.get("user"):
-        raise HTTPException(status_code=401, detail="Недействительные данные Telegram.")
-    user = data["user"]
-    chat_id = user.get("id")
-    username = user.get("username")
-    bot._remember_contact(chat_id, username)          # @username → chat_id (для уведомлений)
-    role = bot._role(chat_id, username)
-    return {"chat_id": chat_id, "username": username, "role": role}
+def _session_secret() -> str:
+    """Секрет для подписи cookie-сессии. Отдельный VK_WEBAPP_SECRET или производный
+    от токена бота (ротация токена обнулит сессии — это ок)."""
+    return os.environ.get("VK_WEBAPP_SECRET") or hashlib.sha256(
+        ("sess:" + _bot_token()).encode()).hexdigest()
+
+
+def _user(chat_id, username) -> dict:
+    """Единая точка: запоминаем контакт и считаем роль СВЕЖЕЙ (роли могут меняться)."""
+    bot._remember_contact(chat_id, username)
+    return {"chat_id": chat_id, "username": username,
+            "role": bot._role(chat_id, username)}
+
+
+def current_user(request: Request,
+                 x_telegram_init_data: str = Header(default="", alias="X-Telegram-Init-Data")) -> dict:
+    """Аутентификация двумя путями:
+    1) Mini App внутри Telegram — подпись initData в заголовке;
+    2) сайт в браузере — cookie-сессия, выданная после входа через Login Widget."""
+    if x_telegram_init_data:
+        data = webauth.verify_init_data(x_telegram_init_data, _bot_token(), INIT_MAX_AGE)
+        if data and data.get("user"):
+            u = data["user"]
+            return _user(u.get("id"), u.get("username"))
+    tok = request.cookies.get(COOKIE)
+    if tok:
+        s = webauth.read_session(tok, _session_secret(), INIT_MAX_AGE)
+        if s:
+            return _user(s.get("chat_id"), s.get("username"))
+    raise HTTPException(status_code=401, detail="Не авторизовано.")
 
 
 def require(*roles):
@@ -79,6 +102,37 @@ class FulfillBody(BaseModel):
 def _acc_view(a: dict) -> dict:
     st = a.get("status")
     return {"name": a.get("name"), "status": st, "label": bot.status_label(st)}
+
+
+@app.get("/api/config")
+def api_config():
+    """Публичная конфигурация для фронтенда (имя бота для кнопки входа)."""
+    return {"bot_username": BOT_USERNAME}
+
+
+@app.get("/auth/telegram")
+def auth_telegram(request: Request):
+    """Цель редиректа Telegram Login Widget: проверяем подпись, ставим cookie-сессию."""
+    params = dict(request.query_params)
+    data = webauth.verify_login_widget(params, _bot_token(), INIT_MAX_AGE)
+    if not data:
+        raise HTTPException(status_code=401, detail="Ошибка входа через Telegram.")
+    chat_id = data.get("id")
+    username = data.get("username")
+    bot._remember_contact(chat_id, username)
+    tok = webauth.make_session({"chat_id": int(chat_id), "username": username},
+                               _session_secret())
+    resp = RedirectResponse("/", status_code=302)
+    resp.set_cookie(COOKIE, tok, max_age=INIT_MAX_AGE, httponly=True,
+                    secure=True, samesite="lax")
+    return resp
+
+
+@app.get("/auth/logout")
+def auth_logout():
+    resp = RedirectResponse("/", status_code=302)
+    resp.delete_cookie(COOKIE)
+    return resp
 
 
 @app.get("/api/me")

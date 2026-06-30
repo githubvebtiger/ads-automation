@@ -24,7 +24,8 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setattr(bot, "ISSUERS_FILE", tmp_path / "noiss.txt")
     monkeypatch.setattr(bot, "USERS_FILE", tmp_path / "nousr.txt")
     monkeypatch.setattr(webapp, "_bot_token", lambda: TOKEN)
-    return TestClient(webapp.app)
+    # https base_url, иначе Secure-cookie сессии не сохранится в тест-клиенте
+    return TestClient(webapp.app, base_url="https://testserver")
 
 
 def _hdr(user):
@@ -47,6 +48,30 @@ def test_me_returns_role(client):
 
 def test_no_initdata_is_401(client):
     assert client.get("/api/me").status_code == 401
+
+
+def test_login_widget_sets_session_then_me_works(client):
+    with db.connect() as c:
+        db.set_role(c, "555", "issuer")
+    payload = webauth.build_login_widget(TOKEN, {"id": 555, "username": "ivan"})
+    r = client.get("/auth/telegram", params=payload, follow_redirects=False)
+    assert r.status_code == 302                         # вход принят, редирект на /
+    me = client.get("/api/me")                          # cookie уходит автоматически
+    assert me.status_code == 200 and me.json()["role"] == "issuer"
+    client.get("/auth/logout")
+    assert client.get("/api/me").status_code == 401     # после выхода — снова нужен вход
+
+
+def test_bad_login_widget_rejected(client):
+    payload = webauth.build_login_widget(TOKEN, {"id": 555})
+    payload["hash"] = "deadbeef"
+    assert client.get("/auth/telegram", params=payload,
+                      follow_redirects=False).status_code == 401
+
+
+def test_config_returns_bot_username(client, monkeypatch):
+    monkeypatch.setattr(webapp, "BOT_USERNAME", "zamenaakkovbot")
+    assert client.get("/api/config").json()["bot_username"] == "zamenaakkovbot"
 
 
 def test_request_and_board_flow(client):
