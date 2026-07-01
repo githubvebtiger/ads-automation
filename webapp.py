@@ -119,6 +119,7 @@ def _acc_view(a: dict) -> dict:
         "attempts": a.get("attempts") or 0,
         "action": (a.get("action") or "").strip(),
         "has_creds": bool((a.get("vk_login") or "").strip()),
+        "updated_at": a.get("updated_at") or "",
     }
 
 
