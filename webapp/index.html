@@ -277,7 +277,7 @@ function mountTable(mount, rows, reload) {
     const act = a.status === "requested" ? '<button class="btn sm" data-give="' + esc(a.name) + '">Выдать</button>'
       : (a.cls === "problem" ? '<button class="btn sm" data-retry="' + esc(a.name) + '">Повторить</button>' : "");
     let r = '<tr class="' + (on ? "sel" : "") + '">' + cbxCell(on, a.name) +
-      '<td class="nm">' + esc(a.name) + '</td><td>' + chip(a.cls, a.label) + '</td>' +
+      '<td class="nm" data-open="' + esc(a.name) + '" style="cursor:pointer">' + esc(a.name) + '</td><td>' + chip(a.cls, a.label) + '</td>' +
       '<td class="sub">' + (a.requested_by ? esc(a.requested_by) : "—") + '</td>' +
       '<td class="sub">' + esc(ago(a.updated_at)) + '</td>' +
       '<td class="act">' + act + '</td></tr>';
@@ -298,7 +298,40 @@ function mountTable(mount, rows, reload) {
   mount.querySelectorAll("[data-sel]").forEach(e => e.onclick = () => { const n = e.dataset.sel; SEL.has(n) ? SEL.delete(n) : SEL.add(n); rr(); });
   mount.querySelectorAll("[data-retry]").forEach(e => e.onclick = () => retry([e.dataset.retry], e, reload));
   mount.querySelectorAll("[data-give]").forEach(e => e.onclick = () => { EDIT = EDIT === e.dataset.give ? null : e.dataset.give; rr(); });
+  mount.querySelectorAll("[data-open]").forEach(e => e.onclick = () => openAccount(e.dataset.open));
   wireGiveRows(mount, reload, rr);
+}
+
+// --- карточка аккаунта: история замен (дровер) -------------------------------
+function fmtDate(iso) { if (!iso) return ""; const t = Date.parse(iso); if (isNaN(t)) return "";
+  return new Date(t).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }); }
+function replCard(r, num) {
+  const res = (r.result === "logged_in" || r.result === "already_logged_in")
+    ? '<span class="chip ok"><span class="dot"></span>вошёл</span>'
+    : (r.result === "cancelled" ? '<span class="chip deleted">отменена</span>' : '<span class="chip wait"><span class="dot"></span>в процессе</span>');
+  const line = (label, val) => val ? '<div class="sub" style="margin:3px 0">' + label + ': ' + esc(val) + '</div>' : "";
+  return '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">' +
+    '<b>Замена #' + num + '</b>' + res + '</div>' +
+    line("запрошена", fmtDate(r.requested_at) + (r.requested_by ? " · от " + r.requested_by : "")) +
+    line("выданы креды", fmtDate(r.fulfilled_at)) +
+    line("завершена", fmtDate(r.finished_at)) + '</div>';
+}
+async function openAccount(name) {
+  const o = document.createElement("div"); o.className = "over";
+  o.innerHTML = '<div class="panel"><button class="btn link close">' + ic("x", 16) + '</button>' +
+    '<h3>' + esc(name) + '</h3><div id="det" class="sub">Загрузка…</div></div>';
+  o.onclick = (e) => { if (e.target === o) o.remove(); };
+  o.querySelector(".close").onclick = () => o.remove();
+  document.body.appendChild(o);
+  let d; try { d = await api("/api/replacements?name=" + encodeURIComponent(name)); }
+  catch (e) { o.querySelector("#det").textContent = e.message; return; }
+  const acc = d.account;
+  let h = acc ? '<div style="margin:8px 0 18px">' + chip(acc.cls, acc.label) +
+    (acc.requested_by ? ' <span class="sub">· ' + esc(acc.requested_by) + '</span>' : "") + '</div>' : "";
+  h += '<div class="h2" style="margin-top:0">История замен</div>';
+  h += d.items.length ? d.items.map((r, i) => replCard(r, d.items.length - i)).join("")
+                      : '<div class="empty">Замен ещё не было.</div>';
+  o.querySelector("#det").innerHTML = h;
 }
 function giveRow(name, cols) {
   return '<tr data-giverow="' + esc(name) + '"><td colspan="' + cols + '" style="background:var(--accent-bg)">' +

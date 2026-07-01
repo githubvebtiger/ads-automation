@@ -59,6 +59,18 @@ CREATE TABLE IF NOT EXISTS contacts (
     username TEXT PRIMARY KEY,     -- @username (нижний регистр, без «@»)
     chat_id  TEXT                  -- его chat_id (узнаём, когда человек пишет боту)
 );
+CREATE TABLE IF NOT EXISTS replacements (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    name           TEXT,           -- профиль, который меняют
+    requested_by   TEXT,           -- кто запросил (для отображения)
+    requested_chat TEXT,           -- chat_id заявителя
+    requested_at   TEXT,           -- когда запрошена
+    fulfilled_at   TEXT,           -- когда выданы креды
+    finished_at    TEXT,           -- когда завершилась (вход/отмена); NULL пока идёт
+    result         TEXT,           -- итог: logged_in / already_logged_in / cancelled
+    updated_at     TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_repl_name ON replacements(name);
 """
 
 # Колонки, добавленные позже (имя, тип) — для миграции старых БД.
@@ -163,6 +175,8 @@ def _set_field(conn, name: str, field: str, value, now: str | None = None) -> No
 
 def set_status(conn, name: str, status: str, now: str | None = None) -> None:
     _set_field(conn, name, "status", status, now)
+    if status in ("logged_in", "already_logged_in"):     # успешный вход завершает замену
+        repl_finish(conn, name, status, now)
 
 
 def set_cloud_id(conn, name: str, cloud_id: str, now: str | None = None) -> None:
@@ -207,6 +221,7 @@ def request_replacement(conn, name: str, requested_by: str | None = None,
         "status='requested', updated_at=? WHERE name=?",
         (requested_by, requested_chat, now, name),
     )
+    repl_start(conn, name, requested_by, requested_chat, now)
     return True
 
 
@@ -218,6 +233,8 @@ def cancel_request(conn, name: str, now: str | None = None) -> int:
         "WHERE name=? AND request='requested'",
         (now or _now(), name),
     )
+    if cur.rowcount:
+        repl_finish(conn, name, "cancelled", now)
     return cur.rowcount
 
 
@@ -317,6 +334,8 @@ def fulfill_request(conn, name: str, vk_login: str, vk_password: str,
         "request=NULL, status='fulfilled', updated_at=? WHERE name=? AND request='requested'",
         (vk_login, vk_password, now, name),
     )
+    if cur.rowcount:
+        repl_fulfilled(conn, name, now)
     return cur.rowcount
 
 
@@ -337,7 +356,59 @@ def queue_replacement(conn, name: str, vk_login: str, vk_password: str,
         "request=NULL, status='fulfilled', updated_at=? WHERE name=?",
         (vk_login, vk_password, now, name),
     )
+    repl_fulfilled(conn, name, now)
     return True
+
+
+# --- журнал замен (одна запись на замену) ------------------------------------
+
+def _repl_open(conn, name: str):
+    """Открытая (незавершённая) замена профиля или None."""
+    return conn.execute(
+        "SELECT * FROM replacements WHERE name=? AND finished_at IS NULL ORDER BY id DESC LIMIT 1",
+        (name,)).fetchone()
+
+
+def repl_start(conn, name: str, requested_by=None, requested_chat=None, now: str | None = None) -> None:
+    """Открывает запись замены (заявка). Если открытая уже есть — не плодим дубли."""
+    if _repl_open(conn, name):
+        return
+    now = now or _now()
+    conn.execute(
+        "INSERT INTO replacements(name, requested_by, requested_chat, requested_at, updated_at) "
+        "VALUES(?,?,?,?,?)", (name, requested_by, requested_chat, now, now))
+
+
+def repl_fulfilled(conn, name: str, now: str | None = None) -> None:
+    """Отмечает выдачу кредов. Если открытой замены нет (проактивная пачка без
+    заявки) — создаёт запись сразу с выдачей."""
+    now = now or _now()
+    r = _repl_open(conn, name)
+    if not r:
+        conn.execute(
+            "INSERT INTO replacements(name, requested_at, fulfilled_at, updated_at) "
+            "VALUES(?,?,?,?)", (name, now, now, now))
+        return
+    conn.execute(
+        "UPDATE replacements SET fulfilled_at=COALESCE(fulfilled_at, ?), updated_at=? WHERE id=?",
+        (now, now, r["id"]))
+
+
+def repl_finish(conn, name: str, result: str, now: str | None = None) -> None:
+    """Завершает открытую замену (успешный вход или отмена)."""
+    r = _repl_open(conn, name)
+    if not r:
+        return
+    now = now or _now()
+    conn.execute(
+        "UPDATE replacements SET finished_at=?, result=?, updated_at=? WHERE id=?",
+        (now, result, now, r["id"]))
+
+
+def replacements_for(conn, name: str) -> list[dict]:
+    """История замен профиля, свежие сверху (по одной записи на замену)."""
+    return [dict(r) for r in conn.execute(
+        "SELECT * FROM replacements WHERE name=? ORDER BY id DESC", (name,)).fetchall()]
 
 
 def accounts_needing_login(conn) -> list[dict]:

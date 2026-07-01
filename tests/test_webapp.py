@@ -224,6 +224,24 @@ def test_roles_crud_admin_only(client):
     assert not any(i["subject"] == "ivan" for i in roles2["items"])
 
 
+def test_replacements_history_endpoint(client):
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        db.request_replacement(c, "vk-h", requested_by="ivan", requested_chat="5")
+        db.fulfill_request(c, "vk-h", "+79990000000", "p")
+        db.set_status(c, "vk-h", "logged_in")
+    r = client.get("/api/replacements", params={"name": "vk-h"}, headers=_hdr({"id": 777}))
+    assert r.status_code == 200
+    body = r.json()
+    assert body["items"] and body["items"][0]["result"] == "logged_in"
+    assert body["items"][0]["fulfilled_at"] and body["items"][0]["result_label"]
+    # сотрудник не имеет доступа к истории
+    with db.connect() as c:
+        db.set_role(c, "555", "user")
+    assert client.get("/api/replacements", params={"name": "vk-h"},
+                      headers=_hdr({"id": 555})).status_code == 403
+
+
 def test_roles_set_rejects_garbage(client):
     with db.connect() as c:
         db.set_role(c, "555", "admin")

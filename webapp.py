@@ -266,6 +266,27 @@ def api_accounts(u: dict = Depends(require("admin", "issuer"))):
     return {"items": [_acc_view(a) for a in accs]}
 
 
+@app.get("/api/replacements")
+def api_replacements(name: str = "", u: dict = Depends(require("admin", "issuer"))):
+    """История замен профиля — по одной записи на замену (для карточки аккаунта)."""
+    name = (name or "").strip()
+    with db.connect() as conn:
+        acc = db.get_account(conn, name)
+        items = db.replacements_for(conn, name)
+    return {
+        "name": name,
+        "account": _acc_view(acc) if acc else None,
+        "items": [{
+            "requested_by": r.get("requested_by") or "",
+            "requested_at": r.get("requested_at") or "",
+            "fulfilled_at": r.get("fulfilled_at") or "",
+            "finished_at": r.get("finished_at") or "",
+            "result": r.get("result") or "",
+            "result_label": bot.status_label(r.get("result")) if r.get("result") else "",
+        } for r in items],
+    }
+
+
 @app.post("/api/retry")
 def api_retry(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
     """Повторить вход для упавших: сброс в 'created' + обнуление попыток (как
