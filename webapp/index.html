@@ -36,9 +36,15 @@
                font: inherit; font-size: 14px; padding: 8px 12px 10px; cursor: pointer; white-space: nowrap; }
   nav button.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
   main { padding: 16px 18px; }
-  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .03em; color: var(--muted);
-       font-weight: 600; margin: 22px 2px 10px; }
+  h2 { font-size: 13px; color: var(--muted); font-weight: 500; margin: 22px 2px 10px; }
   h2:first-child { margin-top: 4px; }
+  .fulfill { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .fulfill button { width: 100%; }
+  .acc { background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
+         padding: 9px 12px; margin-bottom: 8px; }
+  .acc-name { font-weight: 600; word-break: break-all; }
+  .acc-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 3px; }
+  .acc-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
   .card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
           padding: 12px 14px; margin-bottom: 10px; }
   .row { display: flex; align-items: center; gap: 10px; }
@@ -238,7 +244,7 @@ async function renderQueue(view, silent) {
     const card = el(`<div class="card">
       <div class="row"><span class="name grow">${esc(it.name)}</span><span class="muted">от ${esc(it.requested_by)}</span></div>
       <div style="height:8px"></div>
-      <div class="inline">
+      <div class="fulfill">
         <input class="lg" placeholder="логин"><input class="pw" placeholder="пароль">
         <button class="btn sm">Выдать</button>
         <button class="btn sm danger cancel">Отмена</button>
@@ -269,9 +275,10 @@ async function renderQueue(view, silent) {
   const rw = view.querySelector("#probWrap");
   if (!problems.length) rw.innerHTML = `<div class="empty">Проблемных аккаунтов нет.</div>`;
   else problems.forEach(a => {
-    const card = el(`<div class="card"><div class="row">
-      <span class="name grow">${esc(a.name)}</span>${chip("problem", a.label)}
-      <button class="btn sm ghost">Повторить</button></div></div>`);
+    const card = el(`<div class="acc">
+      <div class="acc-name">${esc(a.name)}</div>
+      <div class="acc-meta"><span class="muted">${esc(a.status || "")}</span>
+        <span class="acc-actions">${chip("problem", a.label)}<button class="btn sm ghost">Повторить</button></span></div></div>`);
     card.querySelector("button").onclick = (e) => retry([a.name], e.target, () => card.remove());
     rw.appendChild(card);
   });
@@ -337,9 +344,10 @@ async function renderAccounts(view) {
       const extra = a.attempts ? ` · попыток ${a.attempts}` : "";
       const act = a.action ? ` · ${esc(a.action)}` : "";
       const btn = a.cls === "problem" ? `<button class="btn sm ghost" data-n="${esc(a.name)}">Повторить</button>` : "";
-      return `<div class="card"><div class="row">
-        <div class="grow"><span class="name">${esc(a.name)}</span><div class="muted">${esc(a.status || "—")}${extra}${act}</div></div>
-        ${chip(a.cls, a.label)}${btn}</div></div>`;
+      return `<div class="acc">
+        <div class="acc-name">${esc(a.name)}</div>
+        <div class="acc-meta"><span class="muted">${esc(a.status || "—")}${extra}${act}</span>
+          <span class="acc-actions">${chip(a.cls, a.label)}${btn}</span></div></div>`;
     }).join("");
     box.querySelectorAll("button[data-n]").forEach(b =>
       b.onclick = () => retry([b.dataset.n], b, () => renderAccounts(view)));
