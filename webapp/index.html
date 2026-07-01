@@ -193,7 +193,7 @@ function shell() {
   const nav = secs.map(s => '<a data-sec="' + s.id + '" class="' + (SECTION === s.id ? "on" : "") + '">' + ic(s.icon) + '<span>' + s.label + '</span><span class="cnt" data-cnt="' + s.id + '" style="display:none"></span></a>').join("");
   root.innerHTML =
     '<div class="app"><div class="side">' +
-      '<div class="brand"><div class="logo">z</div><b>Замены</b></div>' +
+      '<div class="brand"><div class="logo">' + ic("refresh", 16) + '</div><b>Замены</b></div>' +
       '<div class="nav">' + nav + '</div>' +
       '<div class="foot">' + (ME.username ? "@" + esc(ME.username) : "id " + esc(ME.chat_id)) + ' · ' + ROLE_NAME[ME.role] + logoutLink() + '</div>' +
     '</div><div class="main">' +
@@ -571,7 +571,7 @@ async function showLogin() {
   root.innerHTML =
     '<div style="max-width:340px;margin:12vh auto 0;padding:0 16px">' +
       '<div class="card" style="text-align:center;padding:28px 22px">' +
-        '<div class="logo" style="width:46px;height:46px;border-radius:13px;font-size:22px;margin:0 auto 16px">z</div>' +
+        '<div class="logo" style="width:46px;height:46px;border-radius:13px;margin:0 auto 16px">' + ic("refresh", 24) + '</div>' +
         '<div style="font-weight:600;font-size:18px;margin-bottom:18px">Замены аккаунтов</div>' +
         '<div id="tglogin" style="display:flex;justify-content:center;min-height:44px"></div>' +
         '<div class="sub" style="margin-top:16px">Нет доступа? <a href="' + botUrl + '" target="_blank" rel="noopener" style="color:var(--accent)">Написать боту</a></div>' +
