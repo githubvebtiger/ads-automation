@@ -99,9 +99,27 @@ class FulfillBody(BaseModel):
     items: list[FulfillItem]
 
 
+class NamesBody(BaseModel):
+    names: list[str] = []           # имена профилей (для повтора/отмены)
+
+
+class RoleBody(BaseModel):
+    subject: str = ""               # @username или chat_id
+    role: str = ""                  # admin | issuer | user
+
+
 def _acc_view(a: dict) -> dict:
     st = a.get("status")
-    return {"name": a.get("name"), "status": st, "label": bot.status_label(st)}
+    return {
+        "name": a.get("name"),
+        "status": st,
+        "label": bot.status_label(st),
+        "cls": bot._status_class(st),           # ok | wait | problem | deleted — для цвета
+        "requested_by": a.get("requested_by") or "",
+        "attempts": a.get("attempts") or 0,
+        "action": (a.get("action") or "").strip(),
+        "has_creds": bool((a.get("vk_login") or "").strip()),
+    }
 
 
 @app.get("/api/config")
@@ -187,6 +205,24 @@ def api_fulfill(body: FulfillBody, u: dict = Depends(require("admin", "issuer"))
     return {"done": done, "missing": missing}
 
 
+@app.post("/api/replace")
+def api_replace(body: FulfillBody, u: dict = Depends(require("admin", "issuer"))):
+    """Пакетная замена: вставили список `имя логин:пароль` — все встают в очередь
+    на пересоздание+вход СРАЗУ, даже без предварительной заявки от сотрудника."""
+    done, bad = [], []
+    with db.connect() as conn:
+        for it in body.items:
+            name = (it.name or "").strip()
+            pwd = (it.password or "").strip()
+            login = bot._vk_login_form((it.login or "").strip())
+            if name and login and pwd:
+                db.queue_replacement(conn, name, login, pwd)
+                done.append(name)
+            else:
+                bad.append(name or "(без имени)")
+    return {"done": done, "bad": bad}
+
+
 @app.get("/api/status")
 def api_status(u: dict = Depends(require("admin", "issuer"))):
     """Сводка по всем аккаунтам (счётчики по статусам)."""
@@ -201,6 +237,93 @@ def api_status(u: dict = Depends(require("admin", "issuer"))):
         "by_status": [{"status": s, "label": bot.status_label(s), "count": n}
                       for s, n in by.most_common()],
     }
+
+
+@app.get("/api/accounts")
+def api_accounts(u: dict = Depends(require("admin", "issuer"))):
+    """Все аккаунты со статусами — для вкладки «Аккаунты» и очереди проблем.
+    Поиск/фильтр делает фронтенд (набор небольшой)."""
+    with db.connect() as conn:
+        accs = db.list_accounts(conn)
+    return {"items": [_acc_view(a) for a in accs]}
+
+
+@app.post("/api/retry")
+def api_retry(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
+    """Повторить вход для упавших: сброс в 'created' + обнуление попыток (как
+    retry_failed.py). Разрешаем только для проблемных статусов, чтобы не сбить
+    аккаунт в работе."""
+    retried, skipped = [], []
+    with db.connect() as conn:
+        for n in body.names:
+            n = (n or "").strip()
+            if not n:
+                continue
+            acc = db.get_account(conn, n)
+            if not acc or bot._status_class(acc.get("status")) != "problem":
+                skipped.append(n)
+                continue
+            db.set_status(conn, n, "created")
+            db.reset_attempts(conn, n)
+            retried.append(n)
+    return {"retried": retried, "skipped": skipped}
+
+
+@app.post("/api/cancel")
+def api_cancel(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
+    """Отменить пендинг-заявку на замену (снимает request, ставит cancelled)."""
+    cancelled = []
+    with db.connect() as conn:
+        for n in body.names:
+            n = (n or "").strip()
+            if n and db.cancel_request(conn, n):
+                cancelled.append(n)
+    return {"cancelled": cancelled}
+
+
+# --- доступы (роли) — только админ; та же логика, что в боте ------------------
+
+def _owners() -> set:
+    return {str(o) for o in bot.owner_ids()}
+
+
+@app.get("/api/roles")
+def api_roles(u: dict = Depends(require("admin"))):
+    """Текущие доступы: защищённые владельцы + выданные роли (кроме владельцев)."""
+    owners = _owners()
+    dbr = bot._db_roles()
+    items = []
+    for r in ("admin", "issuer", "user"):
+        for subj in sorted(dbr[r] - owners):
+            items.append({"subject": subj, "display": bot._fmt_subject(subj),
+                          "role": r, "role_title": bot.ROLE_TITLES[r]})
+    return {"owners": sorted(owners), "items": items,
+            "role_titles": bot.ROLE_TITLES}
+
+
+@app.post("/api/roles/set")
+def api_roles_set(body: RoleBody, u: dict = Depends(require("admin"))):
+    """Выдать/сменить роль по @username или chat_id (защита владельцев внутри)."""
+    subj_raw = (body.subject or "").strip()
+    if not bot._looks_like_subject(subj_raw):
+        raise HTTPException(status_code=400, detail="Впишите @username или chat_id.")
+    if body.role not in ("admin", "issuer", "user"):
+        raise HTTPException(status_code=400, detail="Неизвестная роль.")
+    subj = bot._norm_subject(subj_raw)
+    applied, protected = bot._apply_role_changes([(subj, body.role)], _owners())
+    bot._roles_cache_clear()
+    return {"applied": applied, "protected": protected}
+
+
+@app.post("/api/roles/remove")
+def api_roles_remove(body: RoleBody, u: dict = Depends(require("admin"))):
+    """Снять доступ (полный отзыв обеих идентичностей)."""
+    subj = bot._norm_subject(body.subject)
+    if not subj:
+        raise HTTPException(status_code=400, detail="Не указан пользователь.")
+    applied, protected = bot._apply_role_changes([(subj, "off")], _owners())
+    bot._roles_cache_clear()
+    return {"applied": applied, "protected": protected}
 
 
 # --- статика (фронтенд Mini App) ----------------------------------------------

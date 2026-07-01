@@ -106,3 +106,109 @@ def test_fulfill_sets_replace_action(client):
     with db.connect() as c:
         acc = db.get_account(c, "vk-9")
     assert acc["action"] == "replace" and acc["vk_login"] == "+79990000000"
+
+
+def test_replace_batch_without_prior_request(client):
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+    # ни одной заявки заранее — прямая пакетная замена всё равно ставит в очередь
+    r = client.post("/api/replace", headers=_hdr({"id": 777}), json={"items": [
+        {"name": "vk-a", "login": "79990000000", "password": "p1"},
+        {"name": "vk-b", "login": "79991112222", "password": "p2"},
+    ]})
+    assert r.status_code == 200 and r.json()["done"] == ["vk-a", "vk-b"]
+    with db.connect() as c:
+        a, b = db.get_account(c, "vk-a"), db.get_account(c, "vk-b")
+    assert a["action"] == "replace" and a["vk_login"] == "+79990000000" and a["status"] == "fulfilled"
+    assert b["action"] == "replace" and b["vk_password"] == "p2"
+
+
+def test_replace_skips_incomplete_lines(client):
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+    r = client.post("/api/replace", headers=_hdr({"id": 777}), json={"items": [
+        {"name": "vk-ok", "login": "79990000000", "password": "p"},
+        {"name": "vk-nopass", "login": "79991112222", "password": ""},
+    ]})
+    body = r.json()
+    assert body["done"] == ["vk-ok"] and "vk-nopass" in body["bad"]
+
+
+def test_replace_requires_issuer_or_admin(client):
+    with db.connect() as c:
+        db.set_role(c, "555", "user")
+    assert client.post("/api/replace", headers=_hdr({"id": 555}),
+                       json={"items": [{"name": "vk-x", "login": "7999", "password": "p"}]}
+                       ).status_code == 403
+
+
+def test_accounts_list_requires_role(client):
+    with db.connect() as c:
+        db.set_role(c, "555", "user")
+        db.request_replacement(c, "vk-1")
+        db.set_status(c, "vk-1", "failed")
+    # сотрудник не видит общий список
+    assert client.get("/api/accounts", headers=_hdr({"id": 555})).status_code == 403
+    # выдающему — можно, и статус классифицирован
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+    r = client.get("/api/accounts", headers=_hdr({"id": 777}))
+    assert r.status_code == 200
+    item = next(i for i in r.json()["items"] if i["name"] == "vk-1")
+    assert item["cls"] == "problem" and item["label"]
+
+
+def test_retry_only_problem_status(client):
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        db.request_replacement(c, "vk-bad")
+        db.set_status(c, "vk-bad", "failed")
+        db.increment_attempts(c, "vk-bad")
+        db.request_replacement(c, "vk-ok")            # requested → не проблема
+    r = client.post("/api/retry", json={"names": ["vk-bad", "vk-ok"]},
+                    headers=_hdr({"id": 777}))
+    body = r.json()
+    assert body["retried"] == ["vk-bad"] and "vk-ok" in body["skipped"]
+    with db.connect() as c:
+        acc = db.get_account(c, "vk-bad")
+    assert acc["status"] == "created" and (acc["attempts"] or 0) == 0
+
+
+def test_cancel_request(client):
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        db.request_replacement(c, "vk-cancel")
+    r = client.post("/api/cancel", json={"names": ["vk-cancel"]}, headers=_hdr({"id": 777}))
+    assert r.json()["cancelled"] == ["vk-cancel"]
+    with db.connect() as c:
+        acc = db.get_account(c, "vk-cancel")
+    assert acc["status"] == "cancelled" and not acc["request"]
+
+
+def test_roles_crud_admin_only(client):
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+        db.set_role(c, "777", "issuer")
+    admin = _hdr({"id": 555, "username": "boss"})
+    # выдающий не имеет доступа к управлению ролями
+    assert client.get("/api/roles", headers=_hdr({"id": 777})).status_code == 403
+    # выдать по @username
+    r = client.post("/api/roles/set", json={"subject": "@ivan", "role": "user"}, headers=admin)
+    assert r.status_code == 200 and r.json()["applied"]
+    roles = client.get("/api/roles", headers=admin).json()
+    assert any(i["subject"] == "ivan" and i["role"] == "user" for i in roles["items"])
+    # убрать
+    rm = client.post("/api/roles/remove", json={"subject": "@ivan"}, headers=admin)
+    assert rm.status_code == 200
+    roles2 = client.get("/api/roles", headers=admin).json()
+    assert not any(i["subject"] == "ivan" for i in roles2["items"])
+
+
+def test_roles_set_rejects_garbage(client):
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+    admin = _hdr({"id": 555})
+    assert client.post("/api/roles/set", json={"subject": "!!!", "role": "user"},
+                       headers=admin).status_code == 400
+    assert client.post("/api/roles/set", json={"subject": "@ivan", "role": "king"},
+                       headers=admin).status_code == 400

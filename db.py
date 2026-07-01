@@ -320,6 +320,26 @@ def fulfill_request(conn, name: str, vk_login: str, vk_password: str,
     return cur.rowcount
 
 
+def queue_replacement(conn, name: str, vk_login: str, vk_password: str,
+                      now: str | None = None) -> bool:
+    """Прямая пакетная замена: вписывает креды и ставит action='replace' СРАЗУ,
+    без требования заранее созданной заявки (в отличие от fulfill_request).
+    Создаёт строку, если её нет. Существующие requested_by/requested_chat не трогает
+    — если заявка была, сотрудник получит уведомление как обычно.
+    Пустое имя игнорируется (возвращает False)."""
+    name = (name or "").strip()
+    if not name:
+        return False
+    now = now or _now()
+    conn.execute("INSERT OR IGNORE INTO accounts (name, updated_at) VALUES (?, ?)", (name, now))
+    conn.execute(
+        "UPDATE accounts SET vk_login=?, vk_password=?, action='replace', "
+        "request=NULL, status='fulfilled', updated_at=? WHERE name=?",
+        (vk_login, vk_password, now, name),
+    )
+    return True
+
+
 def accounts_needing_login(conn) -> list[dict]:
     """Профили, пересозданные/созданные, но ещё не залогиненные (кандидаты на вход)."""
     placeholders = ",".join("?" * len(NEEDS_LOGIN_STATUSES))
