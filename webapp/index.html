@@ -569,19 +569,13 @@ async function showLogin() {
   if (!cfg.bot_username) { root.innerHTML = '<div class="empty">Вход не настроен (нет имени бота). Сообщите администратору.</div>'; return; }
   const botUrl = "https://t.me/" + cfg.bot_username;
   root.innerHTML =
-    '<div style="max-width:384px;margin:8vh auto 0;padding:0 16px">' +
-      '<div class="card" style="text-align:center;padding:26px 22px">' +
-        '<div class="logo" style="width:46px;height:46px;border-radius:13px;font-size:22px;margin:0 auto 14px">z</div>' +
-        '<div style="font-weight:600;font-size:18px">Замены аккаунтов</div>' +
-        '<div class="sub" style="margin:6px 0 20px">Кабинет для заявок на замену, выдачи и статусов. Вход по вашему Telegram — без пароля.</div>' +
+    '<div style="max-width:340px;margin:12vh auto 0;padding:0 16px">' +
+      '<div class="card" style="text-align:center;padding:28px 22px">' +
+        '<div class="logo" style="width:46px;height:46px;border-radius:13px;font-size:22px;margin:0 auto 16px">z</div>' +
+        '<div style="font-weight:600;font-size:18px;margin-bottom:18px">Замены аккаунтов</div>' +
         '<div id="tglogin" style="display:flex;justify-content:center;min-height:44px"></div>' +
-        '<div style="background:var(--accent-bg);border-radius:10px;padding:12px 14px;text-align:left;margin-top:20px">' +
-          '<div style="font-weight:500;margin-bottom:4px">Нет доступа?</div>' +
-          '<div class="sub">Доступ выдаёт админ через бота. Откройте бота, нажмите <b style="color:var(--text)">Старт</b> и сообщите свой @username — вас добавят.</div>' +
-          '<a class="btn" href="' + botUrl + '" target="_blank" rel="noopener" style="width:100%;justify-content:center;margin-top:12px">Открыть бота @' + esc(cfg.bot_username) + '</a>' +
-        '</div>' +
+        '<div class="sub" style="margin-top:16px">Нет доступа? <a href="' + botUrl + '" target="_blank" rel="noopener" style="color:var(--accent)">Написать боту</a></div>' +
       '</div>' +
-      '<div class="sub" style="text-align:center;margin-top:14px;font-size:12px">Вход подтверждает Telegram. Мы получаем только ваш @username, без номера и пароля.</div>' +
     '</div>';
   const s = document.createElement("script"); s.async = true; s.src = "https://telegram.org/js/telegram-widget.js?22";
   s.setAttribute("data-telegram-login", cfg.bot_username); s.setAttribute("data-size", "large");
