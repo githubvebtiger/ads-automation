@@ -137,7 +137,7 @@
 
 <script>
 const tg = window.Telegram && window.Telegram.WebApp;
-let ME = null, SECTION = null, ACC = [], SEL = new Set(), VIEW = "all", Q = "", EDIT = null;
+let ME = null, SECTION = null, ACC = [], SEL = new Set(), VIEW = "all", Q = "", EDIT = null, PERSON = null;
 const ROLE_NAME = { admin: "Админ", issuer: "Выдающий", user: "Сотрудник" };
 
 const ICO = {
@@ -145,6 +145,7 @@ const ICO = {
   list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
   chart: '<path d="M18 20V10M12 20V4M6 20v-6"/>',
   users: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/>',
   search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   refresh: '<path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>',
@@ -178,6 +179,7 @@ function chip(cls, label) { return '<span class="chip ' + (cls || "wait") + '"><
 function sections() {
   if (ME.role === "user") return [];
   const s = [{ id: "inbox", label: "Инбокс", icon: "inbox" },
+             { id: "people", label: "Сотрудники", icon: "user" },
              { id: "accounts", label: "Аккаунты", icon: "list" },
              { id: "stats", label: "Статистика", icon: "chart" }];
   if (ME.role === "admin") s.push({ id: "roles", label: "Доступы", icon: "users" });
@@ -199,7 +201,7 @@ function shell() {
         '<div class="search" id="searchBox" style="display:none">' + ic("search", 16) + '<input id="q" placeholder="Поиск профиля"></div>' +
         '<div class="spacer"></div><div id="topAct"></div></div>' +
       '<div class="content" id="content"></div></div></div>';
-  root.querySelectorAll("[data-sec]").forEach(a => a.onclick = () => { SECTION = a.dataset.sec; go(); });
+  root.querySelectorAll("[data-sec]").forEach(a => a.onclick = () => { SECTION = a.dataset.sec; PERSON = null; SEL.clear(); EDIT = null; go(); });
   const q = document.getElementById("q"); if (q) q.oninput = () => { Q = q.value.trim().toLowerCase(); drawAccounts(); };
 }
 function meBox() { return '<span class="sub" style="color:var(--muted);font-size:13px">' + (ME.username ? "@" + esc(ME.username) : "id " + esc(ME.chat_id)) + logoutLink() + '</span>'; }
@@ -208,13 +210,14 @@ function logoutLink() { return (tg && tg.initData) ? "" : ' · <a onclick="locat
 function go() {
   shell();
   if (ME.role === "user") return renderBoard();
-  document.getElementById("ttl").textContent = { inbox: "Инбокс", accounts: "Аккаунты", stats: "Статистика", roles: "Доступы" }[SECTION];
+  document.getElementById("ttl").textContent = { inbox: "Инбокс", people: "Сотрудники", accounts: "Аккаунты", stats: "Статистика", roles: "Доступы" }[SECTION];
   const sb = document.getElementById("searchBox"); if (sb) sb.style.display = SECTION === "accounts" ? "flex" : "none";
   const ta = document.getElementById("topAct");
   ta.innerHTML = (SECTION === "inbox" || SECTION === "accounts")
     ? '<button class="btn pri" id="repl">' + ic("plus", 15) + 'Заменить пачкой</button>' : "";
   const rb = document.getElementById("repl"); if (rb) rb.onclick = openReplace;
   if (SECTION === "inbox") renderInbox();
+  else if (SECTION === "people") renderPeople();
   else if (SECTION === "accounts") renderAccounts();
   else if (SECTION === "stats") renderStats();
   else if (SECTION === "roles") renderRoles();
@@ -240,8 +243,8 @@ const VIEWS = [
 ];
 async function renderAccounts() {
   const c = document.getElementById("content");
-  c.innerHTML = '<div id="views" class="views"></div><div id="bulk"></div><div id="tblWrap"><div class="empty">Загрузка…</div></div>';
-  try { ACC = (await api("/api/accounts")).items; } catch (e) { c.querySelector("#tblWrap").innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; return; }
+  c.innerHTML = '<div id="views" class="views"></div><div id="tbl"><div class="empty">Загрузка…</div></div>';
+  try { ACC = (await api("/api/accounts")).items; } catch (e) { c.querySelector("#tbl").innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; return; }
   SEL.clear();
   drawAccounts();
 }
@@ -254,29 +257,27 @@ function drawAccounts() {
   const vc = c.querySelector("#views");
   vc.innerHTML = VIEWS.map(v => '<span class="view ' + (VIEW === v.id ? "on" : "") + '" data-v="' + v.id + '">' + v.label + ' <span class="n">' + ACC.filter(v.f).length + '</span></span>').join("");
   vc.querySelectorAll("[data-v]").forEach(e => e.onclick = () => { VIEW = e.dataset.v; SEL.clear(); drawAccounts(); });
-  const rows = filtered();
+  mountTable(c.querySelector("#tbl"), filtered(), renderAccounts);
+}
+function cbxCell(on, name) {
+  return '<td class="cbx ' + (on ? "on" : "") + '" data-sel="' + esc(name) + '">' +
+    (on ? ic("check", 15) : '<span style="display:inline-block;width:14px;height:14px;border:1.5px solid var(--faint);border-radius:4px"></span>') + '</td>';
+}
+// Переиспользуемая таблица аккаунтов (вкладка «Аккаунты» и страница сотрудника).
+// reload() — как перечитать данные после действия (выдача/повтор/отмена).
+function mountTable(mount, rows, reload) {
+  const rr = () => mountTable(mount, rows, reload);
   const allSel = rows.length && rows.every(a => SEL.has(a.name));
-  // bulk bar
-  const bb = c.querySelector("#bulk");
-  bb.innerHTML = SEL.size ? '<div class="bulk"><b>Выбрано: ' + SEL.size + '</b>' +
+  const bulk = SEL.size ? '<div class="bulk"><b>Выбрано: ' + SEL.size + '</b>' +
     '<button class="btn sm" id="bRetry">' + ic("refresh", 14) + 'Повторить</button>' +
     '<button class="btn sm dgr" id="bCancel">' + ic("x", 14) + 'Отменить</button>' +
     '<span class="spacer"></span><button class="btn link" id="bClear">снять</button></div>' : "";
-  if (SEL.size) {
-    bb.querySelector("#bRetry").onclick = () => bulk("/api/retry", "retried", "Повтор запущен");
-    bb.querySelector("#bCancel").onclick = () => bulk("/api/cancel", "cancelled", "Отменено");
-    bb.querySelector("#bClear").onclick = () => { SEL.clear(); drawAccounts(); };
-  }
-  // table
   let body = rows.map(a => {
     const on = SEL.has(a.name);
-    const act = a.status === "requested"
-      ? '<button class="btn sm" data-give="' + esc(a.name) + '">Выдать</button>'
+    const act = a.status === "requested" ? '<button class="btn sm" data-give="' + esc(a.name) + '">Выдать</button>'
       : (a.cls === "problem" ? '<button class="btn sm" data-retry="' + esc(a.name) + '">Повторить</button>' : "");
-    let r = '<tr class="' + (on ? "sel" : "") + '">' +
-      '<td class="cbx ' + (on ? "on" : "") + '" data-sel="' + esc(a.name) + '">' + ic(on ? "check" : "", 15) + (on ? "" : '<span style="display:inline-block;width:14px;height:14px;border:1.5px solid var(--faint);border-radius:4px"></span>') + '</td>' +
-      '<td class="nm">' + esc(a.name) + '</td>' +
-      '<td>' + chip(a.cls, a.label) + '</td>' +
+    let r = '<tr class="' + (on ? "sel" : "") + '">' + cbxCell(on, a.name) +
+      '<td class="nm">' + esc(a.name) + '</td><td>' + chip(a.cls, a.label) + '</td>' +
       '<td class="sub">' + (a.requested_by ? esc(a.requested_by) : "—") + '</td>' +
       '<td class="sub">' + esc(ago(a.updated_at)) + '</td>' +
       '<td class="act">' + act + '</td></tr>';
@@ -284,16 +285,20 @@ function drawAccounts() {
     return r;
   }).join("");
   if (!rows.length) body = '<tr><td colspan="6"><div class="empty">Ничего не найдено.</div></td></tr>';
-  c.querySelector("#tblWrap").innerHTML =
-    '<table class="tbl"><thead><tr>' +
-      '<th class="cbx" id="selAll" style="cursor:pointer">' + (allSel ? ic("check", 15) : '<span style="display:inline-block;width:14px;height:14px;border:1.5px solid var(--faint);border-radius:4px"></span>') + '</th>' +
-      '<th>профиль</th><th>статус</th><th>заявитель</th><th>обновлён</th><th></th></tr></thead><tbody>' + body + '</tbody></table>';
-  const sa = c.querySelector("#selAll");
-  if (sa) sa.onclick = () => { if (allSel) rows.forEach(a => SEL.delete(a.name)); else rows.forEach(a => SEL.add(a.name)); drawAccounts(); };
-  c.querySelectorAll("[data-sel]").forEach(e => e.onclick = () => { const n = e.dataset.sel; SEL.has(n) ? SEL.delete(n) : SEL.add(n); drawAccounts(); });
-  c.querySelectorAll("[data-retry]").forEach(e => e.onclick = () => retry([e.dataset.retry], e));
-  c.querySelectorAll("[data-give]").forEach(e => e.onclick = () => { EDIT = EDIT === e.dataset.give ? null : e.dataset.give; drawAccounts(); });
-  wireGiveRows(c);
+  mount.innerHTML = bulk + '<table class="tbl"><thead><tr>' +
+    '<th class="cbx" id="selAll" style="cursor:pointer">' + (allSel ? ic("check", 15) : '<span style="display:inline-block;width:14px;height:14px;border:1.5px solid var(--faint);border-radius:4px"></span>') + '</th>' +
+    '<th>профиль</th><th>статус</th><th>заявитель</th><th>обновлён</th><th></th></tr></thead><tbody>' + body + '</tbody></table>';
+  if (SEL.size) {
+    mount.querySelector("#bRetry").onclick = () => bulkAction("/api/retry", "retried", "Повтор запущен", reload);
+    mount.querySelector("#bCancel").onclick = () => bulkAction("/api/cancel", "cancelled", "Отменено", reload);
+    mount.querySelector("#bClear").onclick = () => { SEL.clear(); rr(); };
+  }
+  const sa = mount.querySelector("#selAll");
+  if (sa) sa.onclick = () => { if (allSel) rows.forEach(a => SEL.delete(a.name)); else rows.forEach(a => SEL.add(a.name)); rr(); };
+  mount.querySelectorAll("[data-sel]").forEach(e => e.onclick = () => { const n = e.dataset.sel; SEL.has(n) ? SEL.delete(n) : SEL.add(n); rr(); });
+  mount.querySelectorAll("[data-retry]").forEach(e => e.onclick = () => retry([e.dataset.retry], e, reload));
+  mount.querySelectorAll("[data-give]").forEach(e => e.onclick = () => { EDIT = EDIT === e.dataset.give ? null : e.dataset.give; rr(); });
+  wireGiveRows(mount, reload, rr);
 }
 function giveRow(name, cols) {
   return '<tr data-giverow="' + esc(name) + '"><td colspan="' + cols + '" style="background:var(--accent-bg)">' +
@@ -304,34 +309,76 @@ function giveRow(name, cols) {
     '<button class="btn pri sm give">Выдать</button>' +
     '<button class="btn sm cancel">Отмена</button></div></td></tr>';
 }
-function wireGiveRows(c) {
-  c.querySelectorAll("[data-giverow]").forEach(row => {
+function wireGiveRows(mount, reload, rr) {
+  mount.querySelectorAll("[data-giverow]").forEach(row => {
     const name = row.dataset.giverow;
     row.querySelector(".give").onclick = async (ev) => {
       const login = row.querySelector(".lg").value.trim(), password = row.querySelector(".pw").value.trim();
       if (!login || !password) return toast("Впишите логин и пароль");
       ev.target.disabled = true;
       try { const res = await api("/api/fulfill", { method: "POST", body: JSON.stringify({ items: [{ name, login, password }] }) });
-        if (res.done.length) { toast("Выдано: " + name); EDIT = null; renderAccounts(); refreshCounts(); }
+        if (res.done.length) { toast("Выдано: " + name); EDIT = null; reload(); refreshCounts(); }
         else { toast("Заявка не найдена"); ev.target.disabled = false; }
       } catch (e) { toast(e.message); ev.target.disabled = false; }
     };
-    row.querySelector(".cancel").onclick = () => { EDIT = null; drawAccounts(); };
+    row.querySelector(".cancel").onclick = () => { EDIT = null; rr(); };
   });
 }
-async function bulk(path, key, okmsg) {
+async function bulkAction(path, key, okmsg, reload) {
   const names = [...SEL];
   try { const res = await api(path, { method: "POST", body: JSON.stringify({ names }) });
     const n = (res[key] || []).length; toast(n ? okmsg + ": " + n : "Нет подходящих");
-    SEL.clear(); renderAccounts(); refreshCounts();
+    SEL.clear(); reload(); refreshCounts();
   } catch (e) { toast(e.message); }
 }
-async function retry(names, ev) {
-  if (ev) ev.target.disabled = true;
+async function retry(names, btn, reload) {
+  if (btn) btn.disabled = true;
   try { const res = await api("/api/retry", { method: "POST", body: JSON.stringify({ names }) });
-    if (res.retried.length) { toast("Повтор запущен: " + res.retried.join(", ")); renderAccounts(); refreshCounts(); }
-    else { toast("Нечего повторять"); if (ev) ev.target.disabled = false; }
-  } catch (e) { toast(e.message); if (ev) ev.target.disabled = false; }
+    if (res.retried.length) { toast("Повтор запущен: " + res.retried.join(", ")); (reload || renderAccounts)(); refreshCounts(); }
+    else { toast("Нечего повторять"); if (btn) btn.disabled = false; }
+  } catch (e) { toast(e.message); if (btn) btn.disabled = false; }
+}
+
+// --- Сотрудники (группировка по заявителю) -----------------------------------
+function counts(rows) {
+  return { total: rows.length, req: rows.filter(a => a.status === "requested").length,
+           prob: rows.filter(a => a.cls === "problem").length, ok: rows.filter(a => a.cls === "ok").length,
+           work: rows.filter(a => a.cls === "wait" && a.status !== "requested").length };
+}
+function people() {
+  const g = {};
+  ACC.forEach(a => { const k = a.requested_chat; if (!k) return;
+    (g[k] = g[k] || { chat: k, name: a.requested_by || ("id " + k), rows: [] }).rows.push(a); });
+  return Object.values(g).map(p => Object.assign(p, { c: counts(p.rows) }))
+    .sort((a, b) => (b.c.req + b.c.prob) - (a.c.req + a.c.prob) || a.name.localeCompare(b.name));
+}
+async function renderPeople() {
+  const c = document.getElementById("content");
+  c.innerHTML = '<div class="empty">Загрузка…</div>';
+  try { ACC = (await api("/api/accounts")).items; } catch (e) { c.innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; return; }
+  if (PERSON) return drawPerson();
+  const list = people();
+  if (!list.length) { c.innerHTML = '<div class="empty"><div class="big">Пока нет сотрудников с заявками</div>Как только кто-то запросит замену — появится здесь.</div>'; return; }
+  c.innerHTML = '<table class="tbl"><thead><tr><th>сотрудник</th><th>всего</th><th>ждут выдачи</th><th>проблемы</th><th>готово</th><th></th></tr></thead><tbody>' +
+    list.map(p => '<tr data-person="' + esc(p.chat) + '" style="cursor:pointer"><td class="nm">' + esc(p.name) + '</td>' +
+      '<td class="sub">' + p.c.total + '</td>' +
+      '<td>' + (p.c.req ? '<span class="chip wait" style="background:var(--warn-bg);color:var(--warn)">' + p.c.req + '</span>' : '<span class="sub">—</span>') + '</td>' +
+      '<td>' + (p.c.prob ? '<span class="chip problem">' + p.c.prob + '</span>' : '<span class="sub">—</span>') + '</td>' +
+      '<td class="sub">' + p.c.ok + '</td>' +
+      '<td class="act sub" style="font-size:18px">›</td></tr>').join("") + '</tbody></table>';
+  c.querySelectorAll("[data-person]").forEach(r => r.onclick = () => { PERSON = r.dataset.person; SEL.clear(); EDIT = null; drawPerson(); });
+}
+function drawPerson() {
+  const c = document.getElementById("content");
+  const p = people().find(x => x.chat === PERSON);
+  if (!p) { PERSON = null; return renderPeople(); }
+  c.innerHTML = '<div style="display:flex;align-items:center;gap:12px;margin-bottom:12px">' +
+    '<button class="btn sm" id="back">← Сотрудники</button>' +
+    '<div><div style="font-weight:600;font-size:15px">' + esc(p.name) + '</div>' +
+    '<div class="sub">всего ' + p.c.total + ' · ждут выдачи ' + p.c.req + ' · проблемы ' + p.c.prob + ' · готово ' + p.c.ok + '</div></div></div>' +
+    '<div id="ptbl"></div>';
+  c.querySelector("#back").onclick = () => { PERSON = null; SEL.clear(); renderPeople(); };
+  mountTable(c.querySelector("#ptbl"), p.rows, () => renderPeople());
 }
 
 // --- Инбокс ------------------------------------------------------------------
@@ -378,7 +425,7 @@ async function renderInbox() {
   else rw.innerHTML = '<table class="tbl"><tbody>' + problems.map(a =>
     '<tr><td class="nm">' + esc(a.name) + '</td><td>' + chip("problem", a.label) + '</td>' +
     '<td class="act"><button class="btn sm" data-retry="' + esc(a.name) + '">Повторить</button></td></tr>').join("") + '</tbody></table>';
-  rw.querySelectorAll("[data-retry]").forEach(e => e.onclick = () => retry([e.dataset.retry], e));
+  rw.querySelectorAll("[data-retry]").forEach(e => e.onclick = () => retry([e.dataset.retry], e, renderInbox));
 }
 
 // --- пакетная замена (слайд-овер) --------------------------------------------

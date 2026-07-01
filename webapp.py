@@ -120,6 +120,7 @@ def _acc_view(a: dict) -> dict:
         "action": (a.get("action") or "").strip(),
         "has_creds": bool((a.get("vk_login") or "").strip()),
         "updated_at": a.get("updated_at") or "",
+        "requested_chat": a.get("requested_chat") or "",   # стабильный ключ группировки по сотруднику
     }
 
 
