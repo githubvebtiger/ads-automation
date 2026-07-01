@@ -11,7 +11,6 @@
     uvicorn webapp:app --host 127.0.0.1 --port 8080
 """
 
-import hashlib
 import os
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
@@ -27,6 +26,8 @@ import webauth
 
 WEBAPP_DIR = Path(__file__).parent / "webapp"
 INIT_MAX_AGE = int(os.environ.get("VK_WEBAPP_INIT_MAX_AGE", "86400"))
+# Срок жизни ссылки-автологина из бота (короткий: ссылка одноразовая по смыслу).
+LINK_MAX_AGE = int(os.environ.get("VK_WEBAPP_LINK_MAX_AGE", "300"))
 # Имя бота без @ — для кнопки «Войти через Telegram» на сайте.
 BOT_USERNAME = os.environ.get("VK_BOT_USERNAME", "").lstrip("@")
 COOKIE = "session"
@@ -43,10 +44,9 @@ def _bot_token() -> str:
 
 
 def _session_secret() -> str:
-    """Секрет для подписи cookie-сессии. Отдельный VK_WEBAPP_SECRET или производный
-    от токена бота (ротация токена обнулит сессии — это ок)."""
-    return os.environ.get("VK_WEBAPP_SECRET") or hashlib.sha256(
-        ("sess:" + _bot_token()).encode()).hexdigest()
+    """Секрет для подписи cookie-сессии — общий с ботом (см. webauth.session_secret),
+    чтобы бот выдавал ссылку-автологин, а веб проверял её тем же ключом."""
+    return webauth.session_secret(_bot_token(), os.environ.get("VK_WEBAPP_SECRET"))
 
 
 def _user(chat_id, username) -> dict:
@@ -139,6 +139,22 @@ def auth_telegram(request: Request):
     username = data.get("username")
     bot._remember_contact(chat_id, username)
     tok = webauth.make_session({"chat_id": int(chat_id), "username": username},
+                               _session_secret())
+    resp = RedirectResponse("/", status_code=302)
+    resp.set_cookie(COOKIE, tok, max_age=INIT_MAX_AGE, httponly=True,
+                    secure=True, samesite="lax")
+    return resp
+
+
+@app.get("/auth/tg")
+def auth_tg(s: str = ""):
+    """Ссылка-автологин из бота: бот подписал (chat_id, username) общим секретом.
+    Проверяем короткоживущий токен и ставим полноценную cookie-сессию."""
+    data = webauth.read_session(s, _session_secret(), max_age_sec=LINK_MAX_AGE)
+    if not data or not data.get("chat_id"):
+        raise HTTPException(status_code=401, detail="Ссылка входа недействительна или истекла.")
+    bot._remember_contact(data.get("chat_id"), data.get("username"))
+    tok = webauth.make_session({"chat_id": int(data["chat_id"]), "username": data.get("username")},
                                _session_secret())
     resp = RedirectResponse("/", status_code=302)
     resp.set_cookie(COOKIE, tok, max_age=INIT_MAX_AGE, httponly=True,

@@ -81,3 +81,11 @@ def test_session_expired():
 def test_session_tampered():
     tok = webauth.make_session({"chat_id": 5}, "secret", now=1000)
     assert webauth.read_session(tok + "x", "secret") is None
+
+
+def test_session_secret_deterministic_and_override():
+    # один и тот же токен → один и тот же секрет (бот и веб совпадут)
+    assert webauth.session_secret(TOKEN) == webauth.session_secret(TOKEN)
+    assert webauth.session_secret(TOKEN) != webauth.session_secret("999999:OTHER")
+    # явный override имеет приоритет над производным от токена
+    assert webauth.session_secret(TOKEN, "custom") == "custom"

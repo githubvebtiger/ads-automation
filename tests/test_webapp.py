@@ -62,6 +62,26 @@ def test_login_widget_sets_session_then_me_works(client):
     assert client.get("/api/me").status_code == 401     # после выхода — снова нужен вход
 
 
+def test_auth_tg_link_logs_in(client):
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+    secret = webauth.session_secret(TOKEN)
+    tok = webauth.make_session({"chat_id": 555, "username": "boss"}, secret)
+    r = client.get("/auth/tg", params={"s": tok}, follow_redirects=False)
+    assert r.status_code == 302                         # ссылка принята, cookie поставлена
+    me = client.get("/api/me")
+    assert me.status_code == 200 and me.json()["role"] == "admin"
+
+
+def test_auth_tg_rejects_expired_and_garbage(client):
+    secret = webauth.session_secret(TOKEN)
+    old = webauth.make_session({"chat_id": 555}, secret, now=1)   # ts глубоко в прошлом
+    assert client.get("/auth/tg", params={"s": old},
+                      follow_redirects=False).status_code == 401
+    assert client.get("/auth/tg", params={"s": "nope"},
+                      follow_redirects=False).status_code == 401
+
+
 def test_bad_login_widget_rejected(client):
     payload = webauth.build_login_widget(TOKEN, {"id": 555})
     payload["hash"] = "deadbeef"

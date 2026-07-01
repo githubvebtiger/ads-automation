@@ -104,6 +104,7 @@ async def _safe_reply(message, text, **kwargs):
         raise
 
 import db
+import webauth
 import worker
 
 # Фоновый воркер (сек / параллельность).
@@ -591,6 +592,7 @@ BTN_CHECK_PROXY = "🔌 Проверить прокси"
 BTN_LOG = "🪵 Логи"
 BTN_CANCEL_REQ = "🚫 Отменить заявки"
 BTN_ROLES = "🔑 Доступы"
+BTN_SITE = "🌐 Открыть сайт"
 
 _CANCEL = "\n\n(для отмены — /cancel)"
 REQUEST_HINT = ("Пришлите имена профилей, которым нужна замена "
@@ -643,12 +645,49 @@ def _menu_markup(role: str | None):
         rows = [[BTN_REQUEST], [BTN_MY_REQUESTS]]
     else:
         rows = [["/whoami"]]
-    # Если задан адрес Mini App — первой кнопкой делаем «Открыть приложение»
-    # (удобный веб-интерфейс прямо в Telegram). Доступно всем с ролью.
+    # Если задан адрес сайта — первыми делаем кнопки открытия веб-интерфейса.
+    # «Открыть сайт» — автологин в обычном браузере (удобно на ПК/Desktop);
+    # «Открыть приложение» — Mini App прямо в Telegram (удобно на телефоне).
     if WEBAPP_URL and role:
         rows = [[KeyboardButton("🚀 Открыть приложение",
                                 web_app=WebAppInfo(url=WEBAPP_URL))]] + rows
+        rows = [[BTN_SITE]] + rows
     return ReplyKeyboardMarkup(rows, resize_keyboard=True)
+
+
+def _web_login_link(chat_id, username) -> str | None:
+    """Одноразовая ссылка-автологин на сайт: бот подписывает (chat_id, username)
+    общим с веб-приложением секретом. Человек жмёт — браузер открывается уже
+    залогиненным (без номера/виджета). Токен живёт недолго (проверка на стороне
+    веба, VK_WEBAPP_LINK_MAX_AGE). None, если адрес сайта не задан."""
+    if not WEBAPP_URL:
+        return None
+    from urllib.parse import urlsplit, quote
+    secret = webauth.session_secret(load_token(), os.environ.get("VK_WEBAPP_SECRET"))
+    tok = webauth.make_session({"chat_id": int(chat_id), "username": username or None}, secret)
+    p = urlsplit(WEBAPP_URL)
+    return f"{p.scheme}://{p.netloc}/auth/tg?s={quote(tok)}"
+
+
+async def cmd_site(update, context):
+    """Даёт кнопку-ссылку автологина на сайт (открыть в браузере, в т.ч. Desktop)."""
+    chat_id = update.effective_chat.id
+    username = update.effective_user.username
+    await asyncio.to_thread(_remember_contact, chat_id, username)
+    role = _role(chat_id, username)
+    if not role:
+        await update.message.reply_text("Доступ не настроен — сообщите админу свой @username.")
+        return
+    link = await asyncio.to_thread(_web_login_link, chat_id, username)
+    if not link:
+        await update.message.reply_text("Сайт не настроен (не задан VK_WEBAPP_URL).",
+                                        reply_markup=_menu_markup(role))
+        return
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+    kb = InlineKeyboardMarkup([[InlineKeyboardButton("🌐 Открыть сайт", url=link)]])
+    await update.message.reply_text(
+        "Ссылка для входа на сайт (действует 5 минут, без номера и пароля):",
+        reply_markup=kb)
 
 
 # --- Telegram-хендлеры (тонкая обёртка над чистой логикой) ---------------------
@@ -1189,13 +1228,15 @@ async def on_text(update, context):
     # --- кнопки --- (любая кнопка прерывает незавершённый ввод)
     if text in (BTN_STATUS, BTN_APPLY, BTN_REQUESTS, BTN_REQUEST, BTN_ADD, BTN_DELETE,
                 BTN_MY_REQUESTS, BTN_BY_EMPLOYEE, BTN_RETRY, BTN_CHECK_PROXY, BTN_LOG,
-                BTN_CANCEL_REQ, BTN_ROLES):
+                BTN_CANCEL_REQ, BTN_ROLES, BTN_SITE):
         context.user_data["awaiting"] = None
         # сбрасываем незавершённые сценарии, чтобы старые inline-кнопки не сработали
         for _k in ("delete_names", "fulfill_target", "add_accounts", "request_names", "role_add"):
             context.user_data.pop(_k, None)
     if text == BTN_STATUS:
         return await cmd_status(update, context)
+    if text == BTN_SITE:
+        return await cmd_site(update, context)
     if text == BTN_MY_REQUESTS:
         return await cmd_my_requests(update, context)
     if text == BTN_BY_EMPLOYEE:
@@ -1703,6 +1744,7 @@ def main() -> None:
     app.add_handler(CommandHandler("apply", cmd_apply))
     app.add_handler(CommandHandler("requests", cmd_requests))
     app.add_handler(CommandHandler("log", cmd_log))
+    app.add_handler(CommandHandler("site", cmd_site))
     app.add_handler(CallbackQueryHandler(on_callback))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
 

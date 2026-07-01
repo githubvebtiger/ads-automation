@@ -575,3 +575,23 @@ def test_summarize_counts():
     assert "✅ готов: 2" in text                      # logged_in → ярлык
     assert "skipped_not_found: 1" in text            # неизвестный статус — как есть
     assert "—: 1" in text                           # пустой статус
+
+
+# --- ссылка-автологин на сайт --------------------------------------------------
+
+def test_web_login_link_round_trips(monkeypatch):
+    import webauth
+    monkeypatch.setattr(bot, "WEBAPP_URL", "https://app.example.com")
+    monkeypatch.setattr(bot, "load_token", lambda: "123:TOK")
+    monkeypatch.delenv("VK_WEBAPP_SECRET", raising=False)
+    link = bot._web_login_link(555, "boss")
+    assert link.startswith("https://app.example.com/auth/tg?s=")
+    from urllib.parse import urlsplit, parse_qs
+    tok = parse_qs(urlsplit(link).query)["s"][0]
+    data = webauth.read_session(tok, webauth.session_secret("123:TOK"))
+    assert data["chat_id"] == 555 and data["username"] == "boss"
+
+
+def test_web_login_link_none_without_url(monkeypatch):
+    monkeypatch.setattr(bot, "WEBAPP_URL", "")
+    assert bot._web_login_link(555, "x") is None

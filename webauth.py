@@ -100,6 +100,13 @@ def verify_login_widget(data: dict, bot_token: str, max_age_sec: int = 86400) ->
     return data
 
 
+def session_secret(bot_token: str, override: str | None = None) -> str:
+    """Секрет для подписи cookie-сессии сайта. Общий для бота и веб-приложения,
+    чтобы бот мог выдавать ссылку-автологин, а веб её проверял тем же ключом.
+    override — отдельный VK_WEBAPP_SECRET (если задан); иначе производный от токена."""
+    return override or hashlib.sha256(("sess:" + bot_token).encode()).hexdigest()
+
+
 def make_session(payload: dict, secret: str, now: int | None = None) -> str:
     """Подписанный токен сессии (для cookie сайта): base64(json).hmac."""
     payload = dict(payload)
