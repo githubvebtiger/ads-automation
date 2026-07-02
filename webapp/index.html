@@ -413,7 +413,8 @@ function drawPerson() {
       '<textarea class="f" id="pGiveTa" style="min-height:120px" placeholder="' + esc(waiting[0]) + ' 79990000000:пароль"></textarea>' +
       '<div style="display:flex;gap:8px;align-items:center;margin-top:10px;flex-wrap:wrap">' +
         '<button class="btn" id="pFill">Подставить имена (' + waiting.length + ')</button>' +
-        '<span style="flex:1"></span><button class="btn pri" id="pGive">Выдать пачкой</button></div>' +
+        '<span style="flex:1"></span><button class="btn pri" id="pCheck">Проверить и выдать</button></div>' +
+      '<div id="pVerify"></div>' +
     '</div>' : "";
   c.innerHTML = '<div style="display:flex;align-items:center;gap:12px;margin-bottom:12px">' +
     '<button class="btn sm" id="back">← Сотрудники</button>' +
@@ -423,16 +424,39 @@ function drawPerson() {
   c.querySelector("#back").onclick = () => { PERSON = null; SEL.clear(); renderPeople(); };
   if (waiting.length) {
     const ta = c.querySelector("#pGiveTa");
+    const verify = c.querySelector("#pVerify");
+    const pendSet = new Set(waiting);
     c.querySelector("#pFill").onclick = () => { ta.value = waiting.map(n => n + " ").join("\n"); ta.focus(); };
-    c.querySelector("#pGive").onclick = async (ev) => {
+    c.querySelector("#pCheck").onclick = () => {
+      const lines = ta.value.split(/\r?\n/).filter(l => l.trim());
       const list = parseBulk(ta.value);
-      if (!list.length) return toast("Формат: имя логин:пароль");
-      ev.target.disabled = true;
-      try {
-        const res = await api("/api/fulfill", { method: "POST", body: JSON.stringify({ items: list }) });
-        toast("Выдано: " + res.done.length + (res.missing.length ? ", не найдено заявок: " + res.missing.length : ""));
-        renderPeople(); refreshCounts();
-      } catch (e) { toast(e.message); ev.target.disabled = false; }
+      const seen = new Set(list.map(x => x.name));
+      const matched = list.filter(x => pendSet.has(x.name));
+      const unknown = list.filter(x => !pendSet.has(x.name));
+      const notFilled = waiting.filter(n => !seen.has(n));
+      const malformed = lines.length - list.length;      // строки без логин:пароль
+      const block = (cls, title, names) => names.length
+        ? '<div style="margin-top:8px"><span class="chip ' + cls + '">' + names.length + '</span> <b style="font-weight:500">' + title + '</b>'
+          + '<div class="sub" style="margin-top:4px;word-break:break-all">' + names.map(esc).join(", ") + '</div></div>' : "";
+      verify.innerHTML = '<div style="border-top:1px solid var(--line);margin-top:12px;padding-top:12px">' +
+        block("ok", "к выдаче — совпали с заявками", matched.map(x => x.name)) +
+        block("problem", "нет таких заявок у " + esc(p.name) + " — не выдам, проверьте имя", unknown.map(x => x.name)) +
+        block("wait", "останутся ждать (не вписаны)", notFilled) +
+        (malformed > 0 ? '<div class="sub" style="margin-top:8px;color:var(--danger)">Строк без «логин:пароль»: ' + malformed + '</div>' : "") +
+        '<div style="display:flex;gap:8px;margin-top:12px">' +
+          '<button class="btn pri" id="pConfirm"' + (matched.length ? "" : " disabled") + '>Выдать ' + matched.length + '</button>' +
+          '<button class="btn" id="pEdit">Изменить</button></div>' +
+      '</div>';
+      verify.querySelector("#pEdit").onclick = () => { verify.innerHTML = ""; ta.focus(); };
+      const conf = verify.querySelector("#pConfirm");
+      if (matched.length) conf.onclick = async (ev) => {
+        ev.target.disabled = true;
+        try {
+          const res = await api("/api/fulfill", { method: "POST", body: JSON.stringify({ items: matched }) });
+          toast("Выдано: " + res.done.length + (res.missing.length ? ", не найдено: " + res.missing.length : ""));
+          renderPeople(); refreshCounts();
+        } catch (e) { toast(e.message); ev.target.disabled = false; }
+      };
     };
   }
   mountTable(c.querySelector("#ptbl"), p.rows, () => renderPeople());
