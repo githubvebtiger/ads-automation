@@ -54,7 +54,7 @@
             border: 1px solid var(--line); border-radius: var(--r); padding: 0 10px; height: 34px; }
   .search input { border: 0; outline: 0; background: none; font: inherit; font-size: 13.5px; width: 100%; color: var(--text); }
   .spacer { flex: 1; }
-  .content { padding: var(--s4) var(--s5) 40px; overflow-x: auto; }
+  .content { padding: var(--s4) var(--s5) 40px; overflow-x: auto; max-width: 1180px; }  /* десктоп: не растягивать на всю ширину */
 
   .btn { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); background: var(--surface);
          color: var(--text); border-radius: var(--r); padding: 7px 12px; font: inherit; font-size: 13.5px;
@@ -81,8 +81,10 @@
   .bulk .btn { background: transparent; border-color: var(--accent-line); color: var(--accent); }
   .bulk .btn:hover { background: #fff; }
 
-  table.tbl { width: 100%; min-width: 620px; border-collapse: collapse; background: var(--surface);
-              border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  table.tbl { width: auto; min-width: 0; max-width: 100%; border-collapse: collapse; background: var(--surface);
+              border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }  /* по контенту: строки плотные, без пустот */
+  table.tbl.full { width: 100%; }                       /* реестр/история — таблица во всю колонку */
+  table.tbl.full td.nm { width: 100%; }                 /* профиль тянется, мета+действие в кластере справа */
   .tbl thead th { text-align: left; font-size: 11.5px; font-weight: 500; color: var(--faint);
                   padding: 9px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
   .tbl tbody td { padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: middle; }
@@ -95,7 +97,7 @@
   .tbl .cbx.on { color: var(--accent); }
   .tbl .act { text-align: right; white-space: nowrap; }
   .tbl .sub { color: var(--faint); }
-  table.givetbl { min-width: 0; table-layout: fixed; }
+  table.givetbl { width: 100%; min-width: 0; table-layout: fixed; }
   .givetbl td:first-child, .givetbl th:first-child { width: 42%; }
   .givetbl .nm { white-space: normal; word-break: break-all; }
   .givetbl td { padding: 6px 8px; }
@@ -114,7 +116,7 @@
   input.f:focus, textarea.f:focus, select.f:focus { outline: none; border-color: var(--accent); }
   textarea.f { min-height: 92px; resize: vertical; }
 
-  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: var(--s3) var(--s4); margin-bottom: var(--s3); }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: var(--s3) var(--s4); margin-bottom: var(--s3); max-width: 760px; }
   .h2 { font-size: var(--fs-sm); color: var(--muted); font-weight: 500; margin: var(--s5) 2px var(--s3); }
   .h2:first-child { margin-top: 2px; }
   .metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--s3); margin-bottom: var(--s2); }
@@ -318,7 +320,7 @@ function mountTable(mount, rows, reload) {
     return r;
   }).join("");
   if (!rows.length) body = '<tr><td colspan="6"><div class="empty">Ничего не найдено.</div></td></tr>';
-  mount.innerHTML = bulk + '<table class="tbl"><thead><tr>' +
+  mount.innerHTML = bulk + '<table class="tbl full"><thead><tr>' +
     '<th class="cbx" id="selAll" style="cursor:pointer">' + (allSel ? ic("check", 15) : '<span style="display:inline-block;width:14px;height:14px;border:1.5px solid var(--faint);border-radius:4px"></span>') + '</th>' +
     '<th>профиль</th><th>статус</th><th>заявитель</th><th>обновлён</th><th></th></tr></thead><tbody>' + body + '</tbody></table>';
   if (SEL.size) {
