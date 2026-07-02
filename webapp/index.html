@@ -442,18 +442,23 @@ function drawPerson() {
   // заявки этого сотрудника, стабильный порядок (старые сверху)
   const waitingRows = p.rows.filter(a => a.status === "requested")
     .sort((a, b) => (a.updated_at || "").localeCompare(b.updated_at || "") || a.name.localeCompare(b.name));
+  const colUI = waitingRows.length > 1;   // вставка столбцом нужна только при нескольких заявках
   const giveBox = waitingRows.length ?
     '<div class="card">' +
       '<div class="h2" style="margin:0 0 8px">Выдать замены — ' + esc(p.name) + '</div>' +
-      '<div class="sub" style="margin-bottom:8px">Впишите <b style="color:var(--text)">логин:пароль</b> напротив каждой заявки — или вставьте креды столбцом, они разложатся по порядку.</div>' +
-      '<div style="display:flex;gap:8px;margin-bottom:10px">' +
-        '<textarea class="f" id="pcol" aria-label="Креды столбцом" style="min-height:60px;flex:1" placeholder="логин:пароль — по строке, разложатся сверху вниз"></textarea>' +
-        '<button class="btn" id="pspread" style="align-self:flex-start">Разложить</button></div>' +
+      '<div class="sub" style="margin-bottom:10px">Впишите <b style="color:var(--text)">логин:пароль</b> для каждой заявки и нажмите «Выдать заполненные».</div>' +
       '<table class="tbl givetbl"><thead><tr><th>заявка</th><th>логин:пароль</th></tr></thead><tbody>' +
         waitingRows.map(a => '<tr><td class="nm">' + esc(a.name) + '</td>' +
           '<td><input class="f cr" data-name="' + esc(a.name) + '" aria-label="логин:пароль для ' + esc(a.name) + '" placeholder="логин:пароль"></td></tr>').join("") +
       '</tbody></table>' +
-      '<div style="margin-top:12px"><button class="btn pri" id="pgive" disabled>Выдать заполненные (0)</button></div>' +
+      '<div style="display:flex;gap:12px;align-items:center;margin-top:12px">' +
+        '<button class="btn pri" id="pgive" disabled>Выдать заполненные (0)</button>' +
+        (colUI ? '<button class="btn link" id="pcolToggle" style="color:var(--muted);padding:6px 4px">Вставить столбцом</button>' : "") +
+      '</div>' +
+      (colUI ? '<div id="pcolwrap" style="display:none;margin-top:10px;border-top:1px solid var(--line);padding-top:10px">' +
+        '<div class="sub" style="margin-bottom:6px">Вставьте логин:пароль по строке — разложатся по заявкам сверху вниз.</div>' +
+        '<div style="display:flex;gap:8px"><textarea class="f" id="pcol" aria-label="Креды столбцом" style="min-height:60px;flex:1" placeholder="логин:пароль&#10;логин:пароль"></textarea>' +
+        '<button class="btn" id="pspread" style="align-self:flex-start">Разложить</button></div></div>' : "") +
     '</div>' : "";
   c.innerHTML = '<div style="display:flex;align-items:center;gap:12px;margin-bottom:12px">' +
     '<button class="btn sm" id="back">← Сотрудники</button>' +
@@ -479,7 +484,15 @@ function drawPerson() {
       giveBtn.disabled = !n;
     };
     cells.forEach(inp => inp.addEventListener("input", updateCount));
-    c.querySelector("#pspread").onclick = () => {
+    const toggle = c.querySelector("#pcolToggle");
+    if (toggle) toggle.onclick = () => {
+      const w = c.querySelector("#pcolwrap");
+      const show = w.style.display === "none";
+      w.style.display = show ? "block" : "none";
+      if (show) c.querySelector("#pcol").focus();
+    };
+    const spread = c.querySelector("#pspread");
+    if (spread) spread.onclick = () => {
       const lines = c.querySelector("#pcol").value.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
       if (!lines.length) return toast("Вставьте креды столбцом");
       const willClobber = cells.slice(0, lines.length).some(inp => inp.value.trim());
