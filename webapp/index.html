@@ -145,6 +145,22 @@
 const tg = window.Telegram && window.Telegram.WebApp;
 let ME = null, SECTION = null, ACC = [], SEL = new Set(), VIEW = "all", Q = "", EDIT = null, PERSON = null;
 const ROLE_NAME = { admin: "Админ", issuer: "Выдающий", user: "Сотрудник" };
+// Общий кэш аккаунтов — один источник для всех разделов (без повторных запросов).
+let CACHE = { accounts: null, at: 0 };
+async function loadAccounts(force) {
+  if (force || !CACHE.accounts) { CACHE.accounts = (await api("/api/accounts")).items; CACHE.at = Date.now(); }
+  ACC = CACHE.accounts;
+  updateBadge();
+  return ACC;
+}
+async function refresh() { await loadAccounts(true); go(); }   // сброс кэша + перерисовать раздел
+function updateBadge() {
+  const items = CACHE.accounts || [];
+  const n = items.filter(a => a.status === "requested" || a.cls === "problem").length;
+  const el = document.querySelector('[data-cnt="inbox"]');
+  if (el) { el.textContent = n; el.style.display = n ? "inline" : "none"; }
+}
+function sinceCache() { return CACHE.at ? "обновлено " + ago(new Date(CACHE.at).toISOString()) : "обновить"; }
 
 const ICO = {
   inbox: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
@@ -204,11 +220,15 @@ function shell() {
       '<div class="foot">' + (ME.username ? "@" + esc(ME.username) : "id " + esc(ME.chat_id)) + ' · ' + ROLE_NAME[ME.role] + logoutLink() + '</div>' +
     '</div><div class="main">' +
       '<div class="top"><h1 id="ttl"></h1>' +
-        '<div class="search" id="searchBox" style="display:none">' + ic("search", 16) + '<input id="q" aria-label="Поиск профиля" placeholder="Поиск профиля"></div>' +
-        '<div class="spacer"></div><div id="topAct"></div></div>' +
+        '<div class="search" id="searchBox" style="display:none">' + ic("search", 16) + '<input id="q" aria-label="Поиск" placeholder="Поиск"></div>' +
+        '<div class="spacer"></div>' +
+        '<button class="btn link" id="refreshBtn" title="Обновить" style="font-size:12.5px"></button>' +
+        '<div id="topAct"></div></div>' +
       '<div class="content" id="content"></div></div></div>';
-  root.querySelectorAll("[data-sec]").forEach(a => a.onclick = () => { SECTION = a.dataset.sec; PERSON = null; SEL.clear(); EDIT = null; go(); });
-  const q = document.getElementById("q"); if (q) q.oninput = () => { Q = q.value.trim().toLowerCase(); drawAccounts(); };
+  root.querySelectorAll("[data-sec]").forEach(a => a.onclick = () => { SECTION = a.dataset.sec; PERSON = null; SEL.clear(); EDIT = null; Q = ""; go(); });
+  const q = document.getElementById("q");
+  if (q) q.oninput = () => { Q = q.value.trim().toLowerCase(); if (SECTION === "accounts") drawAccounts(); else if (SECTION === "people" && !PERSON) drawPeopleList(); };
+  const rb = document.getElementById("refreshBtn"); if (rb) rb.onclick = refresh;
 }
 function meBox() { return '<span class="sub" style="color:var(--muted);font-size:13px">' + (ME.username ? "@" + esc(ME.username) : "id " + esc(ME.chat_id)) + logoutLink() + '</span>'; }
 function logoutLink() { return (tg && tg.initData) ? "" : ' · <a onclick="location.href=\'/auth/logout\'" style="color:var(--accent);cursor:pointer">выйти</a>'; }
@@ -217,7 +237,10 @@ function go() {
   shell();
   if (ME.role === "user") return renderBoard();
   document.getElementById("ttl").textContent = { inbox: "Инбокс", people: "Сотрудники", accounts: "Аккаунты", stats: "Статистика", roles: "Доступы" }[SECTION];
-  const sb = document.getElementById("searchBox"); if (sb) sb.style.display = SECTION === "accounts" ? "flex" : "none";
+  const sb = document.getElementById("searchBox");
+  if (sb) sb.style.display = (SECTION === "accounts" || (SECTION === "people" && !PERSON)) ? "flex" : "none";
+  const q = document.getElementById("q"); if (q) q.value = Q;             // сохранить поиск через ре-рендер
+  const rbtn = document.getElementById("refreshBtn"); if (rbtn) rbtn.innerHTML = ic("refresh", 13) + " " + sinceCache();
   const ta = document.getElementById("topAct");
   ta.innerHTML = (SECTION === "accounts")
     ? '<button class="btn pri" id="repl">' + ic("plus", 15) + 'Заменить пачкой</button>' : "";
@@ -227,16 +250,7 @@ function go() {
   else if (SECTION === "accounts") renderAccounts();
   else if (SECTION === "stats") renderStats();
   else if (SECTION === "roles") renderRoles();
-  refreshCounts();
-}
-
-async function refreshCounts() {
-  try {
-    const items = (await api("/api/accounts")).items;
-    const n = items.filter(a => a.status === "requested" || a.cls === "problem").length;
-    const el = document.querySelector('[data-cnt="inbox"]');
-    if (el) { el.textContent = n; el.style.display = n ? "inline" : "none"; }
-  } catch (e) {}
+  updateBadge();
 }
 
 // --- Аккаунты (таблица) ------------------------------------------------------
@@ -250,20 +264,21 @@ const VIEWS = [
 async function renderAccounts() {
   const c = document.getElementById("content");
   c.innerHTML = '<div id="views" class="views"></div><div id="tbl"><div class="empty">Загрузка…</div></div>';
-  try { ACC = (await api("/api/accounts")).items; } catch (e) { c.querySelector("#tbl").innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; return; }
+  try { await loadAccounts(); } catch (e) { c.querySelector("#tbl").innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; return; }
   SEL.clear();
   drawAccounts();
 }
 function filtered() {
   const v = VIEWS.find(x => x.id === VIEW) || VIEWS[0];
-  return ACC.filter(v.f).filter(a => !Q || (a.name || "").toLowerCase().includes(Q));
+  return ACC.filter(v.f).filter(a => !Q ||
+    (a.name || "").toLowerCase().includes(Q) || (a.requested_by || "").toLowerCase().includes(Q));
 }
 function drawAccounts() {
   const c = document.getElementById("content"); if (!c || SECTION !== "accounts") return;
   const vc = c.querySelector("#views");
   vc.innerHTML = VIEWS.map(v => '<span class="view ' + (VIEW === v.id ? "on" : "") + '" data-v="' + v.id + '">' + v.label + ' <span class="n">' + ACC.filter(v.f).length + '</span></span>').join("");
   vc.querySelectorAll("[data-v]").forEach(e => e.onclick = () => { VIEW = e.dataset.v; SEL.clear(); drawAccounts(); });
-  mountTable(c.querySelector("#tbl"), filtered(), renderAccounts);
+  mountTable(c.querySelector("#tbl"), filtered(), refresh);
 }
 function cbxCell(on, name) {
   return '<td class="cbx ' + (on ? "on" : "") + '" data-sel="' + esc(name) + '">' +
@@ -356,7 +371,7 @@ function wireGiveRows(mount, reload, rr) {
       if (!login || !password) return toast("Впишите логин и пароль");
       ev.target.disabled = true;
       try { const res = await api("/api/fulfill", { method: "POST", body: JSON.stringify({ items: [{ name, login, password }] }) });
-        if (res.done.length) { toast("Выдано: " + name); EDIT = null; reload(); refreshCounts(); }
+        if (res.done.length) { toast("Выдано: " + name); EDIT = null; reload(); }
         else { toast("Заявка не найдена"); ev.target.disabled = false; }
       } catch (e) { toast(e.message); ev.target.disabled = false; }
     };
@@ -369,13 +384,13 @@ async function bulkAction(path, key, okmsg, reload) {
     const n = (res[key] || []).length;
     const skipped = (res.skipped || []).length;   // /api/retry возвращает пропущенные (не в статусе проблемы)
     toast(n ? okmsg + ": " + n + (skipped ? ", пропущено: " + skipped : "") : "Нет подходящих");
-    SEL.clear(); reload(); refreshCounts();
+    SEL.clear(); reload();
   } catch (e) { toast(e.message); }
 }
 async function retry(names, btn, reload) {
   if (btn) btn.disabled = true;
   try { const res = await api("/api/retry", { method: "POST", body: JSON.stringify({ names }) });
-    if (res.retried.length) { toast("Повтор запущен: " + res.retried.join(", ")); (reload || renderAccounts)(); refreshCounts(); }
+    if (res.retried.length) { toast("Повтор запущен: " + res.retried.join(", ")); (reload || refresh)(); }
     else { toast("Нечего повторять"); if (btn) btn.disabled = false; }
   } catch (e) { toast(e.message); if (btn) btn.disabled = false; }
 }
@@ -396,18 +411,29 @@ function people() {
 async function renderPeople() {
   const c = document.getElementById("content");
   c.innerHTML = '<div class="empty">Загрузка…</div>';
-  try { ACC = (await api("/api/accounts")).items; } catch (e) { c.innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; return; }
+  try { await loadAccounts(); } catch (e) { c.innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; return; }
   if (PERSON) return drawPerson();
-  const list = people();
-  if (!list.length) { c.innerHTML = '<div class="empty"><div class="big">Пока нет сотрудников с заявками</div>Как только кто-то запросит замену — появится здесь.</div>'; return; }
-  c.innerHTML = '<table class="tbl"><thead><tr><th>сотрудник</th><th>всего</th><th>ждут выдачи</th><th>проблемы</th><th>готово</th><th></th></tr></thead><tbody>' +
+  c.innerHTML = '<div id="plist"></div>';
+  drawPeopleList();
+}
+function drawPeopleList() {
+  const c = document.getElementById("content"); if (!c || SECTION !== "people" || PERSON) return;
+  const box = c.querySelector("#plist"); if (!box) return;
+  let list = people();
+  if (Q) list = list.filter(p => (p.name || "").toLowerCase().includes(Q));
+  if (!list.length) {
+    box.innerHTML = Q ? '<div class="empty">Никого не найдено по «' + esc(Q) + '».</div>'
+      : '<div class="empty"><div class="big">Пока нет сотрудников</div>Как только кто-то запросит замену — появится здесь.</div>';
+    return;
+  }
+  box.innerHTML = '<table class="tbl"><thead><tr><th>сотрудник</th><th>всего</th><th>ждут выдачи</th><th>проблемы</th><th>готово</th><th></th></tr></thead><tbody>' +
     list.map(p => '<tr data-person="' + esc(p.chat) + '" style="cursor:pointer"><td class="nm">' + esc(p.name) + '</td>' +
       '<td class="sub">' + p.c.total + '</td>' +
       '<td>' + (p.c.req ? '<span class="chip warn">' + p.c.req + '</span>' : '<span class="sub">—</span>') + '</td>' +
       '<td>' + (p.c.prob ? '<span class="chip problem">' + p.c.prob + '</span>' : '<span class="sub">—</span>') + '</td>' +
       '<td class="sub">' + p.c.ok + '</td>' +
       '<td class="act sub" style="font-size:18px">›</td></tr>').join("") + '</tbody></table>';
-  c.querySelectorAll("[data-person]").forEach(r => r.onclick = () => { PERSON = r.dataset.person; SEL.clear(); EDIT = null; drawPerson(); });
+  box.querySelectorAll("[data-person]").forEach(r => r.onclick = () => { PERSON = r.dataset.person; SEL.clear(); EDIT = null; Q = ""; go(); });
 }
 function drawPerson() {
   const c = document.getElementById("content");
@@ -434,7 +460,7 @@ function drawPerson() {
     '<div><div style="font-weight:600;font-size:15px">' + esc(p.name) + '</div>' +
     '<div class="sub">всего ' + p.c.total + ' · ждут выдачи ' + p.c.req + ' · проблемы ' + p.c.prob + ' · готово ' + p.c.ok + '</div></div></div>' +
     giveBox + '<div id="ptbl"></div>';
-  c.querySelector("#back").onclick = () => { PERSON = null; SEL.clear(); renderPeople(); };
+  c.querySelector("#back").onclick = () => { PERSON = null; SEL.clear(); Q = ""; go(); };
   if (waitingRows.length) {
     const cells = [...c.querySelectorAll(".cr")];
     const giveBtn = c.querySelector("#pgive");
@@ -447,19 +473,19 @@ function drawPerson() {
       });
       return { items, bad };
     };
-    const refresh = () => {
+    const updateCount = () => {
       const n = gather().items.length;
       giveBtn.textContent = "Выдать заполненные (" + n + ")";
       giveBtn.disabled = !n;
     };
-    cells.forEach(inp => inp.addEventListener("input", refresh));
+    cells.forEach(inp => inp.addEventListener("input", updateCount));
     c.querySelector("#pspread").onclick = () => {
       const lines = c.querySelector("#pcol").value.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
       if (!lines.length) return toast("Вставьте креды столбцом");
       const willClobber = cells.slice(0, lines.length).some(inp => inp.value.trim());
       if (willClobber && !confirm("Перезаписать уже заполненные поля?")) return;
       lines.forEach((ln, i) => { if (cells[i]) cells[i].value = ln; });
-      refresh();
+      updateCount();
       if (lines.length > cells.length) toast("Лишних строк отброшено: " + (lines.length - cells.length));
       else if (lines.length < cells.length) toast("Заполнено строк: " + lines.length + " из " + cells.length);
     };
@@ -472,11 +498,11 @@ function drawPerson() {
         toast("Выдано: " + res.done.length +
           (res.missing.length ? ", не найдено: " + res.missing.length : "") +
           (bad.length ? ", без формата: " + bad.length : ""));
-        renderPeople(); refreshCounts();
+        refresh();
       } catch (e) { toast(e.message); ev.target.disabled = false; }
     };
   }
-  mountTable(c.querySelector("#ptbl"), p.rows, () => renderPeople());
+  mountTable(c.querySelector("#ptbl"), p.rows, refresh);
 }
 // Разбор одной ячейки «логин:пароль» (или «логин пароль»). null — если неполно.
 function parseCred(s) {
@@ -492,10 +518,10 @@ function parseCred(s) {
 async function renderInbox() {
   const c = document.getElementById("content");
   c.innerHTML = '<div class="empty">Загрузка…</div>';
-  let accs;
-  try { accs = await api("/api/accounts"); }
+  let items;
+  try { items = await loadAccounts(); }
   catch (e) { c.innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; return; }
-  const items = accs.items, problems = items.filter(a => a.cls === "problem");
+  const problems = items.filter(a => a.cls === "problem");
   const m = { req: items.filter(a => a.status === "requested").length,
               work: items.filter(a => a.cls === "wait" && a.status !== "requested").length,
               ok: items.filter(a => a.cls === "ok").length, prob: problems.length };
@@ -508,7 +534,6 @@ async function renderInbox() {
   h += '<div class="h2">Требуют действия</div><div id="rw"></div>';
   c.innerHTML = h;
 
-  ACC = items;                          // чтобы people() видел данные
   const give = c.querySelector("#give");
   const waiting = people().filter(p => p.c.req > 0);
   if (!waiting.length) give.innerHTML = '<div class="empty"><div class="big">Всё выдано</div>Новые заявки появятся здесь.</div>';
@@ -527,7 +552,7 @@ async function renderInbox() {
   else rw.innerHTML = '<table class="tbl"><tbody>' + problems.map(a =>
     '<tr><td class="nm">' + esc(a.name) + '</td><td>' + chip("problem", a.label) + '</td>' +
     '<td class="act"><button class="btn sm" data-retry="' + esc(a.name) + '">Повторить</button></td></tr>').join("") + '</tbody></table>';
-  rw.querySelectorAll("[data-retry]").forEach(e => e.onclick = () => retry([e.dataset.retry], e, renderInbox));
+  rw.querySelectorAll("[data-retry]").forEach(e => e.onclick = () => retry([e.dataset.retry], e, refresh));
 }
 
 // --- пакетная замена (слайд-овер) --------------------------------------------
@@ -545,7 +570,7 @@ function openReplace() {
     ev.target.disabled = true;
     try { const res = await api("/api/replace", { method: "POST", body: JSON.stringify({ items }) });
       toast("В очередь на замену: " + res.done.length + (res.bad.length ? ", пропущено: " + res.bad.length : ""));
-      o.remove(); if (SECTION === "accounts") renderAccounts(); else renderInbox(); refreshCounts();
+      o.remove(); refresh();
     } catch (e) { toast(e.message); ev.target.disabled = false; }
   };
   document.body.appendChild(o);
