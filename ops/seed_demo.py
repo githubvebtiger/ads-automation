@@ -52,21 +52,27 @@ DEMO_ROLES = [("demo_ivan", "user"), ("demo_petr", "issuer"), ("demo_sveta", "us
 
 def seed():
     with db.connect() as conn:
+        def apply(name, status):
+            # меняем статус; если он уже не «ждёт выдачи» — снимаем флаг заявки,
+            # чтобы request и status не расходились (как в реальном потоке).
+            db.set_status(conn, name, status)
+            if status != "requested":
+                conn.execute("UPDATE accounts SET request=NULL WHERE name=?", (name,))
+
         for i, (suffix, status) in enumerate(ROWS):
             name = PREFIX + suffix
             by, chat = PEOPLE[i % len(PEOPLE)]
             # запрос замены: открывает запись в журнале, ставит status=requested
             db.request_replacement(conn, name, requested_by="@" + by, requested_chat=chat)
             if status != "requested":
-                # меняем только статус (без action/кредов) — остаётся инертным
-                db.set_status(conn, name, status)
+                apply(name, status)   # инертный статус (без action/кредов)
 
         # аккаунт с ДВУМЯ заменами в истории (для дровера)
         multi = PREFIX + "79990000099"
         db.request_replacement(conn, multi, requested_by="@demo_ivan", requested_chat="900001")
-        db.set_status(conn, multi, "logged_in")           # замена №1 завершена
+        apply(multi, "logged_in")           # замена №1 завершена
         db.request_replacement(conn, multi, requested_by="@demo_ivan", requested_chat="900001")
-        db.set_status(conn, multi, "needs_2fa")           # замена №2 в процессе
+        apply(multi, "needs_2fa")           # замена №2 в процессе
 
         for subj, role in DEMO_ROLES:
             db.set_role(conn, subj, role)

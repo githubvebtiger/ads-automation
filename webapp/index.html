@@ -405,12 +405,36 @@ function drawPerson() {
   const c = document.getElementById("content");
   const p = people().find(x => x.chat === PERSON);
   if (!p) { PERSON = null; return renderPeople(); }
+  const waiting = p.rows.filter(a => a.status === "requested").map(a => a.name);
+  const giveBox = waiting.length ?
+    '<div class="card">' +
+      '<div class="h2" style="margin:0 0 8px">Выдать пачкой — ' + esc(p.name) + '</div>' +
+      '<div class="sub" style="margin-bottom:8px">По строке: <b style="color:var(--text)">имя логин:пароль</b>. «Подставить имена» вставит только его заявки.</div>' +
+      '<textarea class="f" id="pGiveTa" style="min-height:120px" placeholder="' + esc(waiting[0]) + ' 79990000000:пароль"></textarea>' +
+      '<div style="display:flex;gap:8px;align-items:center;margin-top:10px;flex-wrap:wrap">' +
+        '<button class="btn" id="pFill">Подставить имена (' + waiting.length + ')</button>' +
+        '<span style="flex:1"></span><button class="btn pri" id="pGive">Выдать пачкой</button></div>' +
+    '</div>' : "";
   c.innerHTML = '<div style="display:flex;align-items:center;gap:12px;margin-bottom:12px">' +
     '<button class="btn sm" id="back">← Сотрудники</button>' +
     '<div><div style="font-weight:600;font-size:15px">' + esc(p.name) + '</div>' +
     '<div class="sub">всего ' + p.c.total + ' · ждут выдачи ' + p.c.req + ' · проблемы ' + p.c.prob + ' · готово ' + p.c.ok + '</div></div></div>' +
-    '<div id="ptbl"></div>';
+    giveBox + '<div id="ptbl"></div>';
   c.querySelector("#back").onclick = () => { PERSON = null; SEL.clear(); renderPeople(); };
+  if (waiting.length) {
+    const ta = c.querySelector("#pGiveTa");
+    c.querySelector("#pFill").onclick = () => { ta.value = waiting.map(n => n + " ").join("\n"); ta.focus(); };
+    c.querySelector("#pGive").onclick = async (ev) => {
+      const list = parseBulk(ta.value);
+      if (!list.length) return toast("Формат: имя логин:пароль");
+      ev.target.disabled = true;
+      try {
+        const res = await api("/api/fulfill", { method: "POST", body: JSON.stringify({ items: list }) });
+        toast("Выдано: " + res.done.length + (res.missing.length ? ", не найдено заявок: " + res.missing.length : ""));
+        renderPeople(); refreshCounts();
+      } catch (e) { toast(e.message); ev.target.disabled = false; }
+    };
+  }
   mountTable(c.querySelector("#ptbl"), p.rows, () => renderPeople());
 }
 
@@ -418,57 +442,33 @@ function drawPerson() {
 async function renderInbox() {
   const c = document.getElementById("content");
   c.innerHTML = '<div class="empty">Загрузка…</div>';
-  let accs, pend;
-  try { [accs, pend] = await Promise.all([api("/api/accounts"), api("/api/pending")]); }
+  let accs;
+  try { accs = await api("/api/accounts"); }
   catch (e) { c.innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; return; }
   const items = accs.items, problems = items.filter(a => a.cls === "problem");
-  const m = { req: pend.items.length, work: items.filter(a => a.cls === "wait" && a.status !== "requested").length,
+  const m = { req: items.filter(a => a.status === "requested").length,
+              work: items.filter(a => a.cls === "wait" && a.status !== "requested").length,
               ok: items.filter(a => a.cls === "ok").length, prob: problems.length };
   let h = '<div class="metrics">' +
     '<div class="metric"><div class="n" style="color:var(--warn)">' + m.req + '</div><div class="l">ждут выдачи</div></div>' +
     '<div class="metric"><div class="n">' + m.work + '</div><div class="l">в работе</div></div>' +
     '<div class="metric"><div class="n" style="color:var(--ok)">' + m.ok + '</div><div class="l">готово</div></div>' +
     '<div class="metric"><div class="n" style="color:var(--danger)">' + m.prob + '</div><div class="l">проблемы</div></div></div>';
-  h += '<div class="h2">Выдать замены — пачкой</div><div id="give"></div>';
+  h += '<div class="h2">Кому выдать</div><div id="give"></div>';
   h += '<div class="h2">Требуют действия</div><div id="rw"></div>';
   c.innerHTML = h;
 
+  ACC = items;                          // чтобы people() видел данные
   const give = c.querySelector("#give");
-  if (!pend.items.length) give.innerHTML = '<div class="empty">Заявок на выдачу нет.</div>';
+  const waiting = people().filter(p => p.c.req > 0);
+  if (!waiting.length) give.innerHTML = '<div class="empty">Никому не нужно выдавать.</div>';
   else {
-    give.innerHTML =
-      '<div class="card">' +
-        '<div class="sub" style="margin-bottom:8px">По строке на аккаунт: <b style="color:var(--text)">имя логин:пароль</b>. Кнопка ниже подставит имена заявок — останется дописать креды.</div>' +
-        '<textarea class="f" id="giveTa" style="min-height:150px" placeholder="test-vk-79990000001 79990000000:пароль&#10;test-vk-79990000002 79991112222:пароль"></textarea>' +
-        '<div style="display:flex;gap:8px;align-items:center;margin-top:10px;flex-wrap:wrap">' +
-          '<button class="btn" id="fillNames">Подставить имена заявок (' + pend.items.length + ')</button>' +
-          '<span style="flex:1"></span>' +
-          '<button class="btn pri" id="giveBtn">Выдать пачкой</button>' +
-        '</div>' +
-      '</div>' +
-      '<div class="h2" style="margin-top:14px">Ждут выдачи (' + pend.items.length + ')</div>' +
-      '<table class="tbl"><tbody>' + pend.items.map(it =>
-        '<tr><td class="nm">' + esc(it.name) + '</td><td class="sub">от ' + esc(it.requested_by) + '</td>' +
-        '<td class="act"><button class="btn sm dgr" data-cancel="' + esc(it.name) + '">Отменить</button></td></tr>').join("") +
-      '</tbody></table>';
-    const ta = give.querySelector("#giveTa");
-    give.querySelector("#fillNames").onclick = () => { ta.value = pend.items.map(it => it.name + " ").join("\n"); ta.focus(); };
-    give.querySelector("#giveBtn").onclick = async (ev) => {
-      const list = parseBulk(ta.value);
-      if (!list.length) return toast("Формат: имя логин:пароль");
-      ev.target.disabled = true;
-      try {
-        const res = await api("/api/fulfill", { method: "POST", body: JSON.stringify({ items: list }) });
-        toast("Выдано: " + res.done.length + (res.missing.length ? ", не найдено заявок: " + res.missing.length : ""));
-        renderInbox(); refreshCounts();
-      } catch (e) { toast(e.message); ev.target.disabled = false; }
-    };
-    give.querySelectorAll("[data-cancel]").forEach(b => b.onclick = async () => {
-      b.disabled = true;
-      try { const res = await api("/api/cancel", { method: "POST", body: JSON.stringify({ names: [b.dataset.cancel] }) });
-        if (res.cancelled.length) { toast("Отменено: " + b.dataset.cancel); renderInbox(); refreshCounts(); }
-        else { toast("Не найдено"); b.disabled = false; }
-      } catch (e) { toast(e.message); b.disabled = false; }
+    give.innerHTML = '<table class="tbl"><tbody>' + waiting.map(p =>
+      '<tr data-person="' + esc(p.chat) + '" style="cursor:pointer"><td class="nm">' + esc(p.name) + '</td>' +
+      '<td><span class="chip wait" style="background:var(--warn-bg);color:var(--warn)"><span class="dot"></span>' + p.c.req + ' ждут выдачи</span></td>' +
+      '<td class="act sub" style="font-size:18px">›</td></tr>').join("") + '</tbody></table>';
+    give.querySelectorAll("[data-person]").forEach(r => r.onclick = () => {
+      SECTION = "people"; PERSON = r.dataset.person; SEL.clear(); EDIT = null; go();
     });
   }
 
