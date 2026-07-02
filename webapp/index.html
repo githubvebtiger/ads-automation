@@ -8,14 +8,15 @@
 <style>
   :root {
     --bg: #f6f7f9; --surface: #ffffff; --sidebar: #fbfbfd;
-    --text: #17181b; --muted: #656a72; --faint: #969ba3; --line: #eceef1;
-    --accent: #5b5bd6; --accent-bg: #eeeefb; --accent-line: #d6d6f5;
+    --text: #17181b; --muted: #656a72; --faint: #767b83; --line: #eceef1;
+    --accent: #5b5bd6; --accent-hover: #4a4ac2; --accent-bg: #eeeefb; --accent-line: #d6d6f5;
     --ok: #12805c; --ok-bg: #e7f6ef;
     --warn: #9a6700; --warn-bg: #fdf4e3;
     --danger: #c0362c; --danger-bg: #fdeceb;
-    --hover: #f4f5f7;
+    --hover: #f4f5f7; --chip-neutral: #f0f1f3;
     --r: 8px;
   }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; }
   body { font: 14px/1.45 -apple-system, system-ui, "Segoe UI", Roboto, Arial, sans-serif;
@@ -54,7 +55,7 @@
          font-weight: 500; cursor: pointer; white-space: nowrap; }
   .btn:hover { background: var(--hover); }
   .btn.pri { background: var(--accent); border-color: var(--accent); color: #fff; }
-  .btn.pri:hover { background: #4a4ac2; }
+  .btn.pri:hover { background: var(--accent-hover); }
   .btn.sm { padding: 5px 10px; font-size: 13px; }
   .btn.dgr { color: var(--danger); }
   .btn:disabled { opacity: .5; cursor: default; }
@@ -87,13 +88,18 @@
   .tbl .cbx.on { color: var(--accent); }
   .tbl .act { text-align: right; white-space: nowrap; }
   .tbl .sub { color: var(--faint); }
+  table.givetbl { min-width: 0; table-layout: fixed; }
+  .givetbl td:first-child, .givetbl th:first-child { width: 42%; }
+  .givetbl .nm { white-space: normal; word-break: break-all; }
+  .givetbl td { padding: 6px 8px; }
 
   .chip { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; padding: 2px 9px;
           border-radius: 12px; white-space: nowrap; font-weight: 500; }
   .chip.ok { background: var(--ok-bg); color: var(--ok); }
   .chip.problem { background: var(--danger-bg); color: var(--danger); }
-  .chip.wait { background: #f0f1f3; color: var(--muted); }
-  .chip.deleted { background: #f0f1f3; color: var(--faint); }
+  .chip.warn { background: var(--warn-bg); color: var(--warn); }
+  .chip.wait { background: var(--chip-neutral); color: var(--muted); }
+  .chip.deleted { background: var(--chip-neutral); color: var(--faint); }
   .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 
   input.f, textarea.f, select.f { width: 100%; padding: 8px 10px; border: 1px solid var(--line);
@@ -198,7 +204,7 @@ function shell() {
       '<div class="foot">' + (ME.username ? "@" + esc(ME.username) : "id " + esc(ME.chat_id)) + ' · ' + ROLE_NAME[ME.role] + logoutLink() + '</div>' +
     '</div><div class="main">' +
       '<div class="top"><h1 id="ttl"></h1>' +
-        '<div class="search" id="searchBox" style="display:none">' + ic("search", 16) + '<input id="q" placeholder="Поиск профиля"></div>' +
+        '<div class="search" id="searchBox" style="display:none">' + ic("search", 16) + '<input id="q" aria-label="Поиск профиля" placeholder="Поиск профиля"></div>' +
         '<div class="spacer"></div><div id="topAct"></div></div>' +
       '<div class="content" id="content"></div></div></div>';
   root.querySelectorAll("[data-sec]").forEach(a => a.onclick = () => { SECTION = a.dataset.sec; PERSON = null; SEL.clear(); EDIT = null; go(); });
@@ -290,7 +296,7 @@ function mountTable(mount, rows, reload) {
     '<th>профиль</th><th>статус</th><th>заявитель</th><th>обновлён</th><th></th></tr></thead><tbody>' + body + '</tbody></table>';
   if (SEL.size) {
     mount.querySelector("#bRetry").onclick = () => bulkAction("/api/retry", "retried", "Повтор запущен", reload);
-    mount.querySelector("#bCancel").onclick = () => bulkAction("/api/cancel", "cancelled", "Отменено", reload);
+    mount.querySelector("#bCancel").onclick = () => { if (confirm("Отменить заявки: " + SEL.size + "?")) bulkAction("/api/cancel", "cancelled", "Отменено", reload); };
     mount.querySelector("#bClear").onclick = () => { SEL.clear(); rr(); };
   }
   const sa = mount.querySelector("#selAll");
@@ -318,7 +324,7 @@ function replCard(r, num) {
 }
 async function openAccount(name) {
   const o = document.createElement("div"); o.className = "over";
-  o.innerHTML = '<div class="panel"><button class="btn link close">' + ic("x", 16) + '</button>' +
+  o.innerHTML = '<div class="panel"><button class="btn link close" aria-label="Закрыть">' + ic("x", 16) + '</button>' +
     '<h3>' + esc(name) + '</h3><div id="det" class="sub">Загрузка…</div></div>';
   o.onclick = (e) => { if (e.target === o) o.remove(); };
   o.querySelector(".close").onclick = () => o.remove();
@@ -337,8 +343,8 @@ function giveRow(name, cols) {
   return '<tr data-giverow="' + esc(name) + '"><td colspan="' + cols + '" style="background:var(--accent-bg)">' +
     '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
     '<span class="sub" style="min-width:120px">' + esc(name) + '</span>' +
-    '<input class="f lg" style="flex:1;min-width:120px" placeholder="логин">' +
-    '<input class="f pw" style="flex:1;min-width:120px" placeholder="пароль">' +
+    '<input class="f lg" aria-label="логин" style="flex:1;min-width:120px" placeholder="логин">' +
+    '<input class="f pw" aria-label="пароль" style="flex:1;min-width:120px" placeholder="пароль">' +
     '<button class="btn pri sm give">Выдать</button>' +
     '<button class="btn sm cancel">Отмена</button></div></td></tr>';
 }
@@ -360,7 +366,9 @@ function wireGiveRows(mount, reload, rr) {
 async function bulkAction(path, key, okmsg, reload) {
   const names = [...SEL];
   try { const res = await api(path, { method: "POST", body: JSON.stringify({ names }) });
-    const n = (res[key] || []).length; toast(n ? okmsg + ": " + n : "Нет подходящих");
+    const n = (res[key] || []).length;
+    const skipped = (res.skipped || []).length;   // /api/retry возвращает пропущенные (не в статусе проблемы)
+    toast(n ? okmsg + ": " + n + (skipped ? ", пропущено: " + skipped : "") : "Нет подходящих");
     SEL.clear(); reload(); refreshCounts();
   } catch (e) { toast(e.message); }
 }
@@ -395,7 +403,7 @@ async function renderPeople() {
   c.innerHTML = '<table class="tbl"><thead><tr><th>сотрудник</th><th>всего</th><th>ждут выдачи</th><th>проблемы</th><th>готово</th><th></th></tr></thead><tbody>' +
     list.map(p => '<tr data-person="' + esc(p.chat) + '" style="cursor:pointer"><td class="nm">' + esc(p.name) + '</td>' +
       '<td class="sub">' + p.c.total + '</td>' +
-      '<td>' + (p.c.req ? '<span class="chip wait" style="background:var(--warn-bg);color:var(--warn)">' + p.c.req + '</span>' : '<span class="sub">—</span>') + '</td>' +
+      '<td>' + (p.c.req ? '<span class="chip warn">' + p.c.req + '</span>' : '<span class="sub">—</span>') + '</td>' +
       '<td>' + (p.c.prob ? '<span class="chip problem">' + p.c.prob + '</span>' : '<span class="sub">—</span>') + '</td>' +
       '<td class="sub">' + p.c.ok + '</td>' +
       '<td class="act sub" style="font-size:18px">›</td></tr>').join("") + '</tbody></table>';
@@ -413,11 +421,11 @@ function drawPerson() {
       '<div class="h2" style="margin:0 0 8px">Выдать замены — ' + esc(p.name) + '</div>' +
       '<div class="sub" style="margin-bottom:8px">Впишите <b style="color:var(--text)">логин:пароль</b> напротив каждой заявки — или вставьте креды столбцом, они разложатся по порядку.</div>' +
       '<div style="display:flex;gap:8px;margin-bottom:10px">' +
-        '<textarea class="f" id="pcol" style="min-height:60px;flex:1" placeholder="логин:пароль — по строке, разложатся сверху вниз"></textarea>' +
+        '<textarea class="f" id="pcol" aria-label="Креды столбцом" style="min-height:60px;flex:1" placeholder="логин:пароль — по строке, разложатся сверху вниз"></textarea>' +
         '<button class="btn" id="pspread" style="align-self:flex-start">Разложить</button></div>' +
-      '<table class="tbl"><thead><tr><th>заявка</th><th>логин:пароль</th></tr></thead><tbody>' +
+      '<table class="tbl givetbl"><thead><tr><th>заявка</th><th>логин:пароль</th></tr></thead><tbody>' +
         waitingRows.map(a => '<tr><td class="nm">' + esc(a.name) + '</td>' +
-          '<td style="padding:6px 8px"><input class="f cr" data-name="' + esc(a.name) + '" placeholder="логин:пароль"></td></tr>').join("") +
+          '<td><input class="f cr" data-name="' + esc(a.name) + '" aria-label="логин:пароль для ' + esc(a.name) + '" placeholder="логин:пароль"></td></tr>').join("") +
       '</tbody></table>' +
       '<div style="margin-top:12px"><button class="btn pri" id="pgive" disabled>Выдать заполненные (0)</button></div>' +
     '</div>' : "";
@@ -447,8 +455,13 @@ function drawPerson() {
     cells.forEach(inp => inp.addEventListener("input", refresh));
     c.querySelector("#pspread").onclick = () => {
       const lines = c.querySelector("#pcol").value.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+      if (!lines.length) return toast("Вставьте креды столбцом");
+      const willClobber = cells.slice(0, lines.length).some(inp => inp.value.trim());
+      if (willClobber && !confirm("Перезаписать уже заполненные поля?")) return;
       lines.forEach((ln, i) => { if (cells[i]) cells[i].value = ln; });
       refresh();
+      if (lines.length > cells.length) toast("Лишних строк отброшено: " + (lines.length - cells.length));
+      else if (lines.length < cells.length) toast("Заполнено строк: " + lines.length + " из " + cells.length);
     };
     giveBtn.onclick = async (ev) => {
       const { items, bad } = gather();
@@ -498,11 +511,11 @@ async function renderInbox() {
   ACC = items;                          // чтобы people() видел данные
   const give = c.querySelector("#give");
   const waiting = people().filter(p => p.c.req > 0);
-  if (!waiting.length) give.innerHTML = '<div class="empty">Никому не нужно выдавать.</div>';
+  if (!waiting.length) give.innerHTML = '<div class="empty"><div class="big">Всё выдано</div>Новые заявки появятся здесь.</div>';
   else {
     give.innerHTML = '<table class="tbl"><tbody>' + waiting.map(p =>
       '<tr data-person="' + esc(p.chat) + '" style="cursor:pointer"><td class="nm">' + esc(p.name) + '</td>' +
-      '<td><span class="chip wait" style="background:var(--warn-bg);color:var(--warn)"><span class="dot"></span>' + p.c.req + ' ждут выдачи</span></td>' +
+      '<td><span class="chip warn"><span class="dot"></span>' + p.c.req + ' ждут выдачи</span></td>' +
       '<td class="act sub" style="font-size:18px">›</td></tr>').join("") + '</tbody></table>';
     give.querySelectorAll("[data-person]").forEach(r => r.onclick = () => {
       SECTION = "people"; PERSON = r.dataset.person; SEL.clear(); EDIT = null; go();
@@ -520,9 +533,9 @@ async function renderInbox() {
 // --- пакетная замена (слайд-овер) --------------------------------------------
 function openReplace() {
   const o = document.createElement("div"); o.className = "over";
-  o.innerHTML = '<div class="panel"><button class="btn link close">' + ic("x", 16) + '</button>' +
+  o.innerHTML = '<div class="panel"><button class="btn link close" aria-label="Закрыть">' + ic("x", 16) + '</button>' +
     '<h3>Заменить пачкой</h3><p class="sub" style="margin:4px 0 12px">Все встанут в очередь на пересоздание и вход сразу — заявка не нужна.</p>' +
-    '<textarea class="f" id="bulkTa" placeholder="По строке: имя логин:пароль&#10;vk-79990000000 79991112222:pass"></textarea>' +
+    '<textarea class="f" id="bulkTa" aria-label="Список: имя логин:пароль" placeholder="По строке: имя логин:пароль&#10;vk-79990000000 79991112222:pass"></textarea>' +
     '<div style="height:10px"></div><button class="btn pri" id="doRepl">Заменить</button></div>';
   o.onclick = (e) => { if (e.target === o) o.remove(); };
   o.querySelector(".close").onclick = () => o.remove();
@@ -531,7 +544,7 @@ function openReplace() {
     if (!items.length) return toast("Формат: имя логин:пароль");
     ev.target.disabled = true;
     try { const res = await api("/api/replace", { method: "POST", body: JSON.stringify({ items }) });
-      toast("На замену: " + res.done.length + (res.bad.length ? ", пропущено: " + res.bad.length : ""));
+      toast("В очередь на замену: " + res.done.length + (res.bad.length ? ", пропущено: " + res.bad.length : ""));
       o.remove(); if (SECTION === "accounts") renderAccounts(); else renderInbox(); refreshCounts();
     } catch (e) { toast(e.message); ev.target.disabled = false; }
   };
@@ -553,6 +566,7 @@ function parseBulk(text) {
 // --- Статистика --------------------------------------------------------------
 async function renderStats() {
   const c = document.getElementById("content");
+  c.innerHTML = '<div class="empty">Загрузка…</div>';
   let s; try { s = await api("/api/status"); } catch (e) { c.innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; return; }
   c.innerHTML = '<div class="metrics" style="grid-template-columns:repeat(2,1fr)">' +
     '<div class="metric"><div class="n">' + s.total + '</div><div class="l">всего аккаунтов</div></div>' +
@@ -564,19 +578,25 @@ async function renderStats() {
 }
 
 // --- Доступы -----------------------------------------------------------------
+function isSelf(subj) {
+  const s = String(subj || "").trim().replace(/^@/, "").toLowerCase();
+  return s === String(ME.chat_id) || (ME.username && s === ME.username.toLowerCase());
+}
 async function renderRoles() {
   const c = document.getElementById("content");
+  c.innerHTML = '<div class="empty">Загрузка…</div>';
   let data; try { data = await api("/api/roles"); } catch (e) { c.innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; return; }
   const owners = data.owners.length ? data.owners.map(esc).join(", ") : "—";
   c.innerHTML = '<div class="card"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
-    '<input class="f" id="subj" style="flex:1;min-width:160px" placeholder="@username или chat_id">' +
-    '<select class="f" id="role" style="width:auto"><option value="user">Сотрудник</option><option value="issuer">Выдающий</option><option value="admin">Админ</option></select>' +
-    '<button class="btn pri" id="add">Выдать доступ</button></div>' +
+    '<input class="f" id="subj" aria-label="@username или chat_id" style="flex:1;min-width:160px" placeholder="@username или chat_id">' +
+    '<select class="f" id="role" aria-label="Роль" style="width:auto"><option value="user">Сотрудник</option><option value="issuer">Выдающий</option><option value="admin">Админ</option></select>' +
+    '<button class="btn pri" id="add">Добавить доступ</button></div>' +
     '<div class="sub" style="margin-top:8px">Главные админы (защищены): ' + owners + '</div></div>' +
     '<div class="h2">Кому выдан доступ</div><div id="rl"></div>';
   c.querySelector("#add").onclick = async (ev) => {
     const subject = c.querySelector("#subj").value.trim(), role = c.querySelector("#role").value;
     if (!subject) return toast("Впишите @username или chat_id");
+    if (isSelf(subject) && !confirm("Это вы. Сменить роль себе?")) return;
     ev.target.disabled = true;
     try { const res = await api("/api/roles/set", { method: "POST", body: JSON.stringify({ subject, role }) });
       toast(res.protected && res.protected.length ? "Защищён: " + res.protected.join(", ") : (res.applied.join("; ") || "Без изменений"));
@@ -588,7 +608,10 @@ async function renderRoles() {
   rl.innerHTML = '<table class="tbl"><tbody>' + data.items.map(i =>
     '<tr><td class="nm">' + esc(i.display) + '</td><td class="sub">' + esc(i.role_title) + '</td>' +
     '<td class="act"><button class="btn sm dgr" data-rm="' + esc(i.subject) + '">Убрать</button></td></tr>').join("") + '</tbody></table>';
-  rl.querySelectorAll("[data-rm]").forEach(b => b.onclick = async () => { b.disabled = true;
+  rl.querySelectorAll("[data-rm]").forEach(b => b.onclick = async () => {
+    if (!confirm("Убрать доступ у " + b.dataset.rm + "?")) return;
+    if (isSelf(b.dataset.rm) && !confirm("Это вы. Точно снять доступ себе? Вы потеряете доступ к панели.")) return;
+    b.disabled = true;
     try { const res = await api("/api/roles/remove", { method: "POST", body: JSON.stringify({ subject: b.dataset.rm }) });
       if (res.protected && res.protected.length) { toast("Защищён"); b.disabled = false; } else { toast("Доступ убран"); renderRoles(); }
     } catch (e) { toast(e.message); b.disabled = false; } });
@@ -598,7 +621,7 @@ async function renderRoles() {
 function renderBoard() {
   const c = document.getElementById("content");
   c.innerHTML = '<div class="card"><div class="h2" style="margin-top:0">Запросить замену</div>' +
-    '<textarea class="f" id="names" placeholder="Имена профилей через пробел, запятую или с новой строки"></textarea>' +
+    '<textarea class="f" id="names" aria-label="Имена профилей" placeholder="Имена профилей через пробел, запятую или с новой строки"></textarea>' +
     '<div style="height:8px"></div><button class="btn pri" id="req">Запросить</button></div><div id="bl"></div>';
   c.querySelector("#req").onclick = async (ev) => {
     const names = c.querySelector("#names").value.trim(); if (!names) return toast("Впишите имена профилей");

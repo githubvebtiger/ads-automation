@@ -116,9 +116,6 @@ def _acc_view(a: dict) -> dict:
         "label": bot.status_label(st),
         "cls": bot._status_class(st),           # ok | wait | problem | deleted — для цвета
         "requested_by": a.get("requested_by") or "",
-        "attempts": a.get("attempts") or 0,
-        "action": (a.get("action") or "").strip(),
-        "has_creds": bool((a.get("vk_login") or "").strip()),
         "updated_at": a.get("updated_at") or "",
         "requested_chat": a.get("requested_chat") or "",   # стабильный ключ группировки по сотруднику
     }
@@ -128,24 +125,6 @@ def _acc_view(a: dict) -> dict:
 def api_config():
     """Публичная конфигурация для фронтенда (имя бота для кнопки входа)."""
     return {"bot_username": BOT_USERNAME}
-
-
-@app.get("/auth/telegram")
-def auth_telegram(request: Request):
-    """Цель редиректа Telegram Login Widget: проверяем подпись, ставим cookie-сессию."""
-    params = dict(request.query_params)
-    data = webauth.verify_login_widget(params, _bot_token(), INIT_MAX_AGE)
-    if not data:
-        raise HTTPException(status_code=401, detail="Ошибка входа через Telegram.")
-    chat_id = data.get("id")
-    username = data.get("username")
-    bot._remember_contact(chat_id, username)
-    tok = webauth.make_session({"chat_id": int(chat_id), "username": username},
-                               _session_secret())
-    resp = RedirectResponse("/", status_code=302)
-    resp.set_cookie(COOKIE, tok, max_age=INIT_MAX_AGE, httponly=True,
-                    secure=True, samesite="lax")
-    return resp
 
 
 @app.get("/auth/tg")
@@ -182,15 +161,6 @@ def api_board(u: dict = Depends(current_user)):
     with db.connect() as conn:
         accs = db.accounts_for_requester(conn, str(u["chat_id"]))
     return {"items": [_acc_view(a) for a in accs]}
-
-
-@app.get("/api/pending")
-def api_pending(u: dict = Depends(require("admin", "issuer"))):
-    """Заявки, ожидающие выдачи кредов."""
-    with db.connect() as conn:
-        reqs = db.pending_requests(conn)
-    return {"items": [{"name": r["name"], "requested_by": r.get("requested_by") or "—"}
-                      for r in reqs]}
 
 
 @app.post("/api/request")

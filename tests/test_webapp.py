@@ -50,18 +50,6 @@ def test_no_initdata_is_401(client):
     assert client.get("/api/me").status_code == 401
 
 
-def test_login_widget_sets_session_then_me_works(client):
-    with db.connect() as c:
-        db.set_role(c, "555", "issuer")
-    payload = webauth.build_login_widget(TOKEN, {"id": 555, "username": "ivan"})
-    r = client.get("/auth/telegram", params=payload, follow_redirects=False)
-    assert r.status_code == 302                         # вход принят, редирект на /
-    me = client.get("/api/me")                          # cookie уходит автоматически
-    assert me.status_code == 200 and me.json()["role"] == "issuer"
-    client.get("/auth/logout")
-    assert client.get("/api/me").status_code == 401     # после выхода — снова нужен вход
-
-
 def test_auth_tg_link_logs_in(client):
     with db.connect() as c:
         db.set_role(c, "555", "admin")
@@ -82,13 +70,6 @@ def test_auth_tg_rejects_expired_and_garbage(client):
                       follow_redirects=False).status_code == 401
 
 
-def test_bad_login_widget_rejected(client):
-    payload = webauth.build_login_widget(TOKEN, {"id": 555})
-    payload["hash"] = "deadbeef"
-    assert client.get("/auth/telegram", params=payload,
-                      follow_redirects=False).status_code == 401
-
-
 def test_config_returns_bot_username(client, monkeypatch):
     monkeypatch.setattr(webapp, "BOT_USERNAME", "zamenaakkovbot")
     assert client.get("/api/config").json()["bot_username"] == "zamenaakkovbot"
@@ -103,13 +84,6 @@ def test_request_and_board_flow(client):
     board = client.get("/api/board", headers=h).json()["items"]
     assert {i["name"] for i in board} == {"vk-1", "vk-2"}
     assert all(i["label"] for i in board)            # есть человекочитаемый статус
-
-
-def test_pending_requires_issuer_or_admin(client):
-    with db.connect() as c:
-        db.set_role(c, "555", "user")
-    # сотрудник не видит чужую очередь выдачи
-    assert client.get("/api/pending", headers=_hdr({"id": 555})).status_code == 403
 
 
 def test_fulfill_sets_replace_action(client):

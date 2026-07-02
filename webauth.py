@@ -72,34 +72,6 @@ def verify_init_data(init_data: str, bot_token: str,
     return data
 
 
-def verify_login_widget(data: dict, bot_token: str, max_age_sec: int = 86400) -> dict | None:
-    """Проверка данных от Telegram Login Widget («Войти через Telegram» на САЙТЕ).
-
-    ВАЖНО: схема подписи ОТЛИЧАЕТСЯ от Mini App initData —
-        secret_key = SHA256(<bot_token>)            (не HMAC(WebAppData, token))
-        hash       = HMAC_SHA256(key=secret_key, message=data_check_string)
-    data_check_string — поля (кроме hash), отсортированные, склеенные "k=v" через \\n.
-    Возвращает data (с id/username/...), если подпись валидна и не просрочена, иначе None.
-    """
-    if not data or not bot_token or not data.get("hash"):
-        return None
-    received = data["hash"]
-    pairs = [(k, str(v)) for k, v in data.items() if k != "hash"]
-    check = "\n".join(sorted(f"{k}={v}" for k, v in pairs))
-    secret = hashlib.sha256(bot_token.encode()).digest()
-    calc = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(calc, received):
-        return None
-    if max_age_sec:
-        try:
-            auth_date = int(data.get("auth_date", "0"))
-        except (ValueError, TypeError):
-            return None
-        if auth_date <= 0 or (time.time() - auth_date) > max_age_sec:
-            return None
-    return data
-
-
 def session_secret(bot_token: str, override: str | None = None) -> str:
     """Секрет для подписи cookie-сессии сайта. Общий для бота и веб-приложения,
     чтобы бот мог выдавать ссылку-автологин, а веб её проверял тем же ключом.
@@ -148,13 +120,3 @@ def build_init_data(bot_token: str, user: dict, auth_date: int | None = None,
     h = hmac.new(secret_key, _data_check_string(pairs).encode(), hashlib.sha256).hexdigest()
     from urllib.parse import urlencode
     return urlencode(fields) + "&hash=" + h
-
-
-def build_login_widget(bot_token: str, data: dict, auth_date: int | None = None) -> dict:
-    """Собирает ПОДПИСАННЫЙ payload Login Widget (для тестов/отладки)."""
-    fields = {k: str(v) for k, v in data.items() if k != "hash"}
-    fields.setdefault("auth_date", str(auth_date if auth_date is not None else int(time.time())))
-    check = "\n".join(sorted(f"{k}={v}" for k, v in fields.items()))
-    secret = hashlib.sha256(bot_token.encode()).digest()
-    fields["hash"] = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
-    return fields
