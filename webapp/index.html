@@ -213,7 +213,7 @@ function go() {
   document.getElementById("ttl").textContent = { inbox: "Инбокс", people: "Сотрудники", accounts: "Аккаунты", stats: "Статистика", roles: "Доступы" }[SECTION];
   const sb = document.getElementById("searchBox"); if (sb) sb.style.display = SECTION === "accounts" ? "flex" : "none";
   const ta = document.getElementById("topAct");
-  ta.innerHTML = (SECTION === "inbox" || SECTION === "accounts")
+  ta.innerHTML = (SECTION === "accounts")
     ? '<button class="btn pri" id="repl">' + ic("plus", 15) + 'Заменить пачкой</button>' : "";
   const rb = document.getElementById("repl"); if (rb) rb.onclick = openReplace;
   if (SECTION === "inbox") renderInbox();
@@ -429,30 +429,49 @@ async function renderInbox() {
     '<div class="metric"><div class="n">' + m.work + '</div><div class="l">в работе</div></div>' +
     '<div class="metric"><div class="n" style="color:var(--ok)">' + m.ok + '</div><div class="l">готово</div></div>' +
     '<div class="metric"><div class="n" style="color:var(--danger)">' + m.prob + '</div><div class="l">проблемы</div></div></div>';
-  h += '<div class="h2">Заявки на выдачу</div><div id="pw"></div>';
+  h += '<div class="h2">Выдать замены — пачкой</div><div id="give"></div>';
   h += '<div class="h2">Требуют действия</div><div id="rw"></div>';
   c.innerHTML = h;
-  const pw = c.querySelector("#pw");
-  if (!pend.items.length) pw.innerHTML = '<div class="empty">Заявок на выдачу нет.</div>';
-  else pw.innerHTML = pend.items.map(it => '<div class="card" data-give="' + esc(it.name) + '">' +
-      '<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><span class="nm" style="flex:1">' + esc(it.name) + '</span><span class="sub">от ' + esc(it.requested_by) + '</span></div>' +
-      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px"><input class="f lg" placeholder="логин"><input class="f pw" placeholder="пароль">' +
-      '<button class="btn pri sm give">Выдать</button><button class="btn sm dgr cancel">Отменить</button></div></div>').join("");
-  pw.querySelectorAll("[data-give]").forEach(card => {
-    const name = card.dataset.give;
-    card.querySelector(".give").onclick = async (ev) => {
-      const login = card.querySelector(".lg").value.trim(), password = card.querySelector(".pw").value.trim();
-      if (!login || !password) return toast("Впишите логин и пароль");
+
+  const give = c.querySelector("#give");
+  if (!pend.items.length) give.innerHTML = '<div class="empty">Заявок на выдачу нет.</div>';
+  else {
+    give.innerHTML =
+      '<div class="card">' +
+        '<div class="sub" style="margin-bottom:8px">По строке на аккаунт: <b style="color:var(--text)">имя логин:пароль</b>. Кнопка ниже подставит имена заявок — останется дописать креды.</div>' +
+        '<textarea class="f" id="giveTa" style="min-height:150px" placeholder="test-vk-79990000001 79990000000:пароль&#10;test-vk-79990000002 79991112222:пароль"></textarea>' +
+        '<div style="display:flex;gap:8px;align-items:center;margin-top:10px;flex-wrap:wrap">' +
+          '<button class="btn" id="fillNames">Подставить имена заявок (' + pend.items.length + ')</button>' +
+          '<span style="flex:1"></span>' +
+          '<button class="btn pri" id="giveBtn">Выдать пачкой</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="h2" style="margin-top:14px">Ждут выдачи (' + pend.items.length + ')</div>' +
+      '<table class="tbl"><tbody>' + pend.items.map(it =>
+        '<tr><td class="nm">' + esc(it.name) + '</td><td class="sub">от ' + esc(it.requested_by) + '</td>' +
+        '<td class="act"><button class="btn sm dgr" data-cancel="' + esc(it.name) + '">Отменить</button></td></tr>').join("") +
+      '</tbody></table>';
+    const ta = give.querySelector("#giveTa");
+    give.querySelector("#fillNames").onclick = () => { ta.value = pend.items.map(it => it.name + " ").join("\n"); ta.focus(); };
+    give.querySelector("#giveBtn").onclick = async (ev) => {
+      const list = parseBulk(ta.value);
+      if (!list.length) return toast("Формат: имя логин:пароль");
       ev.target.disabled = true;
-      try { const res = await api("/api/fulfill", { method: "POST", body: JSON.stringify({ items: [{ name, login, password }] }) });
-        if (res.done.length) { toast("Выдано: " + name); card.remove(); refreshCounts(); } else { toast("Заявка не найдена"); ev.target.disabled = false; }
+      try {
+        const res = await api("/api/fulfill", { method: "POST", body: JSON.stringify({ items: list }) });
+        toast("Выдано: " + res.done.length + (res.missing.length ? ", не найдено заявок: " + res.missing.length : ""));
+        renderInbox(); refreshCounts();
       } catch (e) { toast(e.message); ev.target.disabled = false; }
     };
-    card.querySelector(".cancel").onclick = async (ev) => { ev.target.disabled = true;
-      try { const res = await api("/api/cancel", { method: "POST", body: JSON.stringify({ names: [name] }) });
-        if (res.cancelled.length) { toast("Отменено: " + name); card.remove(); refreshCounts(); } else { toast("Не найдено"); ev.target.disabled = false; }
-      } catch (e) { toast(e.message); ev.target.disabled = false; } };
-  });
+    give.querySelectorAll("[data-cancel]").forEach(b => b.onclick = async () => {
+      b.disabled = true;
+      try { const res = await api("/api/cancel", { method: "POST", body: JSON.stringify({ names: [b.dataset.cancel] }) });
+        if (res.cancelled.length) { toast("Отменено: " + b.dataset.cancel); renderInbox(); refreshCounts(); }
+        else { toast("Не найдено"); b.disabled = false; }
+      } catch (e) { toast(e.message); b.disabled = false; }
+    });
+  }
+
   const rw = c.querySelector("#rw");
   if (!problems.length) rw.innerHTML = '<div class="empty">Проблемных аккаунтов нет.</div>';
   else rw.innerHTML = '<table class="tbl"><tbody>' + problems.map(a =>
