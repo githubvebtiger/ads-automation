@@ -405,16 +405,21 @@ function drawPerson() {
   const c = document.getElementById("content");
   const p = people().find(x => x.chat === PERSON);
   if (!p) { PERSON = null; return renderPeople(); }
-  const waiting = p.rows.filter(a => a.status === "requested").map(a => a.name);
-  const giveBox = waiting.length ?
+  // заявки этого сотрудника, стабильный порядок (старые сверху)
+  const waitingRows = p.rows.filter(a => a.status === "requested")
+    .sort((a, b) => (a.updated_at || "").localeCompare(b.updated_at || "") || a.name.localeCompare(b.name));
+  const giveBox = waitingRows.length ?
     '<div class="card">' +
-      '<div class="h2" style="margin:0 0 8px">Выдать пачкой — ' + esc(p.name) + '</div>' +
-      '<div class="sub" style="margin-bottom:8px">По строке: <b style="color:var(--text)">имя логин:пароль</b>. «Подставить имена» вставит только его заявки.</div>' +
-      '<textarea class="f" id="pGiveTa" style="min-height:120px" placeholder="' + esc(waiting[0]) + ' 79990000000:пароль"></textarea>' +
-      '<div style="display:flex;gap:8px;align-items:center;margin-top:10px;flex-wrap:wrap">' +
-        '<button class="btn" id="pFill">Подставить имена (' + waiting.length + ')</button>' +
-        '<span style="flex:1"></span><button class="btn pri" id="pCheck">Проверить и выдать</button></div>' +
-      '<div id="pVerify"></div>' +
+      '<div class="h2" style="margin:0 0 8px">Выдать замены — ' + esc(p.name) + '</div>' +
+      '<div class="sub" style="margin-bottom:8px">Впишите <b style="color:var(--text)">логин:пароль</b> напротив каждой заявки — или вставьте креды столбцом, они разложатся по порядку.</div>' +
+      '<div style="display:flex;gap:8px;margin-bottom:10px">' +
+        '<textarea class="f" id="pcol" style="min-height:60px;flex:1" placeholder="логин:пароль — по строке, разложатся сверху вниз"></textarea>' +
+        '<button class="btn" id="pspread" style="align-self:flex-start">Разложить</button></div>' +
+      '<table class="tbl"><thead><tr><th>заявка</th><th>логин:пароль</th></tr></thead><tbody>' +
+        waitingRows.map(a => '<tr><td class="nm">' + esc(a.name) + '</td>' +
+          '<td style="padding:6px 8px"><input class="f cr" data-name="' + esc(a.name) + '" placeholder="логин:пароль"></td></tr>').join("") +
+      '</tbody></table>' +
+      '<div style="margin-top:12px"><button class="btn pri" id="pgive" disabled>Выдать заполненные (0)</button></div>' +
     '</div>' : "";
   c.innerHTML = '<div style="display:flex;align-items:center;gap:12px;margin-bottom:12px">' +
     '<button class="btn sm" id="back">← Сотрудники</button>' +
@@ -422,44 +427,52 @@ function drawPerson() {
     '<div class="sub">всего ' + p.c.total + ' · ждут выдачи ' + p.c.req + ' · проблемы ' + p.c.prob + ' · готово ' + p.c.ok + '</div></div></div>' +
     giveBox + '<div id="ptbl"></div>';
   c.querySelector("#back").onclick = () => { PERSON = null; SEL.clear(); renderPeople(); };
-  if (waiting.length) {
-    const ta = c.querySelector("#pGiveTa");
-    const verify = c.querySelector("#pVerify");
-    const pendSet = new Set(waiting);
-    c.querySelector("#pFill").onclick = () => { ta.value = waiting.map(n => n + " ").join("\n"); ta.focus(); };
-    c.querySelector("#pCheck").onclick = () => {
-      const lines = ta.value.split(/\r?\n/).filter(l => l.trim());
-      const list = parseBulk(ta.value);
-      const seen = new Set(list.map(x => x.name));
-      const matched = list.filter(x => pendSet.has(x.name));
-      const unknown = list.filter(x => !pendSet.has(x.name));
-      const notFilled = waiting.filter(n => !seen.has(n));
-      const malformed = lines.length - list.length;      // строки без логин:пароль
-      const block = (cls, title, names) => names.length
-        ? '<div style="margin-top:8px"><span class="chip ' + cls + '">' + names.length + '</span> <b style="font-weight:500">' + title + '</b>'
-          + '<div class="sub" style="margin-top:4px;word-break:break-all">' + names.map(esc).join(", ") + '</div></div>' : "";
-      verify.innerHTML = '<div style="border-top:1px solid var(--line);margin-top:12px;padding-top:12px">' +
-        block("ok", "к выдаче — совпали с заявками", matched.map(x => x.name)) +
-        block("problem", "нет таких заявок у " + esc(p.name) + " — не выдам, проверьте имя", unknown.map(x => x.name)) +
-        block("wait", "останутся ждать (не вписаны)", notFilled) +
-        (malformed > 0 ? '<div class="sub" style="margin-top:8px;color:var(--danger)">Строк без «логин:пароль»: ' + malformed + '</div>' : "") +
-        '<div style="display:flex;gap:8px;margin-top:12px">' +
-          '<button class="btn pri" id="pConfirm"' + (matched.length ? "" : " disabled") + '>Выдать ' + matched.length + '</button>' +
-          '<button class="btn" id="pEdit">Изменить</button></div>' +
-      '</div>';
-      verify.querySelector("#pEdit").onclick = () => { verify.innerHTML = ""; ta.focus(); };
-      const conf = verify.querySelector("#pConfirm");
-      if (matched.length) conf.onclick = async (ev) => {
-        ev.target.disabled = true;
-        try {
-          const res = await api("/api/fulfill", { method: "POST", body: JSON.stringify({ items: matched }) });
-          toast("Выдано: " + res.done.length + (res.missing.length ? ", не найдено: " + res.missing.length : ""));
-          renderPeople(); refreshCounts();
-        } catch (e) { toast(e.message); ev.target.disabled = false; }
-      };
+  if (waitingRows.length) {
+    const cells = [...c.querySelectorAll(".cr")];
+    const giveBtn = c.querySelector("#pgive");
+    const gather = () => {                 // валидные строки + счётчик мусора
+      const items = [], bad = [];
+      cells.forEach(inp => {
+        const cred = parseCred(inp.value);
+        if (cred) items.push({ name: inp.dataset.name, login: cred.login, password: cred.password });
+        else if (inp.value.trim()) bad.push(inp.dataset.name);
+      });
+      return { items, bad };
+    };
+    const refresh = () => {
+      const n = gather().items.length;
+      giveBtn.textContent = "Выдать заполненные (" + n + ")";
+      giveBtn.disabled = !n;
+    };
+    cells.forEach(inp => inp.addEventListener("input", refresh));
+    c.querySelector("#pspread").onclick = () => {
+      const lines = c.querySelector("#pcol").value.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+      lines.forEach((ln, i) => { if (cells[i]) cells[i].value = ln; });
+      refresh();
+    };
+    giveBtn.onclick = async (ev) => {
+      const { items, bad } = gather();
+      if (!items.length) return toast("Заполните логин:пароль хотя бы у одной заявки");
+      ev.target.disabled = true;
+      try {
+        const res = await api("/api/fulfill", { method: "POST", body: JSON.stringify({ items }) });
+        toast("Выдано: " + res.done.length +
+          (res.missing.length ? ", не найдено: " + res.missing.length : "") +
+          (bad.length ? ", без формата: " + bad.length : ""));
+        renderPeople(); refreshCounts();
+      } catch (e) { toast(e.message); ev.target.disabled = false; }
     };
   }
   mountTable(c.querySelector("#ptbl"), p.rows, () => renderPeople());
+}
+// Разбор одной ячейки «логин:пароль» (или «логин пароль»). null — если неполно.
+function parseCred(s) {
+  s = (s || "").trim();
+  if (!s) return null;
+  let login, password;
+  if (s.includes(":")) { const i = s.indexOf(":"); login = s.slice(0, i).trim(); password = s.slice(i + 1).trim(); }
+  else { const parts = s.split(/\s+/); login = parts[0]; password = parts.slice(1).join(" "); }
+  return (login && password) ? { login, password } : null;
 }
 
 // --- Инбокс ------------------------------------------------------------------
