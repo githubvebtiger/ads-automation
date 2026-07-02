@@ -7,7 +7,8 @@
 реально пересоздавать профили и логиниться.
 
 Запуск на сервере (из папки проекта):
-    python ops\\seed_demo.py            # добавить демо-данные
+    python ops\\seed_demo.py            # добавить ~80 демо-аккаунтов
+    python ops\\seed_demo.py 150        # добавить указанное число аккаунтов
     python ops\\seed_demo.py --clean    # удалить все демо-данные (test-vk-* и demo_*)
 """
 
@@ -25,32 +26,33 @@ for _s in (sys.stdout, sys.stderr):
 import db
 
 PREFIX = "test-vk-"
+DEFAULT_COUNT = 80
 
 # Сотрудники-заявители: (username, chat_id). chat_id вымышленные — уведомления
 # им не уйдут (их нет в contacts), это ок для демо.
-PEOPLE = [("demo_ivan", "900001"), ("demo_petr", "900002"), ("demo_sveta", "900003")]
-
-# (суффикс имени, целевой статус). Все статусы инертны для воркера.
-ROWS = [
-    ("79990000001", "logged_in"),        # готов
-    ("79990000002", "logged_in"),        # готов
-    ("79990000003", "already_logged_in"),  # готов
-    ("79990000004", "logged_in"),        # готов
-    ("79990000010", "needs_2fa"),        # проблема
-    ("79990000011", "captcha"),          # проблема
-    ("79990000012", "no_account"),       # проблема
-    ("79990000020", "created"),          # в работе (без кредов — воркер пропустит)
-    ("79990000021", "created"),          # в работе
-    ("79990000030", "requested"),        # ждёт выдачи
-    ("79990000031", "requested"),        # ждёт выдачи
-    ("79990000032", "requested"),        # ждёт выдачи
+PEOPLE = [
+    ("demo_ivan", "900001"), ("demo_petr", "900002"), ("demo_sveta", "900003"),
+    ("demo_max", "900004"), ("demo_olya", "900005"), ("demo_kirill", "900006"),
+    ("demo_nina", "900007"), ("demo_roma", "900008"),
 ]
 
+# Шаблон распределения статусов на один «цикл» (все инертны для воркера).
+# готов ~47% · в работе ~13% · проблемы ~20% · ждут выдачи ~20%.
+STATUS_MIX = (
+    ["logged_in"] * 6 + ["already_logged_in"] +
+    ["created"] * 2 +
+    ["needs_2fa", "captcha", "no_account"] +
+    ["requested"] * 3
+)
+
 # Демо-роли для вкладки «Доступы».
-DEMO_ROLES = [("demo_ivan", "user"), ("demo_petr", "issuer"), ("demo_sveta", "user")]
+DEMO_ROLES = [
+    ("demo_ivan", "user"), ("demo_petr", "issuer"), ("demo_sveta", "user"),
+    ("demo_max", "user"), ("demo_kirill", "issuer"),
+]
 
 
-def seed():
+def seed(count):
     with db.connect() as conn:
         def apply(name, status):
             # меняем статус; если он уже не «ждёт выдачи» — снимаем флаг заявки,
@@ -59,10 +61,10 @@ def seed():
             if status != "requested":
                 conn.execute("UPDATE accounts SET request=NULL WHERE name=?", (name,))
 
-        for i, (suffix, status) in enumerate(ROWS):
-            name = PREFIX + suffix
+        for i in range(count):
+            name = PREFIX + str(79900000000 + i)
+            status = STATUS_MIX[i % len(STATUS_MIX)]
             by, chat = PEOPLE[i % len(PEOPLE)]
-            # запрос замены: открывает запись в журнале, ставит status=requested
             db.request_replacement(conn, name, requested_by="@" + by, requested_chat=chat)
             if status != "requested":
                 apply(name, status)   # инертный статус (без action/кредов)
@@ -77,8 +79,8 @@ def seed():
         for subj, role in DEMO_ROLES:
             db.set_role(conn, subj, role)
 
-    print("Демо-данные добавлены: %d аккаунтов + история + %d ролей."
-          % (len(ROWS) + 1, len(DEMO_ROLES)))
+    print("Демо-данные добавлены: %d аккаунтов, %d сотрудников, %d ролей."
+          % (count + 1, len(PEOPLE), len(DEMO_ROLES)))
     print("Удалить: python ops\\seed_demo.py --clean")
 
 
@@ -94,4 +96,5 @@ if __name__ == "__main__":
     if "--clean" in sys.argv:
         clean()
     else:
-        seed()
+        nums = [int(a) for a in sys.argv[1:] if a.isdigit()]
+        seed(nums[0] if nums else DEFAULT_COUNT)
