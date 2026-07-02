@@ -54,7 +54,7 @@
             border: 1px solid var(--line); border-radius: var(--r); padding: 0 10px; height: 34px; }
   .search input { border: 0; outline: 0; background: none; font: inherit; font-size: 13.5px; width: 100%; color: var(--text); }
   .spacer { flex: 1; }
-  .content { padding: var(--s4) var(--s5) 40px; overflow-x: auto; max-width: 1180px; }  /* десктоп: не растягивать на всю ширину */
+  .content { padding: var(--s4) var(--s5) 40px; overflow-x: auto; max-width: 1400px; }  /* десктоп: не растягивать на всю ширину */
 
   .btn { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); background: var(--surface);
          color: var(--text); border-radius: var(--r); padding: 7px 12px; font: inherit; font-size: 13.5px;
@@ -83,8 +83,17 @@
 
   table.tbl { width: auto; min-width: 0; max-width: 100%; border-collapse: collapse; background: var(--surface);
               border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }  /* по контенту: строки плотные, без пустот */
-  table.tbl.full { width: 100%; }                       /* реестр/история — таблица во всю колонку */
+  table.tbl.full { width: 100%; max-width: 1180px; }    /* реестр/история — таблица во всю колонку (читаемая ширина) */
   table.tbl.full td.nm { width: 100%; }                 /* профиль тянется, мета+действие в кластере справа */
+  /* сетка карточек — заполняет ширину экрана несколькими элементами в ряд */
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: var(--s3); margin-bottom: var(--s2); }
+  .itemcard { border: 1px solid var(--line); border-radius: 10px; background: var(--surface);
+              padding: var(--s3) var(--s4); display: flex; flex-direction: column; gap: var(--s2); }
+  .itemcard.link { cursor: pointer; }
+  .itemcard.link:hover { border-color: var(--accent-line); background: var(--hover); }
+  .itemcard .ic-top { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }
+  .itemcard .ic-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .itemcard .btn { align-self: flex-start; }
   .tbl thead th { text-align: left; font-size: 11.5px; font-weight: 500; color: var(--faint);
                   padding: 9px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
   .tbl tbody td { padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: middle; }
@@ -441,7 +450,7 @@ function drawPeopleList() {
       : '<div class="empty"><div class="big">Пока нет сотрудников</div>Как только кто-то запросит замену — появится здесь.</div>';
     return;
   }
-  box.innerHTML = '<table class="tbl"><thead><tr><th>сотрудник</th><th>всего</th><th>ждут выдачи</th><th>проблемы</th><th>готово</th><th></th></tr></thead><tbody>' +
+  box.innerHTML = '<table class="tbl full"><thead><tr><th>сотрудник</th><th>всего</th><th>ждут выдачи</th><th>проблемы</th><th>готово</th><th></th></tr></thead><tbody>' +
     list.map(p => '<tr data-person="' + esc(p.chat) + '" style="cursor:pointer"><td class="nm">' + esc(p.name) + '</td>' +
       '<td class="sub">' + p.c.total + '</td>' +
       '<td>' + (p.c.req ? '<span class="chip warn">' + p.c.req + '</span>' : '<span class="sub">—</span>') + '</td>' +
@@ -579,10 +588,12 @@ async function renderInbox() {
   const waiting = people().filter(p => p.c.req > 0);
   if (!waiting.length) give.innerHTML = '<div class="empty"><div class="big">Всё выдано</div>Новые заявки появятся здесь.</div>';
   else {
-    give.innerHTML = '<table class="tbl"><tbody>' + waiting.map(p =>
-      '<tr data-person="' + esc(p.chat) + '" style="cursor:pointer"><td class="nm">' + esc(p.name) + '</td>' +
-      '<td><span class="chip warn"><span class="dot"></span>' + p.c.req + ' ждут выдачи</span></td>' +
-      '<td class="act sub" style="font-size:18px">›</td></tr>').join("") + '</tbody></table>';
+    give.className = "cards";
+    give.innerHTML = waiting.map(p =>
+      '<div class="itemcard link" data-person="' + esc(p.chat) + '">' +
+        '<div class="ic-top"><span class="ic-name">' + esc(p.name) + '</span>' +
+          '<span class="sub" style="font-size:18px">›</span></div>' +
+        '<span class="chip warn"><span class="dot"></span>' + p.c.req + ' ждут выдачи</span></div>').join("");
     give.querySelectorAll("[data-person]").forEach(r => r.onclick = () => {
       SECTION = "people"; PERSON = r.dataset.person; SEL.clear(); EDIT = null; go();
     });
@@ -590,10 +601,15 @@ async function renderInbox() {
 
   const rw = c.querySelector("#rw");
   if (!problems.length) rw.innerHTML = '<div class="empty">Проблемных аккаунтов нет.</div>';
-  else rw.innerHTML = '<table class="tbl"><tbody>' + problems.map(a =>
-    '<tr><td class="nm">' + esc(a.name) + '</td><td>' + chip("problem", a.label) + '</td>' +
-    '<td class="act"><button class="btn sm" data-retry="' + esc(a.name) + '">Повторить</button></td></tr>').join("") + '</tbody></table>';
-  rw.querySelectorAll("[data-retry]").forEach(e => e.onclick = () => retry([e.dataset.retry], e, refresh));
+  else {
+    rw.className = "cards";
+    rw.innerHTML = problems.map(a =>
+      '<div class="itemcard">' +
+        '<div class="ic-name">' + esc(a.name) + '</div>' +
+        chip("problem", a.label) +
+        '<button class="btn sm" data-retry="' + esc(a.name) + '">Повторить</button></div>').join("");
+    rw.querySelectorAll("[data-retry]").forEach(e => e.onclick = () => retry([e.dataset.retry], e, refresh));
+  }
 }
 
 // --- пакетная замена (слайд-овер) --------------------------------------------
@@ -671,7 +687,7 @@ async function renderRoles() {
   };
   const rl = c.querySelector("#rl");
   if (!data.items.length) { rl.innerHTML = '<div class="empty">Пока никому не выдан.</div>'; return; }
-  rl.innerHTML = '<table class="tbl"><tbody>' + data.items.map(i =>
+  rl.innerHTML = '<table class="tbl full"><tbody>' + data.items.map(i =>
     '<tr><td class="nm">' + esc(i.display) + '</td><td class="sub">' + esc(i.role_title) + '</td>' +
     '<td class="act"><button class="btn sm dgr" data-rm="' + esc(i.subject) + '">Убрать</button></td></tr>').join("") + '</tbody></table>';
   rl.querySelectorAll("[data-rm]").forEach(b => b.onclick = async () => {
