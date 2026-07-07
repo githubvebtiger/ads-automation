@@ -85,22 +85,12 @@
               border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }  /* по контенту: строки плотные, без пустот */
   table.tbl.full { width: 100%; max-width: 1180px; }    /* реестр/история — таблица во всю колонку (читаемая ширина) */
   table.tbl.full td.nm { width: 100%; }                 /* профиль тянется, мета+действие в кластере справа */
-  /* вкладки раздела (Инбокс: Выдать / Проблемы) */
-  .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin-bottom: var(--s4); }
-  .tab { padding: 8px 14px; font-size: var(--fs-sm); color: var(--muted); cursor: pointer;
-         border-bottom: 2px solid transparent; margin-bottom: -1px; user-select: none; }
-  .tab:hover { color: var(--text); }
-  .tab.on { color: var(--accent); border-bottom-color: var(--accent); font-weight: 500; }
-  .tab .n { opacity: .7; }
-  /* ворклист выдачи: профиль | логин:пароль | галочка, группы по сотрудникам */
+  /* форма выдачи: заявка | логин:пароль | галочка */
   table.givework { width: 100%; }
   .givework td { padding: 6px 10px; }
   .givework td.nm { width: 1%; white-space: nowrap; }   /* профиль по содержимому, поле забирает остаток */
   .givework .cr { width: 100%; }
   .givework .chk { width: 34px; text-align: center; }
-  .givework tr.grp td { background: var(--hover); color: var(--muted); font-size: var(--fs-xs);
-                        font-weight: 500; padding: 8px 10px; }
-  .givework tr.grp:hover td { background: var(--hover); }
   .tbl thead th { text-align: left; font-size: 11.5px; font-weight: 500; color: var(--faint);
                   padding: 9px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
   .tbl tbody td { padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: middle; }
@@ -177,7 +167,7 @@
 
 <script>
 const tg = window.Telegram && window.Telegram.WebApp;
-let ME = null, SECTION = null, ACC = [], SEL = new Set(), VIEW = "all", Q = "";
+let ME = null, SECTION = null, ACC = [], SEL = new Set(), VIEW = "all", Q = "", PERSON = null;
 const ROLE_NAME = { admin: "Админ", issuer: "Выдающий", user: "Сотрудник" };
 // Общий кэш аккаунтов — один источник для всех разделов (без повторных запросов).
 let CACHE = { accounts: null, at: 0 };
@@ -191,7 +181,7 @@ async function refresh() { await loadAccounts(true); go(); }   // сброс к�
 function updateBadge() {
   const items = CACHE.accounts || [];
   const n = items.filter(a => a.status === "requested" || a.cls === "problem").length;
-  const el = document.querySelector('[data-cnt="inbox"]');
+  const el = document.querySelector('[data-cnt="people"]');
   if (el) { el.textContent = n; el.style.display = n ? "inline" : "none"; }
 }
 function sinceCache() { return CACHE.at ? "обновлено " + ago(new Date(CACHE.at).toISOString()) : "обновить"; }
@@ -234,7 +224,7 @@ function chip(cls, label) { return '<span class="chip ' + (cls || "wait") + '"><
 // --- каркас ------------------------------------------------------------------
 function sections() {
   if (ME.role === "user") return [];
-  const s = [{ id: "inbox", label: "Инбокс", icon: "inbox" },
+  const s = [{ id: "people", label: "Сотрудники", icon: "user" },
              { id: "accounts", label: "Аккаунты", icon: "list" },
              { id: "stats", label: "Статистика", icon: "chart" }];
   if (ME.role === "admin") s.push({ id: "roles", label: "Доступы", icon: "users" });
@@ -258,9 +248,9 @@ function shell() {
         '<button class="btn link" id="refreshBtn" title="Обновить" style="font-size:12.5px"></button>' +
         '<div id="topAct"></div></div>' +
       '<div class="content" id="content"></div></div></div>';
-  root.querySelectorAll("[data-sec]").forEach(a => a.onclick = () => { SECTION = a.dataset.sec; SEL.clear(); Q = ""; go(); });
+  root.querySelectorAll("[data-sec]").forEach(a => a.onclick = () => { SECTION = a.dataset.sec; PERSON = null; SEL.clear(); Q = ""; go(); });
   const q = document.getElementById("q");
-  if (q) q.oninput = () => { Q = q.value.trim().toLowerCase(); if (SECTION === "accounts") drawAccounts(); };
+  if (q) q.oninput = () => { Q = q.value.trim().toLowerCase(); if (SECTION === "accounts") drawAccounts(); else if (SECTION === "people" && !PERSON) drawPeopleList(); };
   const rb = document.getElementById("refreshBtn"); if (rb) rb.onclick = refresh;
 }
 function meLabel() { return ME.name ? esc(ME.name) : (ME.username ? "@" + esc(ME.username) : "id " + esc(ME.chat_id)); }
@@ -270,16 +260,16 @@ function logoutLink() { return (tg && tg.initData) ? "" : ' · <a onclick="locat
 function go() {
   shell();
   if (ME.role === "user") return renderBoard();
-  document.getElementById("ttl").textContent = { inbox: "Инбокс", accounts: "Аккаунты", stats: "Статистика", roles: "Доступы" }[SECTION];
+  document.getElementById("ttl").textContent = { people: "Сотрудники", accounts: "Аккаунты", stats: "Статистика", roles: "Доступы" }[SECTION];
   const sb = document.getElementById("searchBox");
-  if (sb) sb.style.display = (SECTION === "accounts") ? "flex" : "none";
+  if (sb) sb.style.display = (SECTION === "accounts" || (SECTION === "people" && !PERSON)) ? "flex" : "none";
   const q = document.getElementById("q"); if (q) q.value = Q;             // сохранить поиск через ре-рендер
   const rbtn = document.getElementById("refreshBtn"); if (rbtn) rbtn.innerHTML = ic("refresh", 13) + " " + sinceCache();
   const ta = document.getElementById("topAct");
   ta.innerHTML = (SECTION === "accounts")
     ? '<button class="btn pri" id="repl">' + ic("plus", 15) + 'Заменить пачкой</button>' : "";
   const rb = document.getElementById("repl"); if (rb) rb.onclick = openReplace;
-  if (SECTION === "inbox") renderInbox();
+  if (SECTION === "people") renderPeople();
   else if (SECTION === "accounts") renderAccounts();
   else if (SECTION === "stats") renderStats();
   else if (SECTION === "roles") renderRoles();
@@ -349,7 +339,7 @@ function mountTable(mount, rows, reload) {
   // клик по строке открывает историю; чекбокс и кнопки — свои действия (stopPropagation)
   mount.querySelectorAll("[data-sel]").forEach(e => e.onclick = (ev) => { ev.stopPropagation(); const n = e.dataset.sel; SEL.has(n) ? SEL.delete(n) : SEL.add(n); rr(); });
   mount.querySelectorAll("[data-retry]").forEach(e => e.onclick = (ev) => { ev.stopPropagation(); retry([e.dataset.retry], e, reload); });
-  mount.querySelectorAll("[data-person]").forEach(e => e.onclick = (ev) => { ev.stopPropagation(); openPerson(e.dataset.person); });
+  mount.querySelectorAll("[data-person]").forEach(e => e.onclick = (ev) => { ev.stopPropagation(); SECTION = "people"; PERSON = e.dataset.person; SEL.clear(); Q = ""; go(); });
   mount.querySelectorAll("tr[data-open]").forEach(e => e.onclick = () => openAccount(e.dataset.open));
 }
 
@@ -415,100 +405,91 @@ function people() {
     .sort((a, b) => (b.c.req + b.c.prob) - (a.c.req + a.c.prob) || a.name.localeCompare(b.name));
 }
 // Дровер истории сотрудника — по клику на имя в Инбоксе/Аккаунтах (отдельного раздела нет).
-function openPerson(chat) {
-  const p = people().find(x => x.chat === chat);
-  if (!p) return;
-  const rows = p.rows.slice().sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || "") || a.name.localeCompare(b.name));
-  const o = document.createElement("div"); o.className = "over";
-  o.innerHTML = '<div class="panel"><button class="btn link close" aria-label="Закрыть">' + ic("x", 16) + '</button>' +
-    '<h3>' + esc(p.name) + '</h3>' +
-    '<div class="sub" style="margin:2px 0 14px">всего ' + p.c.total + (p.c.req ? " · " + p.c.req + " ждут выдачи" : "") +
-      (p.c.prob ? ' · <span class="t-danger">' + p.c.prob + " проблем</span>" : "") + '</div>' +
-    '<div class="h2" style="margin-top:0">Замены</div>' +
-    '<table class="tbl full"><tbody>' + rows.map(a =>
-      '<tr data-open="' + esc(a.name) + '" style="cursor:pointer"><td class="nm">' + esc(a.name) + '</td>' +
-      '<td>' + chip(a.cls, a.label) + '</td><td class="sub">' + esc(ago(a.updated_at)) + '</td></tr>').join("") +
-    '</tbody></table></div>';
-  o.onclick = (e) => { if (e.target === o) o.remove(); };
-  o.querySelector(".close").onclick = () => o.remove();
-  o.querySelectorAll("tr[data-open]").forEach(e => e.onclick = () => openAccount(e.dataset.open));
-  document.body.appendChild(o);
-}
-// Разбор одной ячейки «логин:пароль» (или «логин пароль»). null — если неполно.
-function parseCred(s) {
-  s = (s || "").trim();
-  if (!s) return null;
-  let login, password;
-  if (s.includes(":")) { const i = s.indexOf(":"); login = s.slice(0, i).trim(); password = s.slice(i + 1).trim(); }
-  else { const parts = s.split(/\s+/); login = parts[0]; password = parts.slice(1).join(" "); }
-  return (login && password) ? { login, password } : null;
-}
-
-// --- Инбокс (ворклист: вкладки «Выдать» / «Проблемы») ------------------------
-let ITAB = "give";   // активная вкладка инбокса
-async function renderInbox() {
+async function renderPeople() {
   const c = document.getElementById("content");
   c.innerHTML = '<div class="empty">Загрузка…</div>';
-  let items;
-  try { items = await loadAccounts(); }
-  catch (e) { c.innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; return; }
-  const problems = items.filter(a => a.cls === "problem");
-  const waiting = people().filter(p => p.c.req > 0);
-  const m = counts(items);   // {total, req, prob, ok, work} — единый счётчик
-  // «ждут выдачи» показываем как число заявок в ворклисте (только с заявителем),
-  // чтобы бейдж вкладки не расходился со списком (заявки без requested_chat не группируются)
-  const waitReq = waiting.reduce((s, p) => s + p.c.req, 0);
-  const probCls = m.prob ? "t-danger" : "";
-  if (ITAB === "problems" && !problems.length) ITAB = "give";   // пустую вкладку не показываем
-
-  c.innerHTML =
-    '<div class="summary">' +
-      '<span><b>' + waitReq + '</b> ждут выдачи</span>' +
-      '<span><b>' + m.work + '</b> в работе</span>' +
-      '<span><b>' + m.ok + '</b> готово</span>' +
-      '<span class="' + probCls + '"><b class="' + probCls + '">' + m.prob + '</b> проблемы</span></div>' +
-    '<div class="tabs">' +
-      '<span class="tab' + (ITAB === "give" ? " on" : "") + '" data-tab="give">Выдать <span class="n">' + waitReq + '</span></span>' +
-      '<span class="tab' + (ITAB === "problems" ? " on" : "") + '" data-tab="problems">Проблемы <span class="n">' + m.prob + '</span></span>' +
-    '</div><div id="itab"></div>';
-  c.querySelectorAll("[data-tab]").forEach(el => el.onclick = () => {
-    ITAB = el.dataset.tab;
-    c.querySelectorAll("[data-tab]").forEach(t => t.classList.toggle("on", t.dataset.tab === ITAB));
-    drawInboxTab(waiting, problems);
-  });
-  drawInboxTab(waiting, problems);
+  try { await loadAccounts(); } catch (e) { c.innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; return; }
+  if (PERSON) return drawPerson();
+  c.innerHTML = '<div id="plist"></div>';
+  drawPeopleList();
 }
-function drawInboxTab(waiting, problems) {
-  const box = document.getElementById("itab"); if (!box) return;
-  if (ITAB === "problems") drawInboxProblems(box, problems);
-  else drawInboxGive(box, waiting);
+function drawPeopleList() {
+  const c = document.getElementById("content"); if (!c || SECTION !== "people" || PERSON) return;
+  const box = c.querySelector("#plist"); if (!box) return;
+  let list = people();
+  if (Q) list = list.filter(p => (p.name || "").toLowerCase().includes(Q));
+  if (!list.length) {
+    box.innerHTML = Q ? '<div class="empty">Никого не найдено по «' + esc(Q) + '».</div>'
+      : '<div class="empty"><div class="big">Пока нет заявок</div>Как только сотрудник запросит замену — появится здесь.</div>';
+    return;
+  }
+  box.innerHTML = '<table class="tbl full"><thead><tr><th>сотрудник</th><th>ждут выдачи</th><th>проблемы</th><th>всего</th><th></th></tr></thead><tbody>' +
+    list.map(p => '<tr data-person="' + esc(p.chat) + '" style="cursor:pointer"><td class="nm">' + esc(p.name) + '</td>' +
+      '<td>' + (p.c.req ? '<span class="chip warn">' + p.c.req + '</span>' : '<span class="sub">—</span>') + '</td>' +
+      '<td>' + (p.c.prob ? '<span class="chip problem">' + p.c.prob + '</span>' : '<span class="sub">—</span>') + '</td>' +
+      '<td class="sub">' + p.c.total + '</td>' +
+      '<td class="act sub" style="font-size:18px">›</td></tr>').join("") + '</tbody></table>';
+  box.querySelectorAll("[data-person]").forEach(r => r.onclick = () => { PERSON = r.dataset.person; SEL.clear(); Q = ""; go(); });
 }
-function drawInboxGive(box, waiting) {
-  if (!waiting.length) { box.innerHTML = '<div class="empty"><div class="big">Всё выдано</div>Новые заявки появятся здесь.</div>'; return; }
+function drawPerson() {
+  const c = document.getElementById("content");
+  const p = people().find(x => x.chat === PERSON);
+  if (!p) { PERSON = null; return renderPeople(); }
+  const waitingRows = p.rows.filter(a => a.status === "requested")
+    .sort((a, b) => (a.updated_at || "").localeCompare(b.updated_at || "") || a.name.localeCompare(b.name));
+  const problemRows = p.rows.filter(a => a.cls === "problem").sort((a, b) => a.name.localeCompare(b.name));
+  const histRows = p.rows.slice().sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || "") || a.name.localeCompare(b.name));
+  let h = '<div style="display:flex;align-items:center;gap:var(--s3);margin-bottom:var(--s4)">' +
+    '<button class="btn sm" id="back">← Сотрудники</button>' +
+    '<div><div style="font-weight:600;font-size:var(--fs-md)">' + esc(p.name) + '</div>' +
+    '<div class="sub">' + (p.c.req ? p.c.req + " ждут выдачи" : "нет заявок на выдачу") +
+      (p.c.prob ? ' · <span class="t-danger">' + p.c.prob + " проблем</span>" : "") + ' · всего ' + p.c.total + '</div></div></div>';
+  if (waitingRows.length) h += '<div class="h2">Выдать замены</div><div id="pgivewrap"></div>';
+  if (problemRows.length) h += '<div class="h2">Проблемы</div><div id="pprob"></div>';
+  h += '<div class="h2">Все замены</div>' +
+    '<button class="btn sm" id="showAll">Показать все замены (' + p.c.total + ')</button>' +
+    '<div id="phist" style="display:none;margin-top:var(--s3)"></div>';
+  c.innerHTML = h;
+  c.querySelector("#back").onclick = () => { PERSON = null; SEL.clear(); Q = ""; go(); };
+  if (waitingRows.length) giveFormPerson(c.querySelector("#pgivewrap"), waitingRows);
+  if (problemRows.length) {
+    const pb = c.querySelector("#pprob");
+    pb.innerHTML = '<table class="tbl full"><tbody>' + problemRows.map(a =>
+      '<tr data-open="' + esc(a.name) + '" style="cursor:pointer"><td class="nm">' + esc(a.name) + '</td>' +
+      '<td>' + chip("problem", a.label) + '</td>' +
+      '<td class="act"><button class="btn sm" data-retry="' + esc(a.name) + '">Повторить</button></td></tr>').join("") + '</tbody></table>';
+    pb.querySelectorAll("[data-retry]").forEach(e => e.onclick = (ev) => { ev.stopPropagation(); retry([e.dataset.retry], e, refresh); });
+    pb.querySelectorAll("tr[data-open]").forEach(e => e.onclick = () => openAccount(e.dataset.open));
+  }
+  const showAll = c.querySelector("#showAll"), phist = c.querySelector("#phist");
+  showAll.onclick = () => {
+    const show = phist.style.display === "none";
+    if (show && !phist.innerHTML) {
+      phist.innerHTML = '<table class="tbl full"><tbody>' + histRows.map(a =>
+        '<tr data-open="' + esc(a.name) + '" style="cursor:pointer"><td class="nm">' + esc(a.name) + '</td>' +
+        '<td>' + chip(a.cls, a.label) + '</td><td class="sub">' + esc(ago(a.updated_at)) + '</td></tr>').join("") + '</tbody></table>';
+      phist.querySelectorAll("tr[data-open]").forEach(e => e.onclick = () => openAccount(e.dataset.open));
+    }
+    phist.style.display = show ? "" : "none";
+    showAll.textContent = show ? "Скрыть замены" : "Показать все замены (" + p.c.total + ")";
+  };
+}
+// Форма выдачи для сотрудника: вставка пачкой «имя логин:пароль» + поля по строкам.
+function giveFormPerson(box, rows) {
   const dash = '<span class="sub" aria-hidden="true">—</span>';
-  let body = "";
-  waiting.forEach(p => {
-    body += '<tr class="grp"><td colspan="3"><span class="lnk" data-person="' + esc(p.chat) + '">' + esc(p.name) + '</span> · ' + p.c.req + '</td></tr>';
-    p.rows.filter(a => a.status === "requested")
-      .sort((a, b) => (a.updated_at || "").localeCompare(b.updated_at || "") || a.name.localeCompare(b.name))
-      .forEach(a => {
-        body += '<tr><td class="nm">' + esc(a.name) + '</td>' +
-          '<td><input class="f cr" data-name="' + esc(a.name) + '" aria-label="логин:пароль для ' + esc(a.name) + '" placeholder="логин:пароль"></td>' +
-          '<td class="chk">' + dash + '</td></tr>';
-      });
-  });
+  const body = rows.map(a => '<tr><td class="nm">' + esc(a.name) + '</td>' +
+    '<td><input class="f cr" data-name="' + esc(a.name) + '" aria-label="логин:пароль для ' + esc(a.name) + '" placeholder="логин:пароль"></td>' +
+    '<td class="chk">' + dash + '</td></tr>').join("");
   box.innerHTML =
-    '<div style="display:flex;gap:12px;align-items:center;margin-bottom:12px;flex-wrap:wrap">' +
-      '<button class="btn pri" id="give" disabled>Выдать заполненное (0)</button>' +
-      '<button class="btn link" id="colToggle">Вставить столбцом</button>' +
-    '</div>' +
-    '<div id="colwrap" style="display:none;margin-bottom:12px;border:1px solid var(--line);border-radius:10px;padding:10px;max-width:640px">' +
-      '<div class="sub" style="margin-bottom:6px">Вставьте логин:пароль по строке — разложатся по всем заявкам сверху вниз.</div>' +
-      '<div style="display:flex;gap:8px"><textarea class="f" id="col" aria-label="Креды столбцом" style="min-height:60px;flex:1" placeholder="логин:пароль&#10;логин:пароль"></textarea>' +
-      '<button class="btn" id="spread" style="align-self:flex-start">Разложить</button></div></div>' +
-    '<table class="tbl givework"><thead><tr><th>профиль</th><th>логин:пароль</th><th></th></tr></thead><tbody>' + body + '</tbody></table>';
+    '<div class="card" style="max-width:760px">' +
+      '<div class="sub" style="margin-bottom:8px">Вставьте пачкой строки <b style="color:var(--text)">имя логин:пароль</b> — разложатся по заявкам (по имени). Или впишите по одной.</div>' +
+      '<div style="display:flex;gap:8px;margin-bottom:12px"><textarea class="f" id="pbulk" aria-label="Вставить пачкой" style="min-height:64px;flex:1" placeholder="test-vk-79900000042 79991112233:pass&#10;test-vk-79900000058 79994445566:pass"></textarea>' +
+      '<button class="btn" id="pspread" style="align-self:flex-start">Разложить</button></div>' +
+      '<table class="tbl givework"><thead><tr><th>заявка</th><th>логин:пароль</th><th></th></tr></thead><tbody>' + body + '</tbody></table>' +
+      '<div style="margin-top:12px"><button class="btn pri" id="pgive" disabled>Выдать заполненное (0)</button></div>' +
+    '</div>';
   const cells = [...box.querySelectorAll(".cr")];
-  const giveBtn = box.querySelector("#give");
+  const giveBtn = box.querySelector("#pgive");
   const markChk = (inp) => { inp.closest("tr").querySelector(".chk").innerHTML =
     parseCred(inp.value) ? '<span class="t-ok">' + ic("check", 15) + '</span>' : dash; };
   const gather = () => { const its = [], bad = [];
@@ -518,14 +499,15 @@ function drawInboxGive(box, waiting) {
     return { items: its, bad }; };
   const update = () => { const n = gather().items.length; giveBtn.textContent = "Выдать заполненное (" + n + ")"; giveBtn.disabled = !n; };
   cells.forEach(inp => inp.addEventListener("input", () => { markChk(inp); update(); }));
-  box.querySelector("#colToggle").onclick = () => { const w = box.querySelector("#colwrap"); const s = w.style.display === "none"; w.style.display = s ? "block" : "none"; if (s) box.querySelector("#col").focus(); };
-  box.querySelector("#spread").onclick = () => {
-    const lines = box.querySelector("#col").value.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-    if (!lines.length) return toast("Вставьте креды столбцом");
-    if (cells.slice(0, lines.length).some(inp => inp.value.trim()) && !confirm("Перезаписать уже заполненные поля?")) return;
-    lines.forEach((ln, i) => { if (cells[i]) { cells[i].value = ln; markChk(cells[i]); } });
+  box.querySelector("#pspread").onclick = () => {
+    const parsed = parseBulk(box.querySelector("#pbulk").value);   // [{name, login, password}]
+    if (!parsed.length) return toast("Вставьте строки: имя логин:пароль");
+    const byName = {}; cells.forEach(inp => byName[inp.dataset.name] = inp);
+    let matched = 0, miss = 0;
+    parsed.forEach(it => { const inp = byName[it.name];
+      if (inp) { inp.value = it.login + ":" + it.password; markChk(inp); matched++; } else miss++; });
     update();
-    if (lines.length > cells.length) toast("Лишних строк отброшено: " + (lines.length - cells.length));
+    toast("Разложено: " + matched + (miss ? ", не совпало имён: " + miss : ""));
   };
   giveBtn.onclick = async (ev) => {
     const { items, bad } = gather();
@@ -537,21 +519,18 @@ function drawInboxGive(box, waiting) {
       refresh();
     } catch (e) { toast(e.message); ev.target.disabled = false; }
   };
-  box.querySelectorAll("[data-person]").forEach(e => e.onclick = () => openPerson(e.dataset.person));
 }
-function drawInboxProblems(box, problems) {
-  if (!problems.length) { box.innerHTML = '<div class="empty"><div class="big">Проблем нет</div>Аккаунты с ошибками появятся здесь.</div>'; return; }
-  box.innerHTML = '<table class="tbl full"><thead><tr><th>профиль</th><th>статус</th><th>заявитель</th><th></th></tr></thead><tbody>' +
-    problems.map(a => '<tr data-open="' + esc(a.name) + '"><td class="nm">' + esc(a.name) + '</td>' +
-      '<td>' + chip("problem", a.label) + '</td>' +
-      '<td class="sub">' + reqLink(a) + '</td>' +
-      '<td class="act"><button class="btn sm" data-retry="' + esc(a.name) + '">Повторить</button></td></tr>').join("") +
-    '</tbody></table>';
-  box.querySelectorAll("[data-retry]").forEach(e => e.onclick = (ev) => { ev.stopPropagation(); retry([e.dataset.retry], e, refresh); });
-  box.querySelectorAll("[data-person]").forEach(e => e.onclick = (ev) => { ev.stopPropagation(); openPerson(e.dataset.person); });
-  box.querySelectorAll("tr[data-open]").forEach(e => e.onclick = () => openAccount(e.dataset.open));
+// Разбор одной ячейки «логин:пароль» (или «логин пароль»). null — если неполно.
+function parseCred(s) {
+  s = (s || "").trim();
+  if (!s) return null;
+  let login, password;
+  if (s.includes(":")) { const i = s.indexOf(":"); login = s.slice(0, i).trim(); password = s.slice(i + 1).trim(); }
+  else { const parts = s.split(/\s+/); login = parts[0]; password = parts.slice(1).join(" "); }
+  return (login && password) ? { login, password } : null;
 }
-// ячейка заявителя: кликабельное имя (если известен chat) → дровер сотрудника
+
+// ячейка заявителя: кликабельное имя (если известен chat) → страница сотрудника
 function reqLink(a) {
   if (!a.requested_by) return "—";
   return a.requested_chat
