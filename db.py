@@ -59,6 +59,10 @@ CREATE TABLE IF NOT EXISTS contacts (
     username TEXT PRIMARY KEY,     -- @username (нижний регистр, без «@»)
     chat_id  TEXT                  -- его chat_id (узнаём, когда человек пишет боту)
 );
+CREATE TABLE IF NOT EXISTS names (
+    chat_id TEXT PRIMARY KEY,      -- отображаемое имя из ТГ-профиля (Имя Фамилия)
+    name    TEXT
+);
 CREATE TABLE IF NOT EXISTS replacements (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     name           TEXT,           -- профиль, который меняют
@@ -293,6 +297,30 @@ def list_contacts(conn) -> dict[str, str]:
     """Все привязки {username: chat_id}."""
     return {r["username"]: r["chat_id"]
             for r in conn.execute("SELECT username, chat_id FROM contacts").fetchall()}
+
+
+def set_name(conn, chat_id, name: str) -> None:
+    """Запоминает отображаемое имя из ТГ-профиля по chat_id (для показа вместо @ника).
+    Только для отображения — на выдачу доступа/роли не влияет."""
+    name = (name or "").strip()
+    if not name:
+        return
+    conn.execute(
+        "INSERT INTO names(chat_id, name) VALUES(?, ?) "
+        "ON CONFLICT(chat_id) DO UPDATE SET name=excluded.name",
+        (str(chat_id), name),
+    )
+
+
+def get_name(conn, chat_id) -> str | None:
+    row = conn.execute("SELECT name FROM names WHERE chat_id=?", (str(chat_id),)).fetchone()
+    return row["name"] if row else None
+
+
+def list_names(conn) -> dict[str, str]:
+    """Все имена {chat_id: name}."""
+    return {r["chat_id"]: r["name"]
+            for r in conn.execute("SELECT chat_id, name FROM names").fetchall()}
 
 
 def get_board(conn, chat_id: str) -> int | None:

@@ -86,6 +86,21 @@ def test_request_and_board_flow(client):
     assert all(i["label"] for i in board)            # есть человекочитаемый статус
 
 
+def test_name_from_tg_shown_instead_of_username(client):
+    with db.connect() as c:
+        db.set_role(c, "555", "issuer")
+    # initData с именем из ТГ-профиля
+    h = {"X-Telegram-Init-Data": webauth.build_init_data(
+        TOKEN, {"id": 555, "username": "ivan", "first_name": "Иван", "last_name": "П"})}
+    me = client.get("/api/me", headers=h)
+    assert me.status_code == 200 and me.json()["name"] == "Иван П"
+    # заявка → в списке аккаунтов заявитель показан именем, а не @ником
+    client.post("/api/request", json={"names": "vk-nm"}, headers=h)
+    accs = client.get("/api/accounts", headers=h).json()["items"]
+    row = next(i for i in accs if i["name"] == "vk-nm")
+    assert row["requested_by"] == "Иван П" and row["requested_chat"] == "555"
+
+
 def test_fulfill_sets_replace_action(client):
     with db.connect() as c:
         db.set_role(c, "555", "user")

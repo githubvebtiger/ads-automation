@@ -49,11 +49,24 @@ def _session_secret() -> str:
     return webauth.session_secret(_bot_token(), os.environ.get("VK_WEBAPP_SECRET"))
 
 
-def _user(chat_id, username) -> dict:
-    """Единая точка: запоминаем контакт и считаем роль СВЕЖЕЙ (роли могут меняться)."""
-    bot._remember_contact(chat_id, username)
-    return {"chat_id": chat_id, "username": username,
+def _user(chat_id, username, name=None) -> dict:
+    """Единая точка: запоминаем контакт (и имя из ТГ) и считаем роль СВЕЖЕЙ.
+    В ответ кладём отображаемое имя (name) — из ТГ-профиля, иначе из БД."""
+    bot._remember_contact(chat_id, username, name)
+    disp = (name or "").strip()
+    if not disp:
+        try:
+            with db.connect() as conn:
+                disp = db.get_name(conn, chat_id) or ""
+        except Exception:
+            disp = ""
+    return {"chat_id": chat_id, "username": username, "name": disp,
             "role": bot._role(chat_id, username)}
+
+
+def _tg_name(u: dict) -> str:
+    """Имя Фамилия из объекта пользователя Telegram (initData)."""
+    return " ".join(p for p in (u.get("first_name"), u.get("last_name")) if p).strip()
 
 
 def current_user(request: Request,
@@ -65,7 +78,7 @@ def current_user(request: Request,
         data = webauth.verify_init_data(x_telegram_init_data, _bot_token(), INIT_MAX_AGE)
         if data and data.get("user"):
             u = data["user"]
-            return _user(u.get("id"), u.get("username"))
+            return _user(u.get("id"), u.get("username"), _tg_name(u))
     tok = request.cookies.get(COOKIE)
     if tok:
         s = webauth.read_session(tok, _session_secret(), INIT_MAX_AGE)
@@ -108,16 +121,20 @@ class RoleBody(BaseModel):
     role: str = ""                  # admin | issuer | user
 
 
-def _acc_view(a: dict) -> dict:
+def _acc_view(a: dict, names: dict | None = None) -> dict:
     st = a.get("status")
+    chat = str(a.get("requested_chat") or "")
+    by = a.get("requested_by") or ""
+    # для показа: имя из ТГ-профиля (по chat_id) → иначе @ник/сохранённое → иначе id
+    disp = (names or {}).get(chat) or by or (("id " + chat) if chat else "")
     return {
         "name": a.get("name"),
         "status": st,
         "label": bot.status_label(st),
         "cls": bot._status_class(st),           # ok | wait | problem | deleted — для цвета
-        "requested_by": a.get("requested_by") or "",
+        "requested_by": disp,
         "updated_at": a.get("updated_at") or "",
-        "requested_chat": a.get("requested_chat") or "",   # стабильный ключ группировки по сотруднику
+        "requested_chat": chat,                 # стабильный ключ группировки по сотруднику
     }
 
 
@@ -160,7 +177,8 @@ def api_board(u: dict = Depends(current_user)):
     """Заявки текущего пользователя (его «доска»)."""
     with db.connect() as conn:
         accs = db.accounts_for_requester(conn, str(u["chat_id"]))
-    return {"items": [_acc_view(a) for a in accs]}
+        names = db.list_names(conn)
+    return {"items": [_acc_view(a, names) for a in accs]}
 
 
 @app.post("/api/request")
@@ -233,7 +251,8 @@ def api_accounts(u: dict = Depends(require("admin", "issuer"))):
     Поиск/фильтр делает фронтенд (набор небольшой)."""
     with db.connect() as conn:
         accs = db.list_accounts(conn)
-    return {"items": [_acc_view(a) for a in accs]}
+        names = db.list_names(conn)
+    return {"items": [_acc_view(a, names) for a in accs]}
 
 
 @app.get("/api/replacements")
@@ -243,9 +262,10 @@ def api_replacements(name: str = "", u: dict = Depends(require("admin", "issuer"
     with db.connect() as conn:
         acc = db.get_account(conn, name)
         items = db.replacements_for(conn, name)
+        names = db.list_names(conn)
     return {
         "name": name,
-        "account": _acc_view(acc) if acc else None,
+        "account": _acc_view(acc, names) if acc else None,
         "items": [{
             "requested_by": r.get("requested_by") or "",
             "requested_at": r.get("requested_at") or "",

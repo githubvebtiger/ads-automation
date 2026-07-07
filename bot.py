@@ -290,13 +290,20 @@ def _staff_ids() -> set[int]:
             | issuer_ids() | _db_role_ids("issuer"))
 
 
-def _remember_contact(chat_id, username) -> None:
+def _remember_contact(chat_id, username, name=None) -> None:
     """Запоминает @username → chat_id (когда человек пишет боту). Чтобы доходили
-    уведомления тем, кому доступ выдан по @username.
+    уведомления тем, кому доступ выдан по @username. Заодно сохраняет имя из
+    ТГ-профиля (name) по chat_id — только для отображения вместо @ника.
 
     Анти-перехват: если username уже привязан к ДРУГОМУ chat_id и при этом имеет
     роль — НЕ перепривязываем (иначе захвативший освобождённый юзернейм перетянул
     бы доступ на себя). Иначе обновляем привязку."""
+    if name:                                       # имя пишем независимо от @username
+        try:
+            with db.connect() as conn:
+                db.set_name(conn, chat_id, name)
+        except Exception:
+            pass
     if not username:
         return
     uname = _norm_subject(username)
@@ -673,7 +680,7 @@ async def cmd_site(update, context):
     """Даёт кнопку-ссылку автологина на сайт (открыть в браузере, в т.ч. Desktop)."""
     chat_id = update.effective_chat.id
     username = update.effective_user.username
-    await asyncio.to_thread(_remember_contact, chat_id, username)
+    await asyncio.to_thread(_remember_contact, chat_id, username, update.effective_user.full_name)
     role = _role(chat_id, username)
     if not role:
         await update.message.reply_text("Доступ не настроен — сообщите админу свой @username.")
@@ -782,7 +789,7 @@ WELCOME_TEXT = {
 
 async def cmd_start(update, context):
     username = update.effective_user.username
-    await asyncio.to_thread(_remember_contact, update.effective_chat.id, username)
+    await asyncio.to_thread(_remember_contact, update.effective_chat.id, username, update.effective_user.full_name)
     role = _role(update.effective_chat.id, username)
     uname = ("@" + username) if username else "—"
     welcome = WELCOME_TEXT.get(role, WELCOME_TEXT[None])
@@ -1221,7 +1228,7 @@ async def on_text(update, context):
     text = (update.message.text or "").strip()
     chat_id = update.effective_chat.id
     username = update.effective_user.username
-    await asyncio.to_thread(_remember_contact, chat_id, username)  # @username → chat_id (для уведомлений)
+    await asyncio.to_thread(_remember_contact, chat_id, username, update.effective_user.full_name)  # @username→chat_id + имя
     role = _role(chat_id, username)
     who = username or str(chat_id)
 

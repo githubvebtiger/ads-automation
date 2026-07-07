@@ -245,7 +245,7 @@ function shell() {
     '<div class="app"><div class="side">' +
       '<div class="brand"><div class="logo">' + ic("refresh", 16) + '</div><b>Замены</b></div>' +
       '<div class="nav">' + nav + '</div>' +
-      '<div class="foot">' + (ME.username ? "@" + esc(ME.username) : "id " + esc(ME.chat_id)) + ' · ' + ROLE_NAME[ME.role] + logoutLink() + '</div>' +
+      '<div class="foot">' + meLabel() + ' · ' + ROLE_NAME[ME.role] + logoutLink() + '</div>' +
     '</div><div class="main">' +
       '<div class="top"><h1 id="ttl"></h1>' +
         '<div class="search" id="searchBox" style="display:none">' + ic("search", 16) + '<input id="q" aria-label="Поиск" placeholder="Поиск"></div>' +
@@ -258,7 +258,8 @@ function shell() {
   if (q) q.oninput = () => { Q = q.value.trim().toLowerCase(); if (SECTION === "accounts") drawAccounts(); else if (SECTION === "people" && !PERSON) drawPeopleList(); };
   const rb = document.getElementById("refreshBtn"); if (rb) rb.onclick = refresh;
 }
-function meBox() { return '<span class="sub" style="color:var(--muted);font-size:13px">' + (ME.username ? "@" + esc(ME.username) : "id " + esc(ME.chat_id)) + logoutLink() + '</span>'; }
+function meLabel() { return ME.name ? esc(ME.name) : (ME.username ? "@" + esc(ME.username) : "id " + esc(ME.chat_id)); }
+function meBox() { return '<span class="sub" style="color:var(--muted);font-size:13px">' + meLabel() + logoutLink() + '</span>'; }
 function logoutLink() { return (tg && tg.initData) ? "" : ' · <a onclick="location.href=\'/auth/logout\'" style="color:var(--accent);cursor:pointer">выйти</a>'; }
 
 function go() {
