@@ -95,6 +95,7 @@
   /* ворклист выдачи: профиль | логин:пароль | галочка, группы по сотрудникам */
   table.givework { width: 100%; }
   .givework td { padding: 6px 10px; }
+  .givework td.nm { width: 1%; white-space: nowrap; }   /* профиль по содержимому, поле забирает остаток */
   .givework .cr { width: 100%; }
   .givework .chk { width: 34px; text-align: center; }
   .givework tr.grp td { background: var(--hover); color: var(--muted); font-size: var(--fs-xs);
@@ -138,6 +139,8 @@
   .metric { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: var(--s3) var(--s4); }
   .metric .n { font-size: var(--fs-xl); font-weight: 600; }
   .metric .l { font-size: var(--fs-xs); color: var(--muted); margin-top: 2px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s4); align-items: start; }
+  @media (max-width: 820px) { .grid2 { grid-template-columns: 1fr; } }
   /* спокойная строка-сводка над списками (вместо цветных карточек) */
   .summary { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s4); align-items: baseline;
              color: var(--muted); font-size: var(--fs-sm); margin: 0 2px var(--s4); }
@@ -638,13 +641,23 @@ async function renderStats() {
   const c = document.getElementById("content");
   c.innerHTML = '<div class="empty">Загрузка…</div>';
   let s; try { s = await api("/api/status"); } catch (e) { c.innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; return; }
-  c.innerHTML = '<div class="metrics" style="grid-template-columns:repeat(2,1fr)">' +
-    '<div class="metric"><div class="n">' + s.total + '</div><div class="l">всего аккаунтов</div></div>' +
-    '<div class="metric"><div class="n">' + s.pending_actions + '</div><div class="l">в очереди действий</div></div></div>' +
-    '<div class="h2">По статусам</div>' +
-    (s.by_status.length ? '<table class="tbl"><tbody>' + s.by_status.map(r =>
-      '<tr><td style="flex:1">' + esc(r.label) + '</td><td class="act sub">' + r.count + '</td></tr>').join("") + '</tbody></table>'
-      : '<div class="empty">Аккаунтов нет.</div>');
+  const metric = (n, l) => '<div class="metric"><div class="n">' + n + '</div><div class="l">' + l + '</div></div>';
+  const cntTable = (rows, col1) => rows.length
+    ? '<table class="tbl full"><tbody>' + rows.map(r =>
+        '<tr><td class="nm" style="font-weight:400">' + esc(r[col1]) + '</td><td class="act sub">' + r.count + '</td></tr>').join("") + '</tbody></table>'
+    : '<div class="empty">Пусто.</div>';
+  c.innerHTML =
+    '<div class="metrics">' +
+      metric(s.total, "всего аккаунтов") +
+      metric(s.issued_today, "выдано сегодня") +
+      metric(s.issued_week, "выдано за неделю") +
+      metric(s.pending_actions, "в очереди действий") +
+    '</div>' +
+    '<div class="grid2">' +
+      '<div><div class="h2">Проблемы по типам</div>' + cntTable(s.problems_by_type, "label") + '</div>' +
+      '<div><div class="h2">Нагрузка по сотрудникам</div>' + cntTable(s.load_by_person, "name") + '</div>' +
+    '</div>' +
+    '<div class="h2">Все статусы</div>' + cntTable(s.by_status, "label");
 }
 
 // --- Доступы -----------------------------------------------------------------

@@ -439,6 +439,27 @@ def replacements_for(conn, name: str) -> list[dict]:
         "SELECT * FROM replacements WHERE name=? ORDER BY id DESC", (name,)).fetchall()]
 
 
+def count_replacements_since(conn, since_iso: str, results) -> int:
+    """Сколько замен завершилось с указанным результатом начиная с since_iso (для «выдано за период»)."""
+    results = list(results)
+    if not results:
+        return 0
+    ph = ",".join("?" * len(results))
+    row = conn.execute(
+        "SELECT COUNT(*) AS c FROM replacements WHERE finished_at IS NOT NULL "
+        "AND finished_at >= ? AND result IN (" + ph + ")",
+        (since_iso, *results)).fetchone()
+    return row["c"]
+
+
+def load_by_requester(conn) -> list[dict]:
+    """Число замен по каждому заявителю (для «нагрузка по сотрудникам»), больше сверху."""
+    return [dict(r) for r in conn.execute(
+        "SELECT requested_chat AS chat, COUNT(*) AS count, MAX(requested_by) AS by_ "
+        "FROM replacements WHERE requested_chat IS NOT NULL AND requested_chat != '' "
+        "GROUP BY requested_chat ORDER BY count DESC").fetchall()]
+
+
 def accounts_needing_login(conn) -> list[dict]:
     """Профили, пересозданные/созданные, но ещё не залогиненные (кандидаты на вход)."""
     placeholders = ",".join("?" * len(NEEDS_LOGIN_STATUSES))

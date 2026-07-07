@@ -231,15 +231,35 @@ def api_replace(body: FulfillBody, u: dict = Depends(require("admin", "issuer"))
 
 @app.get("/api/status")
 def api_status(u: dict = Depends(require("admin", "issuer"))):
-    """Сводка по всем аккаунтам (счётчики по статусам)."""
+    """Сводка: счётчики по статусам, выдано за сегодня/неделю, проблемы по типам,
+    нагрузка по сотрудникам."""
     from collections import Counter
+    from datetime import datetime, timezone, timedelta
+    now = datetime.now(timezone.utc)
+    today0 = now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat(timespec="seconds")
+    week0 = (now - timedelta(days=7)).isoformat(timespec="seconds")
+    OK = ("logged_in", "already_logged_in")               # успешная замена = вход выполнен
     with db.connect() as conn:
         accs = db.list_accounts(conn)
+        names = db.list_names(conn)
+        issued_today = db.count_replacements_since(conn, today0, OK)
+        issued_week = db.count_replacements_since(conn, week0, OK)
+        load = db.load_by_requester(conn)
     by = Counter(a.get("status") or "—" for a in accs)
     pending = sum(1 for a in accs if (a.get("action") or "").strip())
+    prob = Counter(a.get("status") for a in accs if bot._status_class(a.get("status")) == "problem")
+    load_by_person = [
+        {"name": names.get(str(r["chat"])) or r.get("by_") or ("id " + str(r["chat"])),
+         "count": r["count"]}
+        for r in load[:8]]
     return {
         "total": len(accs),
         "pending_actions": pending,
+        "issued_today": issued_today,
+        "issued_week": issued_week,
+        "problems_by_type": [{"status": s, "label": bot.status_label(s), "count": n}
+                             for s, n in prob.most_common()],
+        "load_by_person": load_by_person,
         "by_status": [{"status": s, "label": bot.status_label(s), "count": n}
                       for s, n in by.most_common()],
     }

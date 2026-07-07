@@ -213,6 +213,20 @@ def test_roles_crud_admin_only(client):
     assert not any(i["subject"] == "ivan" for i in roles2["items"])
 
 
+def test_status_expanded_metrics(client):
+    with db.connect() as c:
+        db.set_role(c, "555", "issuer")
+        db.request_replacement(c, "vk-ok", requested_by="ivan", requested_chat="5")
+        db.fulfill_request(c, "vk-ok", "+79990000000", "p")
+        db.set_status(c, "vk-ok", "logged_in")          # успешная замена завершена сегодня
+        db.request_replacement(c, "vk-bad")
+        db.set_status(c, "vk-bad", "captcha")            # проблемный аккаунт
+    s = client.get("/api/status", headers=_hdr({"id": 555})).json()
+    assert s["issued_today"] >= 1 and s["issued_week"] >= 1
+    assert any(p["status"] == "captcha" for p in s["problems_by_type"])
+    assert any(r["count"] >= 1 for r in s["load_by_person"])
+
+
 def test_replacements_history_endpoint(client):
     with db.connect() as c:
         db.set_role(c, "777", "issuer")
