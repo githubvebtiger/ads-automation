@@ -472,34 +472,17 @@ function drawPerson() {
   // заявки этого сотрудника, стабильный порядок (старые сверху)
   const waitingRows = p.rows.filter(a => a.status === "requested")
     .sort((a, b) => (a.updated_at || "").localeCompare(b.updated_at || "") || a.name.localeCompare(b.name));
-  const colUI = waitingRows.length > 1;   // вставка столбцом нужна только при нескольких заявках
-  const giveBox = waitingRows.length ?
-    '<div class="card">' +
-      '<div class="h2" style="margin:0 0 8px">Выдать замены — ' + esc(p.name) + '</div>' +
-      '<div class="sub" style="margin-bottom:10px">Впишите <b style="color:var(--text)">логин:пароль</b> для каждой заявки и нажмите «Выдать заполненные».</div>' +
-      '<table class="tbl givetbl"><thead><tr><th>заявка</th><th>логин:пароль</th></tr></thead><tbody>' +
-        waitingRows.map(a => '<tr><td class="nm">' + esc(a.name) + '</td>' +
-          '<td><input class="f cr" data-name="' + esc(a.name) + '" aria-label="логин:пароль для ' + esc(a.name) + '" placeholder="логин:пароль"></td></tr>').join("") +
-      '</tbody></table>' +
-      '<div style="display:flex;gap:12px;align-items:center;margin-top:12px">' +
-        '<button class="btn pri" id="pgive" disabled>Выдать заполненные (0)</button>' +
-        (colUI ? '<button class="btn link" id="pcolToggle" style="color:var(--muted);padding:6px 4px">Вставить столбцом</button>' : "") +
-      '</div>' +
-      (colUI ? '<div id="pcolwrap" style="display:none;margin-top:10px;border-top:1px solid var(--line);padding-top:10px">' +
-        '<div class="sub" style="margin-bottom:6px">Вставьте логин:пароль по строке — разложатся по заявкам сверху вниз.</div>' +
-        '<div style="display:flex;gap:8px"><textarea class="f" id="pcol" aria-label="Креды столбцом" style="min-height:60px;flex:1" placeholder="логин:пароль&#10;логин:пароль"></textarea>' +
-        '<button class="btn" id="pspread" style="align-self:flex-start">Разложить</button></div></div>' : "") +
-    '</div>' : "";
   const expanded = !waitingRows.length;   // нечего выдавать → сразу показать все замены
   c.innerHTML = '<div style="display:flex;align-items:center;gap:var(--s3);margin-bottom:var(--s4)">' +
     '<button class="btn sm" id="back">← Сотрудники</button>' +
     '<div><div style="font-weight:600;font-size:var(--fs-md)">' + esc(p.name) + '</div>' +
     '<div class="sub">' + (p.c.req ? p.c.req + " ждут выдачи" : "нет заявок на выдачу") +
       (p.c.prob ? ' · <span class="t-danger">' + p.c.prob + " проблем</span>" : "") + '</div></div></div>' +
-    giveBox +
+    '<div id="pgivewrap"></div>' +
     '<div class="h2">Все замены</div>' +
     '<button class="btn sm" id="showAll">' + (expanded ? "Скрыть замены" : "Показать все замены (" + p.c.total + ")") + '</button>' +
     '<div id="ptbl" style="margin-top:var(--s3);' + (expanded ? "" : "display:none") + '"></div>';
+  giveForm(c.querySelector("#pgivewrap"), p);     // общая форма выдачи
   c.querySelector("#back").onclick = () => { PERSON = null; SEL.clear(); Q = ""; go(); };
   const showAll = c.querySelector("#showAll");
   showAll.onclick = () => {
@@ -508,55 +491,6 @@ function drawPerson() {
     t.style.display = show ? "" : "none";
     showAll.textContent = show ? "Скрыть замены" : "Показать все замены (" + p.c.total + ")";
   };
-  if (waitingRows.length) {
-    const cells = [...c.querySelectorAll(".cr")];
-    const giveBtn = c.querySelector("#pgive");
-    const gather = () => {                 // валидные строки + счётчик мусора
-      const items = [], bad = [];
-      cells.forEach(inp => {
-        const cred = parseCred(inp.value);
-        if (cred) items.push({ name: inp.dataset.name, login: cred.login, password: cred.password });
-        else if (inp.value.trim()) bad.push(inp.dataset.name);
-      });
-      return { items, bad };
-    };
-    const updateCount = () => {
-      const n = gather().items.length;
-      giveBtn.textContent = "Выдать заполненные (" + n + ")";
-      giveBtn.disabled = !n;
-    };
-    cells.forEach(inp => inp.addEventListener("input", updateCount));
-    const toggle = c.querySelector("#pcolToggle");
-    if (toggle) toggle.onclick = () => {
-      const w = c.querySelector("#pcolwrap");
-      const show = w.style.display === "none";
-      w.style.display = show ? "block" : "none";
-      if (show) c.querySelector("#pcol").focus();
-    };
-    const spread = c.querySelector("#pspread");
-    if (spread) spread.onclick = () => {
-      const lines = c.querySelector("#pcol").value.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-      if (!lines.length) return toast("Вставьте креды столбцом");
-      const willClobber = cells.slice(0, lines.length).some(inp => inp.value.trim());
-      if (willClobber && !confirm("Перезаписать уже заполненные поля?")) return;
-      lines.forEach((ln, i) => { if (cells[i]) cells[i].value = ln; });
-      updateCount();
-      if (lines.length > cells.length) toast("Лишних строк отброшено: " + (lines.length - cells.length));
-      else if (lines.length < cells.length) toast("Заполнено строк: " + lines.length + " из " + cells.length);
-    };
-    giveBtn.onclick = async (ev) => {
-      const { items, bad } = gather();
-      if (!items.length) return toast("Заполните логин:пароль хотя бы у одной заявки");
-      ev.target.disabled = true;
-      try {
-        const res = await api("/api/fulfill", { method: "POST", body: JSON.stringify({ items }) });
-        toast("Выдано: " + res.done.length +
-          (res.missing.length ? ", не найдено: " + res.missing.length : "") +
-          (bad.length ? ", без формата: " + bad.length : ""));
-        refresh();
-      } catch (e) { toast(e.message); ev.target.disabled = false; }
-    };
-  }
   mountTable(c.querySelector("#ptbl"), p.rows, refresh);
 }
 // Разбор одной ячейки «логин:пароль» (или «логин пароль»). null — если неполно.
@@ -642,13 +576,17 @@ function drawInboxDetail(waiting, problems) {
   }
   box.innerHTML = '<div class="empty">Выберите задачу слева.</div>';
 }
-function inboxGivePane(box, p) {
+// Общая форма выдачи замен (страница сотрудника + инбокс). opts: {maxWidth, openLink}.
+// Ничего не рисует, если у сотрудника нет заявок на выдачу.
+function giveForm(box, p, opts) {
+  opts = opts || {};
   const rows = p.rows.filter(a => a.status === "requested")
     .sort((a, b) => (a.updated_at || "").localeCompare(b.updated_at || "") || a.name.localeCompare(b.name));
-  const colUI = rows.length > 1;
+  if (!rows.length) { box.innerHTML = ""; return; }
+  const colUI = rows.length > 1;   // «вставить столбцом» нужно только при нескольких заявках
   box.innerHTML =
-    '<div class="card" style="max-width:720px">' +
-      '<div class="h2" style="margin:0 0 8px">Выдать замены — ' + esc(p.name) + '</div>' +
+    '<div class="card"' + (opts.maxWidth ? ' style="max-width:' + opts.maxWidth + 'px"' : "") + '>' +
+      '<div class="h2" style="margin:0 0 8px">Выдать замены</div>' +
       '<div class="sub" style="margin-bottom:10px">Впишите <b style="color:var(--text)">логин:пароль</b> для каждой заявки и нажмите «Выдать заполненные».</div>' +
       '<table class="tbl givetbl"><thead><tr><th>заявка</th><th>логин:пароль</th></tr></thead><tbody>' +
         rows.map(a => '<tr><td class="nm">' + esc(a.name) + '</td>' +
@@ -657,7 +595,7 @@ function inboxGivePane(box, p) {
       '<div style="display:flex;gap:12px;align-items:center;margin-top:12px;flex-wrap:wrap">' +
         '<button class="btn pri" id="pgive" disabled>Выдать заполненные (0)</button>' +
         (colUI ? '<button class="btn link" id="pcolToggle">Вставить столбцом</button>' : "") +
-        '<a class="btn link" data-openperson="' + esc(p.chat) + '">Открыть сотрудника ›</a>' +
+        (opts.openLink ? '<a class="btn link" data-openperson="' + esc(p.chat) + '">Открыть сотрудника ›</a>' : "") +
       '</div>' +
       (colUI ? '<div id="pcolwrap" style="display:none;margin-top:10px;border-top:1px solid var(--line);padding-top:10px">' +
         '<div class="sub" style="margin-bottom:6px">Вставьте логин:пароль по строке — разложатся по заявкам сверху вниз.</div>' +
@@ -668,8 +606,8 @@ function inboxGivePane(box, p) {
   const giveBtn = box.querySelector("#pgive");
   const gather = () => {
     const items = [], bad = [];
-    cells.forEach(inp => { const cr = parseCred(inp.value);
-      if (cr) items.push({ name: inp.dataset.name, login: cr.login, password: cr.password });
+    cells.forEach(inp => { const cred = parseCred(inp.value);
+      if (cred) items.push({ name: inp.dataset.name, login: cred.login, password: cred.password });
       else if (inp.value.trim()) bad.push(inp.dataset.name); });
     return { items, bad };
   };
@@ -685,6 +623,7 @@ function inboxGivePane(box, p) {
     lines.forEach((ln, i) => { if (cells[i]) cells[i].value = ln; });
     updateCount();
     if (lines.length > cells.length) toast("Лишних строк отброшено: " + (lines.length - cells.length));
+    else if (lines.length < cells.length) toast("Заполнено строк: " + lines.length + " из " + cells.length);
   };
   giveBtn.onclick = async (ev) => {
     const { items, bad } = gather();
@@ -699,6 +638,7 @@ function inboxGivePane(box, p) {
   const op = box.querySelector("[data-openperson]");
   if (op) op.onclick = () => { SECTION = "people"; PERSON = op.dataset.openperson; SEL.clear(); EDIT = null; Q = ""; go(); };
 }
+function inboxGivePane(box, p) { giveForm(box, p, { maxWidth: 720, openLink: true }); }
 function inboxProblemPane(box, a) {
   box.innerHTML =
     '<div class="card" style="max-width:520px">' +
