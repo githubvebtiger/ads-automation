@@ -175,7 +175,7 @@
 
 <script>
 const tg = window.Telegram && window.Telegram.WebApp;
-let ME = null, SECTION = null, ACC = [], SEL = new Set(), VIEW = "all", Q = "", EDIT = null, PERSON = null;
+let ME = null, SECTION = null, ACC = [], SEL = new Set(), VIEW = "all", Q = "", PERSON = null;
 const ROLE_NAME = { admin: "Админ", issuer: "Выдающий", user: "Сотрудник" };
 // Общий кэш аккаунтов — один источник для всех разделов (без повторных запросов).
 let CACHE = { accounts: null, at: 0 };
@@ -257,7 +257,7 @@ function shell() {
         '<button class="btn link" id="refreshBtn" title="Обновить" style="font-size:12.5px"></button>' +
         '<div id="topAct"></div></div>' +
       '<div class="content" id="content"></div></div></div>';
-  root.querySelectorAll("[data-sec]").forEach(a => a.onclick = () => { SECTION = a.dataset.sec; PERSON = null; SEL.clear(); EDIT = null; Q = ""; go(); });
+  root.querySelectorAll("[data-sec]").forEach(a => a.onclick = () => { SECTION = a.dataset.sec; PERSON = null; SEL.clear(); Q = ""; go(); });
   const q = document.getElementById("q");
   if (q) q.oninput = () => { Q = q.value.trim().toLowerCase(); if (SECTION === "accounts") drawAccounts(); else if (SECTION === "people" && !PERSON) drawPeopleList(); };
   const rb = document.getElementById("refreshBtn"); if (rb) rb.onclick = refresh;
@@ -328,15 +328,12 @@ function mountTable(mount, rows, reload) {
     '<span class="spacer"></span><button class="btn link" id="bClear">снять</button></div>' : "";
   let body = rows.map(a => {
     const on = SEL.has(a.name);
-    const act = a.status === "requested" ? '<button class="btn sm" data-give="' + esc(a.name) + '">Выдать</button>'
-      : (a.cls === "problem" ? '<button class="btn sm" data-retry="' + esc(a.name) + '">Повторить</button>' : "");
-    let r = '<tr class="' + (on ? "sel" : "") + '" data-open="' + esc(a.name) + '">' + cbxCell(on, a.name) +
+    const act = a.cls === "problem" ? '<button class="btn sm" data-retry="' + esc(a.name) + '">Повторить</button>' : "";
+    return '<tr class="' + (on ? "sel" : "") + '" data-open="' + esc(a.name) + '">' + cbxCell(on, a.name) +
       '<td class="nm">' + esc(a.name) + '</td><td>' + chip(a.cls, a.label) + '</td>' +
       '<td class="sub">' + (a.requested_by ? esc(a.requested_by) : "—") + '</td>' +
       '<td class="sub">' + esc(ago(a.updated_at)) + '</td>' +
       '<td class="act">' + act + '</td></tr>';
-    if (EDIT === a.name && a.status === "requested") r += giveRow(a.name, 6);
-    return r;
   }).join("");
   if (!rows.length) body = '<tr><td colspan="6"><div class="empty">Ничего не найдено.</div></td></tr>';
   mount.innerHTML = bulk + '<table class="tbl full"><thead><tr>' +
@@ -352,9 +349,7 @@ function mountTable(mount, rows, reload) {
   // клик по строке открывает историю; чекбокс и кнопки — свои действия (stopPropagation)
   mount.querySelectorAll("[data-sel]").forEach(e => e.onclick = (ev) => { ev.stopPropagation(); const n = e.dataset.sel; SEL.has(n) ? SEL.delete(n) : SEL.add(n); rr(); });
   mount.querySelectorAll("[data-retry]").forEach(e => e.onclick = (ev) => { ev.stopPropagation(); retry([e.dataset.retry], e, reload); });
-  mount.querySelectorAll("[data-give]").forEach(e => e.onclick = (ev) => { ev.stopPropagation(); EDIT = EDIT === e.dataset.give ? null : e.dataset.give; rr(); });
   mount.querySelectorAll("tr[data-open]").forEach(e => e.onclick = () => openAccount(e.dataset.open));
-  wireGiveRows(mount, reload, rr);
 }
 
 // --- карточка аккаунта: история замен (дровер) -------------------------------
@@ -387,30 +382,6 @@ async function openAccount(name) {
   h += d.items.length ? d.items.map((r, i) => replCard(r, d.items.length - i)).join("")
                       : '<div class="empty">Замен ещё не было.</div>';
   o.querySelector("#det").innerHTML = h;
-}
-function giveRow(name, cols) {
-  return '<tr data-giverow="' + esc(name) + '"><td colspan="' + cols + '" style="background:var(--accent-bg)">' +
-    '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
-    '<span class="sub" style="min-width:120px">' + esc(name) + '</span>' +
-    '<input class="f lg" aria-label="логин" style="flex:1;min-width:120px" placeholder="логин">' +
-    '<input class="f pw" aria-label="пароль" style="flex:1;min-width:120px" placeholder="пароль">' +
-    '<button class="btn pri sm give">Выдать</button>' +
-    '<button class="btn sm cancel">Отмена</button></div></td></tr>';
-}
-function wireGiveRows(mount, reload, rr) {
-  mount.querySelectorAll("[data-giverow]").forEach(row => {
-    const name = row.dataset.giverow;
-    row.querySelector(".give").onclick = async (ev) => {
-      const login = row.querySelector(".lg").value.trim(), password = row.querySelector(".pw").value.trim();
-      if (!login || !password) return toast("Впишите логин и пароль");
-      ev.target.disabled = true;
-      try { const res = await api("/api/fulfill", { method: "POST", body: JSON.stringify({ items: [{ name, login, password }] }) });
-        if (res.done.length) { toast("Выдано: " + name); EDIT = null; reload(); }
-        else { toast("Заявка не найдена"); ev.target.disabled = false; }
-      } catch (e) { toast(e.message); ev.target.disabled = false; }
-    };
-    row.querySelector(".cancel").onclick = () => { EDIT = null; rr(); };
-  });
 }
 async function bulkAction(path, key, okmsg, reload) {
   const names = [...SEL];
@@ -467,7 +438,7 @@ function drawPeopleList() {
       '<td>' + (p.c.prob ? '<span class="chip problem">' + p.c.prob + '</span>' : '<span class="sub">—</span>') + '</td>' +
       '<td class="sub">' + p.c.ok + '</td>' +
       '<td class="act sub" style="font-size:18px">›</td></tr>').join("") + '</tbody></table>';
-  box.querySelectorAll("[data-person]").forEach(r => r.onclick = () => { PERSON = r.dataset.person; SEL.clear(); EDIT = null; Q = ""; go(); });
+  box.querySelectorAll("[data-person]").forEach(r => r.onclick = () => { PERSON = r.dataset.person; SEL.clear(); Q = ""; go(); });
 }
 function drawPerson() {
   const c = document.getElementById("content");
