@@ -485,6 +485,7 @@ function giveFormPerson(box, rows) {
       '<div class="sub" style="margin-bottom:8px">Вставьте пачкой строки <b style="color:var(--text)">имя логин:пароль</b> — разложатся по заявкам (по имени). Или впишите по одной.</div>' +
       '<div style="display:flex;gap:8px;margin-bottom:12px"><textarea class="f" id="pbulk" aria-label="Вставить пачкой" style="min-height:64px;flex:1" placeholder="test-vk-79900000042 79991112233:pass&#10;test-vk-79900000058 79994445566:pass"></textarea>' +
       '<button class="btn" id="pspread" style="align-self:flex-start">Разложить</button></div>' +
+      '<div id="pwarn"></div>' +
       '<table class="tbl givework"><thead><tr><th>заявка</th><th>логин:пароль</th><th></th></tr></thead><tbody>' + body + '</tbody></table>' +
       '<div style="margin-top:12px"><button class="btn pri" id="pgive" disabled>Выдать заполненное (0)</button></div>' +
     '</div>';
@@ -503,11 +504,24 @@ function giveFormPerson(box, rows) {
     const parsed = parseBulk(box.querySelector("#pbulk").value);   // [{name, login, password}]
     if (!parsed.length) return toast("Вставьте строки: имя логин:пароль");
     const byName = {}; cells.forEach(inp => byName[inp.dataset.name] = inp);
-    let matched = 0, miss = 0;
-    parsed.forEach(it => { const inp = byName[it.name];
-      if (inp) { inp.value = it.login + ":" + it.password; markChk(inp); matched++; } else miss++; });
+    const inSystem = new Set(ACC.map(a => a.name));   // все имена аккаунтов в системе
+    let matched = 0; const notReq = [], notSys = [];
+    parsed.forEach(it => {
+      const inp = byName[it.name];
+      if (inp) { inp.value = it.login + ":" + it.password; markChk(inp); matched++; }
+      else if (inSystem.has(it.name)) notReq.push(it.name);   // есть в системе, но не в заявках этого сотрудника
+      else notSys.push(it.name);                              // такого аккаунта в системе нет
+    });
     update();
-    toast("Разложено: " + matched + (miss ? ", не совпало имён: " + miss : ""));
+    // явная проверка имён: показываем, что не разложилось и почему
+    let w = "";
+    if (notSys.length) w += '<div class="t-danger" style="margin:3px 0"><b>Нет в системе:</b> ' + notSys.map(esc).join(", ") + '</div>';
+    if (notReq.length) w += '<div class="t-warn" style="margin:3px 0"><b>Не в заявках этого сотрудника:</b> ' + notReq.map(esc).join(", ") + '</div>';
+    box.querySelector("#pwarn").innerHTML = w
+      ? '<div style="margin-bottom:12px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;font-size:var(--fs-sm)">' +
+          '<div class="sub" style="margin-bottom:2px">Проверьте имена — не разложены:</div>' + w + '</div>'
+      : "";
+    toast("Разложено: " + matched + ((notSys.length + notReq.length) ? ", не совпало: " + (notSys.length + notReq.length) : ""));
   };
   giveBtn.onclick = async (ev) => {
     const { items, bad } = gather();
