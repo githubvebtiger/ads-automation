@@ -238,12 +238,11 @@ def api_status(u: dict = Depends(require("admin", "issuer"))):
     now = datetime.now(timezone.utc)
     today0 = now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat(timespec="seconds")
     week0 = (now - timedelta(days=7)).isoformat(timespec="seconds")
-    OK = ("logged_in", "already_logged_in")               # успешная замена = вход выполнен
     with db.connect() as conn:
         accs = db.list_accounts(conn)
         names = db.list_names(conn)
-        issued_today = db.count_replacements_since(conn, today0, OK)
-        issued_week = db.count_replacements_since(conn, week0, OK)
+        issued_today = db.count_fulfilled_since(conn, today0)   # «выдано» = креды вписаны (fulfilled_at)
+        issued_week = db.count_fulfilled_since(conn, week0)
         load = db.load_by_requester(conn)
     by = Counter(a.get("status") or "—" for a in accs)
     pending = sum(1 for a in accs if (a.get("action") or "").strip())

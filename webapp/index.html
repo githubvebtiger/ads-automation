@@ -480,20 +480,21 @@ async function renderInbox() {
   catch (e) { c.innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; return; }
   const problems = items.filter(a => a.cls === "problem");
   const waiting = people().filter(p => p.c.req > 0);
-  const m = { req: items.filter(a => a.status === "requested").length,
-              work: items.filter(a => a.cls === "wait" && a.status !== "requested").length,
-              ok: items.filter(a => a.cls === "ok").length, prob: problems.length };
+  const m = counts(items);   // {total, req, prob, ok, work} — единый счётчик
+  // «ждут выдачи» показываем как число заявок в ворклисте (только с заявителем),
+  // чтобы бейдж вкладки не расходился со списком (заявки без requested_chat не группируются)
+  const waitReq = waiting.reduce((s, p) => s + p.c.req, 0);
   const probCls = m.prob ? "t-danger" : "";
   if (ITAB === "problems" && !problems.length) ITAB = "give";   // пустую вкладку не показываем
 
   c.innerHTML =
     '<div class="summary">' +
-      '<span><b>' + m.req + '</b> ждут выдачи</span>' +
+      '<span><b>' + waitReq + '</b> ждут выдачи</span>' +
       '<span><b>' + m.work + '</b> в работе</span>' +
       '<span><b>' + m.ok + '</b> готово</span>' +
       '<span class="' + probCls + '"><b class="' + probCls + '">' + m.prob + '</b> проблемы</span></div>' +
     '<div class="tabs">' +
-      '<span class="tab' + (ITAB === "give" ? " on" : "") + '" data-tab="give">Выдать <span class="n">' + m.req + '</span></span>' +
+      '<span class="tab' + (ITAB === "give" ? " on" : "") + '" data-tab="give">Выдать <span class="n">' + waitReq + '</span></span>' +
       '<span class="tab' + (ITAB === "problems" ? " on" : "") + '" data-tab="problems">Проблемы <span class="n">' + m.prob + '</span></span>' +
     '</div><div id="itab"></div>';
   c.querySelectorAll("[data-tab]").forEach(el => el.onclick = () => {

@@ -439,16 +439,13 @@ def replacements_for(conn, name: str) -> list[dict]:
         "SELECT * FROM replacements WHERE name=? ORDER BY id DESC", (name,)).fetchall()]
 
 
-def count_replacements_since(conn, since_iso: str, results) -> int:
-    """Сколько замен завершилось с указанным результатом начиная с since_iso (для «выдано за период»)."""
-    results = list(results)
-    if not results:
-        return 0
-    ph = ",".join("?" * len(results))
+def count_fulfilled_since(conn, since_iso: str) -> int:
+    """Сколько замен ВЫДАНО (креды вписаны) начиная с since_iso — по fulfilled_at,
+    независимо от итога входа. Именно момент выдачи, а не завершения логина."""
     row = conn.execute(
-        "SELECT COUNT(*) AS c FROM replacements WHERE finished_at IS NOT NULL "
-        "AND finished_at >= ? AND result IN (" + ph + ")",
-        (since_iso, *results)).fetchone()
+        "SELECT COUNT(*) AS c FROM replacements "
+        "WHERE fulfilled_at IS NOT NULL AND fulfilled_at >= ?",
+        (since_iso,)).fetchone()
     return row["c"]
 
 

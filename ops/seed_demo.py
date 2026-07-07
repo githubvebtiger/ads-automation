@@ -57,6 +57,8 @@ def seed(count):
         def apply(name, status):
             # меняем статус; если он уже не «ждёт выдачи» — снимаем флаг заявки,
             # чтобы request и status не расходились (как в реальном потоке).
+            if status != "requested":
+                db.repl_fulfilled(conn, name)   # пометить креды «выданными» (fulfilled_at) — только журнал
             db.set_status(conn, name, status)
             if status != "requested":
                 conn.execute("UPDATE accounts SET request=NULL WHERE name=?", (name,))
