@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient   # noqa: E402
 
 import bot                                   # noqa: E402
 import db                                    # noqa: E402
+import undetectable                          # noqa: E402
 import webauth                               # noqa: E402
 import webapp                                # noqa: E402
 
@@ -319,3 +320,76 @@ def test_roles_set_rejects_garbage(client):
                        headers=admin).status_code == 400
     assert client.post("/api/roles/set", json={"subject": "@ivan", "role": "king"},
                        headers=admin).status_code == 400
+
+
+def _fake_undetectable(monkeypatch):
+    """Подменяет Undetectable: два профиля — один в папке с прокси, один локальный без."""
+    profiles = [
+        {"id": "p1", "name": "1.1.1 Виктор Антонович", "cloud_group": "Папка A"},
+        {"id": "p2", "name": "1.1.2 Виктор Дмитриевич"},   # локальный, без папки
+    ]
+    monkeypatch.setattr(undetectable, "list_profiles", lambda: profiles)
+    monkeypatch.setattr(undetectable, "list_folders", lambda: {"Папка A": 1, "Папка B": 0, "": 1})
+    monkeypatch.setattr(undetectable, "get_profile_info",
+                        lambda pid: {"proxy": "http://1.2.3.4:8080"} if pid == "p1" else {})
+    monkeypatch.setattr(undetectable, "resolve_profile_id",
+                        lambda ref: next(p["id"] for p in profiles if p["name"] == ref))
+    calls = []
+    monkeypatch.setattr(undetectable, "to_cloud", lambda ids, group=None: calls.append((ids, group)))
+    return calls
+
+
+def test_folders_list(client, monkeypatch):
+    _fake_undetectable(monkeypatch)
+    with db.connect() as c:
+        db.set_role(c, "555", "issuer")
+    r = client.get("/api/folders", headers=_hdr({"id": 555}))
+    assert r.status_code == 200 and r.json()["folders"] == ["Папка A", "Папка B"]   # "" отброшено
+
+
+def test_profiles_status(client, monkeypatch):
+    _fake_undetectable(monkeypatch)
+    with db.connect() as c:
+        db.set_role(c, "555", "issuer")
+    r = client.post("/api/profiles/status",
+                    json={"names": ["1.1.1 Виктор Антонович", "1.1.2 Виктор Дмитриевич", "нет-такого"]},
+                    headers=_hdr({"id": 555}))
+    items = r.json()["items"]
+    assert items["1.1.1 Виктор Антонович"] == {"exists": True, "folder": "Папка A", "proxy": True}
+    assert items["1.1.2 Виктор Дмитриевич"] == {"exists": True, "folder": None, "proxy": False}
+    assert items["нет-такого"] == {"exists": False, "folder": None, "proxy": None}
+
+
+def test_profiles_status_degrades_when_undetectable_down(client, monkeypatch):
+    def boom():
+        raise undetectable.UndetectableError("нет связи")
+    monkeypatch.setattr(undetectable, "list_profiles", boom)
+    with db.connect() as c:
+        db.set_role(c, "555", "issuer")
+    r = client.post("/api/profiles/status", json={"names": ["vk-1"]}, headers=_hdr({"id": 555}))
+    assert r.status_code == 200 and r.json()["items"]["vk-1"] == {"exists": None}
+
+
+def test_assign_folder(client, monkeypatch):
+    calls = _fake_undetectable(monkeypatch)
+    with db.connect() as c:
+        db.set_role(c, "555", "issuer")
+    r = client.post("/api/profiles/assign_folder",
+                    json={"names": ["1.1.2 Виктор Дмитриевич"], "group": "Папка A"},
+                    headers=_hdr({"id": 555}))
+    assert r.status_code == 200 and r.json()["assigned"] == ["1.1.2 Виктор Дмитриевич"]
+    assert calls == [(["p2"], "Папка A")]                 # to_cloud вызван с id профиля
+    # без папки — 400
+    assert client.post("/api/profiles/assign_folder", json={"names": ["x"], "group": ""},
+                       headers=_hdr({"id": 555})).status_code == 400
+
+
+def test_profile_endpoints_forbidden_for_user(client, monkeypatch):
+    _fake_undetectable(monkeypatch)
+    with db.connect() as c:
+        db.set_role(c, "555", "user")
+    h = _hdr({"id": 555})
+    assert client.get("/api/folders", headers=h).status_code == 403
+    assert client.post("/api/profiles/status", json={"names": ["x"]}, headers=h).status_code == 403
+    assert client.post("/api/profiles/assign_folder", json={"names": ["x"], "group": "A"},
+                       headers=h).status_code == 403

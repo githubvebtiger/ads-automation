@@ -476,10 +476,60 @@ function drawPerson() {
     showAll.textContent = show ? "Скрыть замены" : "Показать все замены (" + p.c.total + ")";
   };
 }
+// --- статус профилей в выдаче (профиль/папка/прокси) + назначение папки -------
+let FOLDERS = null;                                   // кэш списка облачных папок
+async function ensureFolders() {
+  if (FOLDERS) return FOLDERS;
+  try { FOLDERS = (await api("/api/folders")).folders || []; } catch (e) { FOLDERS = []; }
+  return FOLDERS;
+}
+function sbadge(cls, txt) { return '<span class="chip ' + cls + '" style="font-size:var(--fs-xs);padding:1px 7px">' + esc(txt) + '</span>'; }
+function renderStat(st, name) {
+  if (!st || st.exists === null) return '<span class="sub" style="font-size:var(--fs-xs)">статус недоступен</span>';
+  if (st.exists === false) return sbadge("problem", "нет профиля");
+  let h = sbadge("ok", "профиль") + " ";
+  h += st.folder ? sbadge("ok", st.folder) + " "
+                 : sbadge("warn", "локально") + ' <button class="btn link" data-folder="' + esc(name) + '" style="padding:0 4px;font-size:var(--fs-xs)">в папку…</button> ';
+  if (st.proxy === true) h += sbadge("ok", "прокси");
+  else if (st.proxy === false) h += sbadge("problem", "нет прокси");
+  return h;
+}
+async function loadGiveStatus(names, box) {
+  await ensureFolders();
+  let data;
+  try { data = await api("/api/profiles/status", { method: "POST", body: JSON.stringify({ names }) }); }
+  catch (e) {
+    box.querySelectorAll("[data-stat]").forEach(el => el.innerHTML = '<span class="sub" style="font-size:var(--fs-xs)">статус недоступен</span>');
+    return;
+  }
+  const items = data.items || {};
+  box.querySelectorAll("[data-stat]").forEach(el => el.innerHTML = renderStat(items[el.dataset.stat], el.dataset.stat));
+  box.querySelectorAll("[data-folder]").forEach(b => b.onclick = () => pickFolder(b));
+}
+async function pickFolder(btn) {
+  const name = btn.dataset.folder;
+  await ensureFolders();
+  if (!FOLDERS.length) return toast("Нет доступных папок — создайте папку в Undetectable");
+  const wrap = document.createElement("span");
+  wrap.innerHTML = '<select class="f" style="width:auto;display:inline-block;padding:2px 6px;font-size:var(--fs-xs)">' +
+    FOLDERS.map(f => '<option value="' + esc(f) + '">' + esc(f) + '</option>').join("") +
+    '</select> <button class="btn link" style="padding:0 4px">ок</button>';
+  btn.replaceWith(wrap);
+  const sel = wrap.querySelector("select"), ok = wrap.querySelector("button");
+  ok.onclick = async () => {
+    ok.disabled = true;
+    try {
+      const res = await api("/api/profiles/assign_folder", { method: "POST", body: JSON.stringify({ names: [name], group: sel.value }) });
+      if (res.assigned && res.assigned.length) { toast("Папка назначена: " + sel.value); refresh(); }
+      else { toast("Не удалось назначить папку"); ok.disabled = false; }
+    } catch (e) { toast(e.message); ok.disabled = false; }
+  };
+}
 // Форма выдачи для сотрудника: вставка пачкой «имя логин:пароль» + поля по строкам.
 function giveFormPerson(box, rows) {
   const dash = '<span class="sub" aria-hidden="true">—</span>';
-  const body = rows.map(a => '<tr><td class="nm">' + esc(a.name) + '</td>' +
+  const body = rows.map(a => '<tr><td class="nm">' + esc(a.name) +
+    '<div class="pstat" data-stat="' + esc(a.name) + '" style="margin-top:5px;display:flex;gap:5px;flex-wrap:wrap;align-items:center"><span class="sub" style="font-size:var(--fs-xs)">проверка…</span></div></td>' +
     '<td><input class="f cr" data-name="' + esc(a.name) + '" aria-label="логин:пароль для ' + esc(a.name) + '" placeholder="логин:пароль"></td>' +
     '<td class="chk">' + dash + '</td>' +
     '<td class="chk"><button class="btn link dgr" data-del="' + esc(a.name) + '" title="Удалить заявку" aria-label="Удалить заявку ' + esc(a.name) + '" style="padding:2px 6px">' + ic("x", 14) + '</button></td></tr>').join("");
@@ -546,6 +596,7 @@ function giveFormPerson(box, rows) {
       refresh();
     } catch (e) { toast(e.message); ev.target.disabled = false; }
   };
+  loadGiveStatus(rows.map(a => a.name), box);   // подтянуть статус профиля/папки/прокси
 }
 // Разбор одной ячейки «логин:пароль» (или «логин пароль»). null — если неполно.
 function parseCred(s) {

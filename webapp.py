@@ -22,6 +22,7 @@ from pathlib import Path
 
 import bot
 import db
+import undetectable
 import webauth
 
 WEBAPP_DIR = Path(__file__).parent / "webapp"
@@ -119,6 +120,11 @@ class NamesBody(BaseModel):
 class RoleBody(BaseModel):
     subject: str = ""               # @username или chat_id
     role: str = ""                  # admin | issuer | user
+
+
+class FolderBody(BaseModel):
+    names: list[str] = []           # имена профилей
+    group: str = ""                 # облачная папка (cloud_group)
 
 
 def _acc_view(a: dict, names: dict | None = None) -> dict:
@@ -344,6 +350,68 @@ def api_cancel(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
             if n and db.cancel_request(conn, n):
                 cancelled.append(n)
     return {"cancelled": cancelled}
+
+
+# --- профили в Undetectable: статус (папка/прокси) и назначение папки ---------
+# Веб на том же VPS, что и Local API Undetectable. Все вызовы обёрнуты: если
+# программа недоступна — отдаём мягкую деградацию, а не 500 (выдача не должна падать).
+
+@app.get("/api/folders")
+def api_folders(u: dict = Depends(require("admin", "issuer"))):
+    """Список облачных папок Undetectable (для выбора при назначении)."""
+    try:
+        folders = undetectable.list_folders()          # {имя: число}, "" = без папки
+    except Exception as exc:
+        return {"folders": [], "error": str(exc)}
+    return {"folders": sorted(n for n in folders if n)}
+
+
+@app.post("/api/profiles/status")
+def api_profiles_status(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
+    """По каждому имени: есть ли профиль в Undetectable, его папка и наличие прокси.
+    exists=None означает «не смогли проверить» (Undetectable недоступен)."""
+    names = [(n or "").strip() for n in body.names if (n or "").strip()]
+    try:
+        profiles = undetectable.list_profiles()
+    except Exception as exc:
+        return {"items": {n: {"exists": None} for n in names}, "error": str(exc)}
+    by_name: dict = {}
+    for p in profiles:
+        if isinstance(p, dict):
+            by_name.setdefault(str(p.get("name")), p)   # имена не уникальны — берём первый
+    items = {}
+    for n in names:
+        p = by_name.get(n)
+        if not p:
+            items[n] = {"exists": False, "folder": None, "proxy": None}
+            continue
+        proxy = None
+        try:
+            proxy = bool(undetectable.get_profile_info(str(p.get("id"))).get("proxy"))
+        except Exception:
+            proxy = None                                # прокси не удалось прочитать
+        items[n] = {"exists": True, "folder": undetectable._folder_of(p) or None, "proxy": proxy}
+    return {"items": items}
+
+
+@app.post("/api/profiles/assign_folder")
+def api_assign_folder(body: FolderBody, u: dict = Depends(require("admin", "issuer"))):
+    """Назначает профилям облачную папку (to_cloud). Папка должна существовать."""
+    group = (body.group or "").strip()
+    if not group:
+        raise HTTPException(status_code=400, detail="Не указана папка.")
+    assigned, failed = [], []
+    for n in body.names:
+        n = (n or "").strip()
+        if not n:
+            continue
+        try:
+            pid = undetectable.resolve_profile_id(n)
+            undetectable.to_cloud([pid], group=group)
+            assigned.append(n)
+        except Exception:
+            failed.append(n)
+    return {"assigned": assigned, "failed": failed, "group": group}
 
 
 # --- доступы (роли) — только админ; та же логика, что в боте ------------------
