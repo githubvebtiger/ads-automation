@@ -182,7 +182,11 @@ def test_role_of_priority():
 
 
 def test_parse_request_names():
-    assert bot.parse_request_names("vk-1 vk-2, vk-3\nvk-4") == ["vk-1", "vk-2", "vk-3", "vk-4"]
+    # каждая строка — одно имя (может содержать пробелы); пустые и повторы убираем
+    assert bot.parse_request_names(
+        "1.1.1 Виктор Антонович\n1.1.2 Виктор Дмитриевич") == \
+        ["1.1.1 Виктор Антонович", "1.1.2 Виктор Дмитриевич"]
+    assert bot.parse_request_names("vk-1\n  vk-2  \n\nvk-1") == ["vk-1", "vk-2"]
     assert bot.parse_request_names("   ") == []
 
 
@@ -221,6 +225,13 @@ def test_parse_fulfillments_spaces_around_colon():
 
 def test_parse_credential_spaces_around_colon():
     assert bot.parse_credential("+7999 : pw") == {"vk_login": "+7999", "vk_password": "pw"}
+
+
+def test_parse_fulfillments_name_with_spaces():
+    # имя профиля с пробелами: имя = всё до логина, логин перед ':', пароль после
+    items = bot.parse_fulfillments("1.1.1 Виктор Антонович 79990000000:newpass")
+    assert items == [{"name": "1.1.1 Виктор Антонович",
+                      "vk_login": "+79990000000", "vk_password": "newpass"}]
     assert bot.parse_credential("79990000000:pass") == {
         "vk_login": "+79990000000", "vk_password": "pass"}
 

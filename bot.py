@@ -500,8 +500,17 @@ def save_accounts(conn, accounts: list[dict], now=None) -> int:
 
 
 def parse_request_names(text: str) -> list[str]:
-    """Имена профилей из сообщения сотрудника (через пробел/запятую/перенос строки)."""
-    return [tok for tok in text.replace(",", " ").split() if tok.strip()]
+    """Имена профилей из сообщения: КАЖДАЯ СТРОКА — одно имя.
+
+    Имя профиля может содержать пробелы (напр. «1.1.1 Виктор Антонович»), поэтому
+    режем ТОЛЬКО по переносам строк, а не по пробелам. Пустые строки отбрасываем,
+    повторы убираем, порядок сохраняем."""
+    out = []
+    for line in (text or "").splitlines():
+        name = line.strip()
+        if name and name not in out:
+            out.append(name)
+    return out
 
 
 def _cb_fits(data: str) -> bool:
@@ -547,16 +556,24 @@ def parse_credential(text: str) -> dict | None:
 
 def parse_fulfillments(text: str) -> list[dict]:
     """Выдача кредов: строки вида `имя_профиля логин:пароль` (пробелы вокруг ':' ок).
-    Возвращает [{name, vk_login, vk_password}]. Нераспознанные строки пропускает."""
+    Возвращает [{name, vk_login, vk_password}]. Нераспознанные строки пропускает.
+
+    Имя профиля может содержать пробелы, поэтому имя — это ВСЁ до логина: логин это
+    последнее слово перед ':', пароль — первое слово после ':', остальное слева = имя."""
     items = []
     for line in text.splitlines():
-        toks = line.split()
-        if len(toks) < 2:
+        s = line.strip()
+        if ":" not in s:
             continue
-        name = toks[0]
-        cred = parse_credential(" ".join(toks[1:]))   # терпимо к пробелам вокруг ':'
-        if cred:
-            items.append({"name": name, **cred})
+        before, after = s.split(":", 1)
+        before_toks, after_toks = before.split(), after.split()
+        if len(before_toks) < 2 or not after_toks:   # нужны имя + логин перед ':'
+            continue
+        login, password = before_toks[-1], after_toks[0]
+        name = " ".join(before_toks[:-1])
+        if name:
+            items.append({"name": name, "vk_login": _vk_login_form(login),
+                          "vk_password": password})
     return items
 
 
@@ -602,15 +619,16 @@ BTN_ROLES = "🔑 Доступы"
 BTN_SITE = "🌐 Открыть сайт"
 
 _CANCEL = "\n\n(для отмены — /cancel)"
-REQUEST_HINT = ("Пришлите имена профилей, которым нужна замена "
-                "(через пробел/запятую/с новой строки). Например:\n"
-                "`vk-79990000000 vk-79991112222`" + _CANCEL)
-FULFILL_HINT = ("Выдайте креды строками `имя_профиля логин:пароль`. Например:\n"
-                "`vk-79990000000 79990000000:newPass`" + _CANCEL)
+REQUEST_HINT = ("Пришлите имена профилей, которым нужна замена — "
+                "ПО ОДНОМУ ИМЕНИ В СТРОКЕ (имя может быть с пробелами). Например:\n"
+                "`1.1.1 Виктор Антонович`\n`1.1.2 Виктор Дмитриевич`" + _CANCEL)
+FULFILL_HINT = ("Выдайте креды строками `имя_профиля логин:пароль` (имя может быть "
+                "с пробелами). Например:\n"
+                "`1.1.1 Виктор Антонович 79990000000:newPass`" + _CANCEL)
 ADD_HINT = ("Пришлите аккаунты строками `логин:пароль ip:порт:proxy_user:proxy_pass`. Например:\n"
             "`79990000000:pass 1.2.3.4:11223:user:pw`\n"
             "Профили создадутся и залогинятся фоном (имя профиля = vk-<логин>)." + _CANCEL)
-DELETE_HINT = ("Пришлите имена аккаунтов (через пробел/запятую/с новой строки), чтобы убрать их из очереди.\n"
+DELETE_HINT = ("Пришлите имена аккаунтов — по одному в строке, чтобы убрать их из очереди.\n"
                "Удалится только запись в базе — профиль в Undetectable останется.\n"
                "Слово `все` — убрать все аккаунты, добавленные через бота." + _CANCEL)
 

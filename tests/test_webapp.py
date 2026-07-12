@@ -92,11 +92,43 @@ def test_issuer_request_and_board_flow(client):
     with db.connect() as c:
         db.set_role(c, "555", "issuer")
     h = _hdr({"id": 555, "username": "ivan"})
-    r = client.post("/api/request", json={"names": "vk-1 vk-2"}, headers=h)
+    # по одному имени в строке (имя может содержать пробелы)
+    r = client.post("/api/request", json={"names": "vk-1\nvk-2"}, headers=h)
     assert r.status_code == 200 and r.json()["created"] == 2
     board = client.get("/api/board", headers=h).json()["items"]
     assert {i["name"] for i in board} == {"vk-1", "vk-2"}
     assert all(i["label"] for i in board)            # есть человекочитаемый статус
+
+
+def test_request_keeps_names_with_spaces(client):
+    """Имя профиля с пробелами не режется — одна строка = одна заявка."""
+    with db.connect() as c:
+        db.set_role(c, "555", "issuer")
+    h = _hdr({"id": 555, "username": "ivan"})
+    r = client.post("/api/request",
+                    json={"names": "1.1.1 Виктор Антонович\n1.1.2 Виктор Дмитриевич"}, headers=h)
+    assert r.status_code == 200 and r.json()["created"] == 2
+    board = {i["name"] for i in client.get("/api/board", headers=h).json()["items"]}
+    assert board == {"1.1.1 Виктор Антонович", "1.1.2 Виктор Дмитриевич"}
+
+
+def test_delete_request_removes_junk_and_cancels_real(client):
+    """Удаление заявки: мусорная (без профиля) — целиком, на реальный профиль — отмена."""
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        db.request_replacement(c, "1.1.1 Виктор Антонович", requested_by="@x", requested_chat="555")
+        db.request_replacement(c, "vk-real", requested_by="@x", requested_chat="555")
+        db.set_cloud_id(c, "vk-real", "cloud-123")     # реальный профиль
+    h = _hdr({"id": 777})
+    r = client.post("/api/request/delete",
+                    json={"names": ["1.1.1 Виктор Антонович", "vk-real"]}, headers=h)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["deleted"] == ["1.1.1 Виктор Антонович"] and body["cancelled"] == ["vk-real"]
+    with db.connect() as c:
+        assert db.get_account(c, "1.1.1 Виктор Антонович") is None    # мусор удалён целиком
+        real = db.get_account(c, "vk-real")
+    assert real is not None and real["request"] is None and real["status"] == "cancelled"
 
 
 def test_name_from_tg_shown_instead_of_username(client):

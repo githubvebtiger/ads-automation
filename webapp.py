@@ -319,6 +319,21 @@ def api_retry(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
     return {"retried": retried, "skipped": skipped}
 
 
+@app.post("/api/request/delete")
+def api_request_delete(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
+    """Удалить заявки: мусорные (созданы самой заявкой, без профиля) — целиком,
+    заявки на реальные профили — отменить (профиль остаётся)."""
+    deleted, cancelled = [], []
+    with db.connect() as conn:
+        for n in body.names:
+            r = db.delete_request(conn, n)
+            if r == "deleted":
+                deleted.append(n)
+            elif r == "cancelled":
+                cancelled.append(n)
+    return {"deleted": deleted, "cancelled": cancelled}
+
+
 @app.post("/api/cancel")
 def api_cancel(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
     """Отменить пендинг-заявку на замену (снимает request, ставит cancelled)."""

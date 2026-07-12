@@ -481,14 +481,15 @@ function giveFormPerson(box, rows) {
   const dash = '<span class="sub" aria-hidden="true">—</span>';
   const body = rows.map(a => '<tr><td class="nm">' + esc(a.name) + '</td>' +
     '<td><input class="f cr" data-name="' + esc(a.name) + '" aria-label="логин:пароль для ' + esc(a.name) + '" placeholder="логин:пароль"></td>' +
-    '<td class="chk">' + dash + '</td></tr>').join("");
+    '<td class="chk">' + dash + '</td>' +
+    '<td class="chk"><button class="btn link dgr" data-del="' + esc(a.name) + '" title="Удалить заявку" aria-label="Удалить заявку ' + esc(a.name) + '" style="padding:2px 6px">' + ic("x", 14) + '</button></td></tr>').join("");
   box.innerHTML =
     '<div class="card" style="max-width:760px">' +
       '<div class="sub" style="margin-bottom:8px">Вставьте пачкой строки <b style="color:var(--text)">имя логин:пароль</b> — разложатся по заявкам (по имени). Или впишите по одной.</div>' +
-      '<div style="display:flex;gap:8px;margin-bottom:12px"><textarea class="f" id="pbulk" aria-label="Вставить пачкой" style="min-height:64px;flex:1" placeholder="vk-79991112233 login:pass&#10;vk-79994445566 login:pass"></textarea>' +
+      '<div style="display:flex;gap:8px;margin-bottom:12px"><textarea class="f" id="pbulk" aria-label="Вставить пачкой" style="min-height:64px;flex:1" placeholder="1.1.1 Виктор Антонович login:pass&#10;1.1.2 Виктор Дмитриевич login:pass"></textarea>' +
       '<button class="btn" id="pspread" style="align-self:flex-start">Разложить</button></div>' +
       '<div id="pwarn"></div>' +
-      '<table class="tbl givework"><thead><tr><th>заявка</th><th>логин:пароль</th><th></th></tr></thead><tbody>' + body + '</tbody></table>' +
+      '<table class="tbl givework"><thead><tr><th>заявка</th><th>логин:пароль</th><th></th><th></th></tr></thead><tbody>' + body + '</tbody></table>' +
       '<div style="margin-top:12px"><button class="btn pri" id="pgive" disabled>Выдать заполненное (0)</button></div>' +
     '</div>';
   const cells = [...box.querySelectorAll(".cr")];
@@ -502,6 +503,16 @@ function giveFormPerson(box, rows) {
     return { items: its, bad }; };
   const update = () => { const n = gather().items.length; giveBtn.textContent = "Выдать заполненное (" + n + ")"; giveBtn.disabled = !n; };
   cells.forEach(inp => inp.addEventListener("input", () => { markChk(inp); update(); }));
+  box.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => {
+    const n = b.dataset.del;
+    if (!confirm("Удалить заявку «" + n + "»? Это уберёт её из очереди.")) return;
+    b.disabled = true;
+    try {
+      const res = await api("/api/request/delete", { method: "POST", body: JSON.stringify({ names: [n] }) });
+      toast((res.deleted.length + res.cancelled.length) ? "Заявка удалена" : "Не удалось удалить");
+      refresh();
+    } catch (e) { toast(e.message); b.disabled = false; }
+  });
   box.querySelector("#pspread").onclick = () => {
     const parsed = parseBulk(box.querySelector("#pbulk").value);   // [{name, login, password}]
     if (!parsed.length) return toast("Вставьте строки: имя логин:пароль");
@@ -561,7 +572,7 @@ function openOrder() {
   const o = document.createElement("div"); o.className = "over";
   o.innerHTML = '<div class="panel"><button class="btn link close" aria-label="Закрыть">' + ic("x", 16) + '</button>' +
     '<h3>Заказать замену</h3><p class="sub" style="margin:4px 0 12px">Впишите имена профилей — заявки создадутся на вас. Дальше их можно сразу выдать самому.</p>' +
-    '<textarea class="f" id="orderTa" aria-label="Имена профилей" placeholder="Имена профилей через пробел, запятую или с новой строки"></textarea>' +
+    '<textarea class="f" id="orderTa" aria-label="Имена профилей" placeholder="По одному имени в строке (имя может быть с пробелами):&#10;1.1.1 Виктор Антонович&#10;1.1.2 Виктор Дмитриевич"></textarea>' +
     '<div style="height:10px"></div><button class="btn pri" id="doOrder">Заказать</button></div>';
   o.onclick = (e) => { if (e.target === o) o.remove(); };
   o.querySelector(".close").onclick = () => o.remove();
@@ -601,13 +612,19 @@ function openReplace() {
   document.body.appendChild(o);
   o.querySelector("#bulkTa").focus();
 }
+// Строка «имя логин:пароль». Имя может содержать пробелы, поэтому имя — это всё
+// до логина: логин = последнее слово перед ':', пароль = первое слово после ':'.
 function parseBulk(text) {
   const out = [];
   (text || "").split(/\r?\n/).forEach(line => {
-    const p = line.trim().split(/\s+/).filter(Boolean); if (p.length < 2) return;
-    const name = p[0]; let login, password;
-    if (p[1].includes(":")) { const i = p[1].indexOf(":"); login = p[1].slice(0, i); password = p[1].slice(i + 1); }
-    else { login = p[1]; password = p[2] || ""; }
+    line = line.trim();
+    const ci = line.indexOf(":"); if (ci < 0) return;   // нужен логин:пароль
+    const before = line.slice(0, ci).trim().split(/\s+/).filter(Boolean);
+    const after = line.slice(ci + 1).trim().split(/\s+/).filter(Boolean);
+    if (before.length < 2 || !after.length) return;     // имя + логин перед ':', пароль после
+    const login = before[before.length - 1];
+    const password = after[0];
+    const name = before.slice(0, -1).join(" ");
     if (name && login && password) out.push({ name, login, password });
   });
   return out;

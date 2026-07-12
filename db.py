@@ -242,6 +242,31 @@ def cancel_request(conn, name: str, now: str | None = None) -> int:
     return cur.rowcount
 
 
+def delete_request(conn, name: str, now: str | None = None) -> str | None:
+    """«Удалить заявку» (для ошибочных/мусорных заявок, напр. из-за опечатки).
+
+    Работает только с пендинг-заявкой (request='requested'):
+      * если за именем НЕТ реального профиля (нет cloud_id/profile_id) — строку
+        удаляем целиком вместе с её открытой записью журнала (чистим мусор);
+      * если профиль реальный — заявку только ОТМЕНЯЕМ (профиль не трогаем).
+    Возвращает 'deleted' | 'cancelled' | None (если это не пендинг-заявка)."""
+    name = (name or "").strip()
+    if not name:
+        return None
+    row = conn.execute(
+        "SELECT cloud_id, profile_id FROM accounts WHERE name=? AND request='requested'",
+        (name,)).fetchone()
+    if not row:
+        return None
+    if not (row["cloud_id"] or row["profile_id"]):
+        # чистая заявка без профиля — удаляем строку и её незавершённый журнал
+        conn.execute("DELETE FROM replacements WHERE name=? AND finished_at IS NULL", (name,))
+        conn.execute("DELETE FROM accounts WHERE name=?", (name,))
+        return "deleted"
+    cancel_request(conn, name, now)
+    return "cancelled"
+
+
 def pending_requests(conn) -> list[dict]:
     """Заявки на замену, ожидающие выдачи кредов (request='requested').
     Пустые имена не показываем (мусорные строки)."""
