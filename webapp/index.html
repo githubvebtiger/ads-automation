@@ -232,7 +232,6 @@ function sections() {
 }
 function shell() {
   const root = document.getElementById("root");
-  if (ME.role === "user") { root.innerHTML = '<div class="main"><div class="top"><h1>Мои замены</h1><div class="spacer"></div>' + meBox() + '</div><div class="content" id="content" style="max-width:640px;margin:0 auto"></div></div>'; return; }
   const secs = sections();
   if (!SECTION || !secs.some(s => s.id === SECTION)) SECTION = secs[0].id;
   const nav = secs.map(s => '<a data-sec="' + s.id + '" class="' + (SECTION === s.id ? "on" : "") + '">' + ic(s.icon) + '<span>' + s.label + '</span><span class="cnt" data-cnt="' + s.id + '" style="display:none"></span></a>').join("");
@@ -254,12 +253,10 @@ function shell() {
   const rb = document.getElementById("refreshBtn"); if (rb) rb.onclick = refresh;
 }
 function meLabel() { return ME.name ? esc(ME.name) : (ME.username ? "@" + esc(ME.username) : "id " + esc(ME.chat_id)); }
-function meBox() { return '<span class="sub" style="color:var(--muted);font-size:13px">' + meLabel() + logoutLink() + '</span>'; }
 function logoutLink() { return (tg && tg.initData) ? "" : ' · <a onclick="location.href=\'/auth/logout\'" style="color:var(--accent);cursor:pointer">выйти</a>'; }
 
 function go() {
   shell();
-  if (ME.role === "user") return renderBoard();
   document.getElementById("ttl").textContent = { people: "Сотрудники", accounts: "Аккаунты", stats: "Статистика", roles: "Доступы" }[SECTION];
   const sb = document.getElementById("searchBox");
   if (sb) sb.style.display = (SECTION === "accounts" || (SECTION === "people" && !PERSON)) ? "flex" : "none";
@@ -680,28 +677,24 @@ async function renderRoles() {
     } catch (e) { toast(e.message); b.disabled = false; } });
 }
 
-// --- Сотрудник: мои замены ---------------------------------------------------
-function renderBoard() {
-  const c = document.getElementById("content");
-  c.innerHTML = '<div class="card"><div class="h2" style="margin-top:0">Запросить замену</div>' +
-    '<textarea class="f" id="names" aria-label="Имена профилей" placeholder="Имена профилей через пробел, запятую или с новой строки"></textarea>' +
-    '<div style="height:8px"></div><button class="btn pri" id="req">Запросить</button></div><div id="bl"></div>';
-  c.querySelector("#req").onclick = async (ev) => {
-    const names = c.querySelector("#names").value.trim(); if (!names) return toast("Впишите имена профилей");
-    ev.target.disabled = true;
-    try { const res = await api("/api/request", { method: "POST", body: JSON.stringify({ names }) });
-      toast("Заявок создано: " + res.created); c.querySelector("#names").value = ""; loadBoard();
-    } catch (e) { toast(e.message); } finally { ev.target.disabled = false; }
-  };
-  loadBoard();
-}
-async function loadBoard() {
-  const bl = document.getElementById("bl"); if (!bl) return;
-  try { const d = await api("/api/board");
-    if (!d.items.length) { bl.innerHTML = '<div class="empty"><div class="big">Пока нет замен</div>Запросите первую выше.</div>'; return; }
-    bl.innerHTML = '<div class="h2">Ваши замены</div><table class="tbl"><tbody>' + d.items.map(i =>
-      '<tr><td class="nm">' + esc(i.name) + '</td><td class="act">' + chip(i.cls, i.label) + '</td></tr>').join("") + '</tbody></table>';
-  } catch (e) { bl.innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; }
+// --- Сотрудник: сайт не нужен, заявки — в боте --------------------------------
+// Роль user на сайт не заходит (заявки и статус живут в чате с ботом). Показываем
+// короткий экран с переходом в бота вместо веб-доски.
+async function showEmployeeNotice() {
+  let cfg = {}; try { cfg = await (await fetch("/api/config")).json(); } catch (e) {}
+  const uname = cfg.bot_username ? "@" + cfg.bot_username : "боте";
+  const botUrl = cfg.bot_username ? "https://t.me/" + cfg.bot_username : "";
+  document.getElementById("root").innerHTML =
+    '<div style="max-width:360px;margin:12vh auto 0;padding:0 16px">' +
+      '<div class="card" style="text-align:center;padding:28px 22px">' +
+        '<div class="logo" style="width:46px;height:46px;border-radius:13px;margin:0 auto 16px">' + ic("refresh", 24) + '</div>' +
+        '<div style="font-weight:600;font-size:18px;margin-bottom:6px">Заявки — в боте</div>' +
+        '<div class="sub" style="margin-bottom:20px">Замены запрашиваются прямо в чате с ботом ' + esc(uname) +
+          ': напишите имена профилей — бот создаст заявки и покажет статус.</div>' +
+        (botUrl ? '<a class="btn pri" href="' + botUrl + '" target="_blank" rel="noopener" style="width:100%;justify-content:center">Открыть бота ' + esc(uname) + '</a>' : "") +
+        ((tg && tg.initData) ? "" : '<div class="sub" style="margin-top:14px"><a href="/auth/logout" style="color:var(--accent)">выйти</a></div>') +
+      '</div>' +
+    '</div>';
 }
 
 // --- вход --------------------------------------------------------------------
@@ -730,6 +723,7 @@ async function init() {
     document.getElementById("root").innerHTML = '<div class="empty"><div class="big">Доступ ещё не выдан</div>Сообщите админу свой ник: <b>' + uname + '</b>.' + (inTg ? "" : ' <a href="/auth/logout" style="color:var(--accent)">выйти</a>') + '</div>';
     return;
   }
+  if (ME.role === "user") return showEmployeeNotice();   // сотрудник работает в боте, не на сайте
   go();
 }
 init();

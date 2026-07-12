@@ -173,8 +173,9 @@ def api_me(u: dict = Depends(current_user)):
 
 
 @app.get("/api/board")
-def api_board(u: dict = Depends(current_user)):
-    """Заявки текущего пользователя (его «доска»)."""
+def api_board(u: dict = Depends(require("admin", "issuer"))):
+    """Заявки текущего пользователя (его «доска»). Только админ/выдающий —
+    у сотрудника доска живёт в боте."""
     with db.connect() as conn:
         accs = db.accounts_for_requester(conn, str(u["chat_id"]))
         names = db.list_names(conn)
@@ -182,8 +183,9 @@ def api_board(u: dict = Depends(current_user)):
 
 
 @app.post("/api/request")
-def api_request(body: RequestBody, u: dict = Depends(require("admin", "issuer", "user"))):
-    """Создать заявки на замену по именам профилей."""
+def api_request(body: RequestBody, u: dict = Depends(require("admin", "issuer"))):
+    """Создать заявки на замену по именам профилей.
+    Сайт — только для админа/выдающего; сотрудник делает заявки в боте."""
     names = bot.parse_request_names(body.names)
     if not names:
         raise HTTPException(status_code=400, detail="Не разобрал имена профилей.")

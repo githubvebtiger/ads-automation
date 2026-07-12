@@ -655,7 +655,7 @@ def _menu_markup(role: str | None):
     # Если задан адрес сайта — первыми делаем кнопки открытия веб-интерфейса.
     # «Открыть сайт» — автологин в обычном браузере (удобно на ПК/Desktop);
     # «Открыть приложение» — Mini App прямо в Telegram (удобно на телефоне).
-    if WEBAPP_URL and role:
+    if WEBAPP_URL and role in ("admin", "issuer"):   # сайт — только админ/выдающий, сотрудник в боте
         rows = [[KeyboardButton("🚀 Открыть приложение",
                                 web_app=WebAppInfo(url=WEBAPP_URL))]] + rows
         rows = [[BTN_SITE]] + rows
@@ -684,6 +684,11 @@ async def cmd_site(update, context):
     role = _role(chat_id, username)
     if not role:
         await update.message.reply_text("Доступ не настроен — сообщите админу свой @username.")
+        return
+    if role not in ("admin", "issuer"):   # сотруднику сайт не нужен — заявки прямо в боте
+        await update.message.reply_text(
+            "Сайт — для выдающих и админов. Заявку на замену делайте прямо здесь: "
+            "пришлите имена профилей.", reply_markup=_menu_markup(role))
         return
     link = await asyncio.to_thread(_web_login_link, chat_id, username)
     if not link:

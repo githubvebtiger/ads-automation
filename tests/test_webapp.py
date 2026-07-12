@@ -75,9 +75,22 @@ def test_config_returns_bot_username(client, monkeypatch):
     assert client.get("/api/config").json()["bot_username"] == "zamenaakkovbot"
 
 
-def test_request_and_board_flow(client):
+def test_user_role_has_no_web_access(client):
+    """Сотрудник (user) на сайте не работает: заявки и доска — 403 (он в боте).
+    Но /api/me отдаёт роль, чтобы фронт показал экран «заявки в боте»."""
     with db.connect() as c:
         db.set_role(c, "555", "user")
+    h = _hdr({"id": 555, "username": "ivan"})
+    assert client.post("/api/request", json={"names": "vk-1"}, headers=h).status_code == 403
+    assert client.get("/api/board", headers=h).status_code == 403
+    me = client.get("/api/me", headers=h)
+    assert me.status_code == 200 and me.json()["role"] == "user"
+
+
+def test_issuer_request_and_board_flow(client):
+    """Заявки и доска доступны выдающему (и админу)."""
+    with db.connect() as c:
+        db.set_role(c, "555", "issuer")
     h = _hdr({"id": 555, "username": "ivan"})
     r = client.post("/api/request", json={"names": "vk-1 vk-2"}, headers=h)
     assert r.status_code == 200 and r.json()["created"] == 2
@@ -103,11 +116,10 @@ def test_name_from_tg_shown_instead_of_username(client):
 
 def test_fulfill_sets_replace_action(client):
     with db.connect() as c:
-        db.set_role(c, "555", "user")
         db.set_role(c, "777", "issuer")
-    # сотрудник просит замену
-    client.post("/api/request", json={"names": "vk-9"}, headers=_hdr({"id": 555}))
-    # выдающий вписывает креды
+        # заявка пришла от сотрудника через бота (не через сайт)
+        db.request_replacement(c, "vk-9", requested_by="@ivan", requested_chat="555")
+    # выдающий вписывает креды на сайте
     r = client.post("/api/fulfill",
                     json={"items": [{"name": "vk-9", "login": "79990000000", "password": "p"}]},
                     headers=_hdr({"id": 777, "username": "issuer1"}))
