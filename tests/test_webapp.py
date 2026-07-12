@@ -117,6 +117,28 @@ def test_fulfill_sets_replace_action(client):
     assert acc["action"] == "replace" and acc["vk_login"] == "+79990000000"
 
 
+def test_issuer_orders_and_fulfills_own(client):
+    """Выдающий сам заказывает замену на себя и сам же её выдаёт (self-serve)."""
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+    h = _hdr({"id": 777, "username": "iss"})
+    # заказ на себя
+    r = client.post("/api/request", json={"names": "vk-self"}, headers=h)
+    assert r.status_code == 200 and r.json()["created"] == 1
+    # заявка числится за ним самим (его chat_id) и ждёт выдачи
+    accs = client.get("/api/accounts", headers=h).json()["items"]
+    row = next(i for i in accs if i["name"] == "vk-self")
+    assert row["requested_chat"] == "777" and row["status"] == "requested"
+    # он же её выдаёт — та же ручка /api/fulfill
+    f = client.post("/api/fulfill",
+                    json={"items": [{"name": "vk-self", "login": "79990000000", "password": "p"}]},
+                    headers=h)
+    assert f.status_code == 200 and f.json()["done"] == ["vk-self"]
+    with db.connect() as c:
+        acc = db.get_account(c, "vk-self")
+    assert acc["action"] == "replace" and acc["status"] == "fulfilled"
+
+
 def test_replace_batch_without_prior_request(client):
     with db.connect() as c:
         db.set_role(c, "777", "issuer")

@@ -266,9 +266,14 @@ function go() {
   const q = document.getElementById("q"); if (q) q.value = Q;             // сохранить поиск через ре-рендер
   const rbtn = document.getElementById("refreshBtn"); if (rbtn) rbtn.innerHTML = ic("refresh", 13) + " " + sinceCache();
   const ta = document.getElementById("topAct");
-  ta.innerHTML = (SECTION === "accounts")
-    ? '<button class="btn pri" id="repl">' + ic("plus", 15) + 'Заменить пачкой</button>' : "";
+  ta.innerHTML =
+      (SECTION === "accounts")
+        ? '<button class="btn pri" id="repl">' + ic("plus", 15) + 'Заменить пачкой</button>'
+    : (SECTION === "people" && !PERSON)
+        ? '<button class="btn pri" id="order">' + ic("plus", 15) + 'Заказать замену</button>'
+    : "";
   const rb = document.getElementById("repl"); if (rb) rb.onclick = openReplace;
+  const ob = document.getElementById("order"); if (ob) ob.onclick = openOrder;
   if (SECTION === "people") renderPeople();
   else if (SECTION === "accounts") renderAccounts();
   else if (SECTION === "stats") renderStats();
@@ -483,7 +488,7 @@ function giveFormPerson(box, rows) {
   box.innerHTML =
     '<div class="card" style="max-width:760px">' +
       '<div class="sub" style="margin-bottom:8px">Вставьте пачкой строки <b style="color:var(--text)">имя логин:пароль</b> — разложатся по заявкам (по имени). Или впишите по одной.</div>' +
-      '<div style="display:flex;gap:8px;margin-bottom:12px"><textarea class="f" id="pbulk" aria-label="Вставить пачкой" style="min-height:64px;flex:1" placeholder="test-vk-79900000042 79991112233:pass&#10;test-vk-79900000058 79994445566:pass"></textarea>' +
+      '<div style="display:flex;gap:8px;margin-bottom:12px"><textarea class="f" id="pbulk" aria-label="Вставить пачкой" style="min-height:64px;flex:1" placeholder="vk-79991112233 login:pass&#10;vk-79994445566 login:pass"></textarea>' +
       '<button class="btn" id="pspread" style="align-self:flex-start">Разложить</button></div>' +
       '<div id="pwarn"></div>' +
       '<table class="tbl givework"><thead><tr><th>заявка</th><th>логин:пароль</th><th></th></tr></thead><tbody>' + body + '</tbody></table>' +
@@ -550,6 +555,33 @@ function reqLink(a) {
   return a.requested_chat
     ? '<span class="lnk" data-person="' + esc(a.requested_chat) + '">' + esc(a.requested_by) + '</span>'
     : esc(a.requested_by);
+}
+// --- заказ замены на себя (issuer/admin): создать заявку и сразу выдать -------
+// Выдающему часто нужно заменить собственные аккаунты: здесь он оформляет заявку
+// на себя, и мы сразу открываем его страницу — там та же форма выдачи, чтобы
+// «взять» заказ самому, без ожидания второго человека.
+function openOrder() {
+  const o = document.createElement("div"); o.className = "over";
+  o.innerHTML = '<div class="panel"><button class="btn link close" aria-label="Закрыть">' + ic("x", 16) + '</button>' +
+    '<h3>Заказать замену</h3><p class="sub" style="margin:4px 0 12px">Впишите имена профилей — заявки создадутся на вас. Дальше их можно сразу выдать самому.</p>' +
+    '<textarea class="f" id="orderTa" aria-label="Имена профилей" placeholder="Имена профилей через пробел, запятую или с новой строки"></textarea>' +
+    '<div style="height:10px"></div><button class="btn pri" id="doOrder">Заказать</button></div>';
+  o.onclick = (e) => { if (e.target === o) o.remove(); };
+  o.querySelector(".close").onclick = () => o.remove();
+  o.querySelector("#doOrder").onclick = async (ev) => {
+    const names = o.querySelector("#orderTa").value.trim();
+    if (!names) return toast("Впишите имена профилей");
+    ev.target.disabled = true;
+    try {
+      const res = await api("/api/request", { method: "POST", body: JSON.stringify({ names }) });
+      toast("Заявок создано: " + res.created);
+      o.remove();
+      if (res.created > 0) { PERSON = String(ME.chat_id); SEL.clear(); Q = ""; }  // сразу к своим заявкам — выдать себе
+      refresh();
+    } catch (e) { toast(e.message); ev.target.disabled = false; }
+  };
+  document.body.appendChild(o);
+  o.querySelector("#orderTa").focus();
 }
 // --- пакетная замена (слайд-овер) --------------------------------------------
 function openReplace() {
