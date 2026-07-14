@@ -649,23 +649,43 @@ function reqLink(a) {
 // Выдающему часто нужно заменить собственные аккаунты: здесь он оформляет заявку
 // на себя, и мы сразу открываем его страницу — там та же форма выдачи, чтобы
 // «взять» заказ самому, без ожидания второго человека.
-function openOrder() {
+async function openOrder() {
+  await ensureRoster();
   const o = document.createElement("div"); o.className = "over";
+  const opts = '<option value="">— на себя (выдающий) —</option>' +
+    (ROSTER || []).map(e => '<option value="' + esc(e.chat) + '">' + esc(e.name) + '</option>').join("");
   o.innerHTML = '<div class="panel"><button class="btn link close" aria-label="Закрыть">' + ic("x", 16) + '</button>' +
-    '<h3>Заказать замену</h3><p class="sub" style="margin:4px 0 12px">Впишите имена профилей — заявки создадутся на вас. Дальше их можно сразу выдать самому.</p>' +
+    '<h3>Заказать замену</h3>' +
+    '<div class="sub" style="margin:4px 0 6px">На кого оформить заявку:</div>' +
+    '<select class="f" id="orderWho" aria-label="На кого оформить">' + opts + '</select>' +
+    '<div id="orderFolders" class="sub" style="margin:8px 0 12px;font-size:var(--fs-xs)"></div>' +
     '<textarea class="f" id="orderTa" aria-label="Имена профилей" placeholder="По одному имени в строке (имя может быть с пробелами):&#10;1.1.1 Виктор Антонович&#10;1.1.2 Виктор Дмитриевич"></textarea>' +
     '<div style="height:10px"></div><button class="btn pri" id="doOrder">Заказать</button></div>';
   o.onclick = (e) => { if (e.target === o) o.remove(); };
   o.querySelector(".close").onclick = () => o.remove();
+  const whoSel = o.querySelector("#orderWho"), foldersBox = o.querySelector("#orderFolders");
+  // при выборе сотрудника — показать его доступные папки (для справки)
+  whoSel.onchange = async () => {
+    const chat = whoSel.value;
+    if (!chat) { foldersBox.innerHTML = ""; return; }
+    const names = ACC.filter(a => a.requested_chat === chat).map(a => a.name);
+    if (!names.length) { foldersBox.innerHTML = "Папки сотрудника: у него пока нет аккаунтов."; return; }
+    foldersBox.innerHTML = "Папки сотрудника: загрузка…";
+    try {
+      const res = await api("/api/employee_folders", { method: "POST", body: JSON.stringify({ names }) });
+      foldersBox.innerHTML = "Папки сотрудника: " + (res.folders && res.folders.length ? res.folders.map(esc).join(", ") : "нет (аккаунты локальные)");
+    } catch (e) { foldersBox.innerHTML = ""; }
+  };
   o.querySelector("#doOrder").onclick = async (ev) => {
     const names = o.querySelector("#orderTa").value.trim();
     if (!names) return toast("Впишите имена профилей");
+    const target = whoSel.value;
     ev.target.disabled = true;
     try {
-      const res = await api("/api/request", { method: "POST", body: JSON.stringify({ names }) });
+      const res = await api("/api/request", { method: "POST", body: JSON.stringify({ names, target }) });
       toast("Заявок создано: " + res.created);
       o.remove();
-      if (res.created > 0) { PERSON = String(ME.chat_id); SEL.clear(); Q = ""; }  // сразу к своим заявкам — выдать себе
+      if (res.created > 0) { PERSON = String(target || ME.chat_id); SEL.clear(); Q = ""; }  // к странице выбранного (или своей)
       refresh();
     } catch (e) { toast(e.message); ev.target.disabled = false; }
   };

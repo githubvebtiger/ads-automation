@@ -162,6 +162,21 @@ def test_fulfill_sets_replace_action(client):
     assert acc["action"] == "replace" and acc["vk_login"] == "+79990000000"
 
 
+def test_request_on_behalf_of_employee(client):
+    """Выдающий оформляет заявку на конкретного сотрудника (target) — она ложится
+    под сотрудника, а не под выдающего."""
+    with db.connect() as c:
+        db.set_role(c, "555", "issuer")
+        db.set_role(c, "900", "user")
+        db.set_name(c, "900", "Иван Иванов")
+    h = _hdr({"id": 555, "username": "iss"})
+    r = client.post("/api/request", json={"names": "vk-x", "target": "900"}, headers=h)
+    assert r.status_code == 200 and r.json()["created"] == 1
+    accs = client.get("/api/accounts", headers=h).json()["items"]
+    row = next(i for i in accs if i["name"] == "vk-x")
+    assert row["requested_chat"] == "900" and row["requested_by"] == "Иван Иванов"
+
+
 def test_issuer_orders_and_fulfills_own(client):
     """Выдающий сам заказывает замену на себя и сам же её выдаёт (self-serve)."""
     with db.connect() as c:

@@ -101,6 +101,7 @@ def require(*roles):
 
 class RequestBody(BaseModel):
     names: str = ""                 # имена через пробел/запятую/строки
+    target: str = ""                # chat_id сотрудника, на кого оформить (пусто = на себя)
 
 
 class FulfillItem(BaseModel):
@@ -190,17 +191,24 @@ def api_board(u: dict = Depends(require("admin", "issuer"))):
 
 @app.post("/api/request")
 def api_request(body: RequestBody, u: dict = Depends(require("admin", "issuer"))):
-    """Создать заявки на замену по именам профилей.
+    """Создать заявки на замену по именам профилей. По умолчанию — на себя;
+    выдающий/админ может оформить на конкретного сотрудника (target = его chat_id),
+    чтобы заявка легла под правильного сотрудника, а не под выдающего.
     Сайт — только для админа/выдающего; сотрудник делает заявки в боте."""
     names = bot.parse_request_names(body.names)
     if not names:
         raise HTTPException(status_code=400, detail="Не разобрал имена профилей.")
-    who = u["username"] or str(u["chat_id"])
+    target = (body.target or "").strip()
     created = 0
     with db.connect() as conn:
+        if target:                                  # на конкретного сотрудника
+            chat = target
+            who = db.get_name(conn, target) or ("id " + target)
+        else:                                       # на себя (выдающий)
+            chat = str(u["chat_id"])
+            who = u["username"] or str(u["chat_id"])
         for n in names:
-            if db.request_replacement(conn, n, requested_by=who,
-                                      requested_chat=str(u["chat_id"])):
+            if db.request_replacement(conn, n, requested_by=who, requested_chat=chat):
                 created += 1
     return {"created": created, "names": names}
 
