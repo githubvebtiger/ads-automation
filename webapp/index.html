@@ -652,8 +652,10 @@ function reqLink(a) {
 async function openOrder() {
   await ensureRoster();
   const o = document.createElement("div"); o.className = "over";
+  // тот же список, что и в разделе «Сотрудники»: у кого есть заявки/аккаунты + роль user
+  const list = peopleWithRoster().filter(p => p.chat !== String(ME.chat_id));   // себя — отдельной опцией
   const opts = '<option value="">— на себя (выдающий) —</option>' +
-    (ROSTER || []).map(e => '<option value="' + esc(e.chat) + '">' + esc(e.name) + '</option>').join("");
+    list.map(p => '<option value="' + esc(p.chat) + '">' + esc(p.name) + '</option>').join("");
   o.innerHTML = '<div class="panel"><button class="btn link close" aria-label="Закрыть">' + ic("x", 16) + '</button>' +
     '<h3>Заказать замену</h3>' +
     '<div class="sub" style="margin:4px 0 6px">На кого оформить заявку:</div>' +
