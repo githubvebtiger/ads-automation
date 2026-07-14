@@ -63,6 +63,10 @@ CREATE TABLE IF NOT EXISTS names (
     chat_id TEXT PRIMARY KEY,      -- отображаемое имя из ТГ-профиля (Имя Фамилия)
     name    TEXT
 );
+CREATE TABLE IF NOT EXISTS nicks (
+    chat_id TEXT PRIMARY KEY,      -- ник сотрудника в антике (для матчинга его папок по имени)
+    nick    TEXT
+);
 CREATE TABLE IF NOT EXISTS replacements (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     name           TEXT,           -- профиль, который меняют
@@ -346,6 +350,24 @@ def list_names(conn) -> dict[str, str]:
     """Все имена {chat_id: name}."""
     return {r["chat_id"]: r["name"]
             for r in conn.execute("SELECT chat_id, name FROM names").fetchall()}
+
+
+def set_nick(conn, chat_id, nick: str) -> None:
+    """Задаёт ник сотрудника в антике (по нему матчим его папки). Пустой — сбрасывает."""
+    nick = (nick or "").strip()
+    if not nick:
+        conn.execute("DELETE FROM nicks WHERE chat_id=?", (str(chat_id),))
+        return
+    conn.execute(
+        "INSERT INTO nicks(chat_id, nick) VALUES(?, ?) "
+        "ON CONFLICT(chat_id) DO UPDATE SET nick=excluded.nick",
+        (str(chat_id), nick),
+    )
+
+
+def get_nick(conn, chat_id) -> str | None:
+    row = conn.execute("SELECT nick FROM nicks WHERE chat_id=?", (str(chat_id),)).fetchone()
+    return row["nick"] if row else None
 
 
 def get_board(conn, chat_id: str) -> int | None:

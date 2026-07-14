@@ -441,3 +441,63 @@ def test_employees_roster(client):
     assert by.get("900") == "Иван Иванов"
     assert by.get("901") == "Пётр Петров"                 # @username → chat_id + имя
     assert "555" not in by                                 # issuer не попал
+
+
+def test_nick_get_set(client):
+    """Ник в антике: дефолт = @username, можно задать свой и сбросить."""
+    with db.connect() as c:
+        db.set_role(c, "555", "issuer")
+        db.set_contact(c, "ivan", "900")                  # @ivan ↔ chat 900
+    h = _hdr({"id": 555})
+    g = client.get("/api/nick", params={"chat": "900"}, headers=h).json()
+    assert g["nick"] == "" and g["default"] == "ivan"     # дефолт из @username
+    client.post("/api/nick", json={"chat": "900", "nick": "ivan_antik"}, headers=h)
+    assert client.get("/api/nick", params={"chat": "900"}, headers=h).json()["nick"] == "ivan_antik"
+    client.post("/api/nick", json={"chat": "900", "nick": ""}, headers=h)   # сброс
+    assert client.get("/api/nick", params={"chat": "900"}, headers=h).json()["nick"] == ""
+
+
+def test_employee_all_profiles_by_nick(client, monkeypatch):
+    """Профили папок сотрудника — из групп, чьё имя содержит его ник."""
+    profiles = [
+        {"id": "a", "name": "acc1", "cloud_group": "ivan-main"},
+        {"id": "b", "name": "acc2", "cloud_group": "ivan-2"},
+        {"id": "c", "name": "other", "cloud_group": "petr-main"},
+    ]
+    monkeypatch.setattr(undetectable, "list_profiles", lambda: profiles)
+    with db.connect() as c:
+        db.set_role(c, "555", "issuer")
+        db.set_nick(c, "900", "ivan")
+    body = client.post("/api/employee_all_profiles", json={"chat": "900"},
+                       headers=_hdr({"id": 555})).json()
+    assert body["nick"] == "ivan"
+    assert body["folders"] == ["ivan-2", "ivan-main"]
+    assert {r["name"] for r in body["rows"]} == {"acc1", "acc2"}
+
+
+def test_all_profiles_empty_without_nick(client, monkeypatch):
+    monkeypatch.setattr(undetectable, "list_profiles", lambda: [])
+    with db.connect() as c:
+        db.set_role(c, "555", "issuer")
+    assert client.post("/api/employee_all_profiles", json={"chat": "900"},
+                       headers=_hdr({"id": 555})).json() == {"nick": "", "folders": [], "rows": []}
+
+
+def test_accounts_expose_creds(client):
+    """Логин:пароль/прокси теперь отдаются в /api/accounts (роль admin/issuer)."""
+    with db.connect() as c:
+        db.set_role(c, "555", "issuer")
+        db.request_replacement(c, "vk-c", requested_chat="555")
+        db.fulfill_request(c, "vk-c", "+79990000000", "secret")
+    accs = client.get("/api/accounts", headers=_hdr({"id": 555})).json()["items"]
+    row = next(i for i in accs if i["name"] == "vk-c")
+    assert row["login"] == "+79990000000" and row["password"] == "secret"
+
+
+def test_nick_and_all_profiles_forbidden_for_user(client):
+    with db.connect() as c:
+        db.set_role(c, "555", "user")
+    h = _hdr({"id": 555})
+    assert client.get("/api/nick", params={"chat": "900"}, headers=h).status_code == 403
+    assert client.post("/api/nick", json={"chat": "900", "nick": "x"}, headers=h).status_code == 403
+    assert client.post("/api/employee_all_profiles", json={"chat": "900"}, headers=h).status_code == 403

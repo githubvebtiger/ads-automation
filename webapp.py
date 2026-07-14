@@ -128,6 +128,11 @@ class FolderBody(BaseModel):
     group: str = ""                 # облачная папка (cloud_group)
 
 
+class NickBody(BaseModel):
+    chat: str = ""                  # chat_id сотрудника
+    nick: str = ""                  # его ник в антике (пусто = сбросить к @username)
+
+
 def _acc_view(a: dict, names: dict | None = None) -> dict:
     st = a.get("status")
     chat = str(a.get("requested_chat") or "")
@@ -142,6 +147,10 @@ def _acc_view(a: dict, names: dict | None = None) -> dict:
         "requested_by": disp,
         "updated_at": a.get("updated_at") or "",
         "requested_chat": chat,                 # стабильный ключ группировки по сотруднику
+        # креды/прокси — все ручки, зовущие _acc_view, только admin/issuer (см. require)
+        "login": a.get("vk_login") or "",
+        "password": a.get("vk_password") or "",
+        "proxy": a.get("proxy") or "",
     }
 
 
@@ -470,6 +479,63 @@ def api_employees_roster(u: dict = Depends(require("admin", "issuer"))):
         seen.add(it["chat"])
         uniq.append(it)
     return {"items": uniq}
+
+
+def _default_nick(conn, chat: str) -> str:
+    """Ник по умолчанию для сотрудника — его @username (папки часто подписаны им)."""
+    uns = db.usernames_for_chat_id(conn, str(chat))
+    return uns[0] if uns else ""
+
+
+@app.get("/api/nick")
+def api_get_nick(chat: str = "", u: dict = Depends(require("admin", "issuer"))):
+    """Текущий ник сотрудника в антике + дефолт (@username), чтобы показать в поле."""
+    chat = (chat or "").strip()
+    with db.connect() as conn:
+        nick = db.get_nick(conn, chat)
+        default = "" if nick else _default_nick(conn, chat)
+    return {"chat": chat, "nick": nick or "", "default": default}
+
+
+@app.post("/api/nick")
+def api_set_nick(body: NickBody, u: dict = Depends(require("admin", "issuer"))):
+    """Задать/сбросить ник сотрудника в антике (по нему матчим его папки)."""
+    chat = (body.chat or "").strip()
+    if not chat:
+        raise HTTPException(status_code=400, detail="Не указан сотрудник.")
+    with db.connect() as conn:
+        db.set_nick(conn, chat, body.nick)
+    return {"chat": chat, "nick": (body.nick or "").strip()}
+
+
+class ChatBody(BaseModel):
+    chat: str = ""
+
+
+@app.post("/api/employee_all_profiles")
+def api_employee_all_profiles(body: ChatBody, u: dict = Depends(require("admin", "issuer"))):
+    """Все профили папок сотрудника: папки = группы антика, чьё имя содержит его ник.
+    Возвращает имена профилей + их папку; креды/статус фронт подшивает из /api/accounts
+    по имени. exists=None при недоступном Undetectable."""
+    chat = (body.chat or "").strip()
+    with db.connect() as conn:
+        nick = db.get_nick(conn, chat) or _default_nick(conn, chat)
+    if not nick:
+        return {"nick": "", "folders": [], "rows": []}
+    try:
+        profiles = undetectable.list_profiles()
+    except Exception as exc:
+        return {"nick": nick, "folders": [], "rows": [], "error": str(exc)}
+    nl = nick.lower().lstrip("@")
+    folders, rows = set(), []
+    for p in profiles:
+        if not isinstance(p, dict):
+            continue
+        f = undetectable._folder_of(p)
+        if f and nl in f.lower():                    # папка подписана ником сотрудника
+            folders.add(f)
+            rows.append({"name": str(p.get("name")), "folder": f})
+    return {"nick": nick, "folders": sorted(folders), "rows": rows}
 
 
 # --- доступы (роли) — только админ; та же логика, что в боте ------------------
