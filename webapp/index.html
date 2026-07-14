@@ -413,16 +413,28 @@ async function renderPeople() {
   try { await loadAccounts(); } catch (e) { c.innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; return; }
   if (PERSON) return drawPerson();
   c.innerHTML = '<div id="plist"></div>';
+  await ensureRoster();          // все сотрудники, в т.ч. без заявок
   drawPeopleList();
+}
+// объединяет сотрудников с аккаунтами (people()) и ростер (роль user без заявок)
+function peopleWithRoster() {
+  const list = people();
+  const have = new Set(list.map(p => p.chat));
+  (ROSTER || []).forEach(e => {
+    if (!have.has(e.chat)) list.push({ chat: e.chat, name: e.name, rows: [],
+      c: { total: 0, req: 0, prob: 0, ok: 0, work: 0 } });
+  });
+  return list.sort((a, b) => (b.c.req + b.c.prob) - (a.c.req + a.c.prob) ||
+                             (a.name || "").localeCompare(b.name || ""));
 }
 function drawPeopleList() {
   const c = document.getElementById("content"); if (!c || SECTION !== "people" || PERSON) return;
   const box = c.querySelector("#plist"); if (!box) return;
-  let list = people();
+  let list = peopleWithRoster();
   if (Q) list = list.filter(p => (p.name || "").toLowerCase().includes(Q));
   if (!list.length) {
     box.innerHTML = Q ? '<div class="empty">Никого не найдено по «' + esc(Q) + '».</div>'
-      : '<div class="empty"><div class="big">Пока нет заявок</div>Как только сотрудник запросит замену — появится здесь.</div>';
+      : '<div class="empty"><div class="big">Пока нет сотрудников</div>Выдайте кому-нибудь доступ в разделе «Доступы».</div>';
     return;
   }
   box.innerHTML = '<table class="tbl full"><thead><tr><th>сотрудник</th><th>ждут выдачи</th><th>проблемы</th><th>всего</th><th></th></tr></thead><tbody>' +
@@ -435,8 +447,9 @@ function drawPeopleList() {
 }
 function drawPerson() {
   const c = document.getElementById("content");
-  const p = people().find(x => x.chat === PERSON);
+  const p = peopleWithRoster().find(x => x.chat === PERSON);
   if (!p) { PERSON = null; return renderPeople(); }
+  loadPersonFolders(p.rows.map(a => a.name));   // подтянуть «его папки» для выбора при назначении
   const waitingRows = p.rows.filter(a => a.status === "requested")
     .sort((a, b) => (a.updated_at || "").localeCompare(b.updated_at || "") || a.name.localeCompare(b.name));
   const problemRows = p.rows.filter(a => a.cls === "problem").sort((a, b) => a.name.localeCompare(b.name));
@@ -477,11 +490,23 @@ function drawPerson() {
   };
 }
 // --- статус профилей в выдаче (профиль/папка/прокси) + назначение папки -------
-let FOLDERS = null;                                   // кэш списка облачных папок
+let FOLDERS = null;                                   // кэш всех облачных папок
 async function ensureFolders() {
   if (FOLDERS) return FOLDERS;
   try { FOLDERS = (await api("/api/folders")).folders || []; } catch (e) { FOLDERS = []; }
   return FOLDERS;
+}
+let ROSTER = null;                                    // все сотрудники (роль user), даже без заявок
+async function ensureRoster() {
+  if (ROSTER) return ROSTER;
+  try { ROSTER = (await api("/api/employees_roster")).items || []; } catch (e) { ROSTER = []; }
+  return ROSTER;
+}
+let PFOLDERS = null;                                  // папки текущего сотрудника (по его аккаунтам)
+async function loadPersonFolders(names) {
+  PFOLDERS = null;                                    // сбросить, чтобы не утекли папки прошлого сотрудника
+  try { PFOLDERS = (await api("/api/employee_folders", { method: "POST", body: JSON.stringify({ names }) })).folders || []; }
+  catch (e) { PFOLDERS = []; }
 }
 function sbadge(cls, txt) { return '<span class="chip ' + cls + '" style="font-size:var(--fs-xs);padding:1px 7px">' + esc(txt) + '</span>'; }
 function renderStat(st, name) {
@@ -508,12 +533,17 @@ async function loadGiveStatus(names, box) {
 }
 async function pickFolder(btn) {
   const name = btn.dataset.folder;
-  await ensureFolders();
-  if (!FOLDERS.length) return toast("Нет доступных папок — создайте папку в Undetectable");
+  let folders = PFOLDERS || [], hint = "";        // папки этого сотрудника
+  if (!folders.length) {                          // своих папок нет → показать все + подсказка
+    await ensureFolders(); folders = FOLDERS;
+    hint = "у сотрудника нет папок — показаны все";
+  }
+  if (!folders.length) return toast("Нет доступных папок — создайте папку в Undetectable");
   const wrap = document.createElement("span");
   wrap.innerHTML = '<select class="f" style="width:auto;display:inline-block;padding:2px 6px;font-size:var(--fs-xs)">' +
-    FOLDERS.map(f => '<option value="' + esc(f) + '">' + esc(f) + '</option>').join("") +
-    '</select> <button class="btn link" style="padding:0 4px">ок</button>';
+    folders.map(f => '<option value="' + esc(f) + '">' + esc(f) + '</option>').join("") +
+    '</select> <button class="btn link" style="padding:0 4px">ок</button>' +
+    (hint ? ' <span class="sub" style="font-size:var(--fs-xs)">' + esc(hint) + '</span>' : '');
   btn.replaceWith(wrap);
   const sel = wrap.querySelector("select"), ok = wrap.querySelector("button");
   ok.onclick = async () => {

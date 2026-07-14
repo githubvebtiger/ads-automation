@@ -414,6 +414,56 @@ def api_assign_folder(body: FolderBody, u: dict = Depends(require("admin", "issu
     return {"assigned": assigned, "failed": failed, "group": group}
 
 
+@app.post("/api/employee_folders")
+def api_employee_folders(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
+    """«Папки сотрудника» — уникальные облачные папки, в которых уже лежат его
+    аккаунты (по списку имён). Дешевле status: без getinfo, одним /list.
+    Пустой список — если аккаунты локальные или Undetectable недоступен."""
+    names = {(n or "").strip() for n in body.names if (n or "").strip()}
+    try:
+        profiles = undetectable.list_profiles()
+    except Exception as exc:
+        return {"folders": [], "error": str(exc)}
+    folders = set()
+    for p in profiles:
+        if isinstance(p, dict) and str(p.get("name")) in names:
+            f = undetectable._folder_of(p)
+            if f:
+                folders.add(f)
+    return {"folders": sorted(folders)}
+
+
+@app.get("/api/employees_roster")
+def api_employees_roster(u: dict = Depends(require("admin", "issuer"))):
+    """Все сотрудники (роль user) — чтобы показать их в списке, даже без заявок.
+    Возвращает [{chat, name}]: chat — стабильный ключ группировки (chat_id, если
+    известен), name — отображаемое имя (из ТГ-профиля или @username)."""
+    with db.connect() as conn:
+        roles = db.list_roles(conn)
+        names = db.list_names(conn)
+        items = []
+        for r in roles:
+            if r["role"] != "user":
+                continue
+            subj = str(r["chat_id"])
+            if subj.startswith("@"):                     # роль выдана по @username
+                uname = subj[1:]
+                chat = db.get_contact_chat_id(conn, uname) or subj
+                name = names.get(str(chat)) or subj
+            else:
+                chat = subj
+                name = names.get(subj) or ("id " + subj)
+            items.append({"chat": str(chat), "name": name})
+    # убрать дубли по chat (роль могла быть выдана и на @username, и на chat_id)
+    seen, uniq = set(), []
+    for it in items:
+        if it["chat"] in seen:
+            continue
+        seen.add(it["chat"])
+        uniq.append(it)
+    return {"items": uniq}
+
+
 # --- доступы (роли) — только админ; та же логика, что в боте ------------------
 
 def _owners() -> set:

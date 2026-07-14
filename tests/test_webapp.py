@@ -393,3 +393,36 @@ def test_profile_endpoints_forbidden_for_user(client, monkeypatch):
     assert client.post("/api/profiles/status", json={"names": ["x"]}, headers=h).status_code == 403
     assert client.post("/api/profiles/assign_folder", json={"names": ["x"], "group": "A"},
                        headers=h).status_code == 403
+    assert client.post("/api/employee_folders", json={"names": ["x"]}, headers=h).status_code == 403
+    assert client.get("/api/employees_roster", headers=h).status_code == 403
+
+
+def test_employee_folders(client, monkeypatch):
+    """«Папки сотрудника» — уникальные непустые папки его аккаунтов, локальные отброшены."""
+    _fake_undetectable(monkeypatch)                       # p1 → «Папка A», p2 → локальный
+    with db.connect() as c:
+        db.set_role(c, "555", "issuer")
+    r = client.post("/api/employee_folders",
+                    json={"names": ["1.1.1 Виктор Антонович", "1.1.2 Виктор Дмитриевич"]},
+                    headers=_hdr({"id": 555}))
+    assert r.status_code == 200 and r.json()["folders"] == ["Папка A"]
+    # только локальные имена → папок нет
+    r2 = client.post("/api/employee_folders", json={"names": ["1.1.2 Виктор Дмитриевич"]},
+                     headers=_hdr({"id": 555}))
+    assert r2.json()["folders"] == []
+
+
+def test_employees_roster(client):
+    """Ростер — все сотрудники роли user (по chat_id и по @username), с именами."""
+    with db.connect() as c:
+        db.set_role(c, "555", "issuer")                   # не сотрудник — не в ростере
+        db.set_role(c, "900", "user")
+        db.set_name(c, "900", "Иван Иванов")
+        db.set_role(c, "@petr", "user")                   # роль по @username
+        db.set_contact(c, "petr", "901")                  # @petr ↔ chat 901
+        db.set_name(c, "901", "Пётр Петров")
+    items = client.get("/api/employees_roster", headers=_hdr({"id": 555})).json()["items"]
+    by = {i["chat"]: i["name"] for i in items}
+    assert by.get("900") == "Иван Иванов"
+    assert by.get("901") == "Пётр Петров"                 # @username → chat_id + имя
+    assert "555" not in by                                 # issuer не попал
