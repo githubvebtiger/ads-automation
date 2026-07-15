@@ -214,6 +214,13 @@ function ic(n, s) { return '<svg viewBox="0 0 24 24" fill="none" stroke="current
 function toast(m) { const t = document.getElementById("toast"); t.textContent = m; t.classList.add("show");
   clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 2400); }
 function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+// Русское склонение: plural(2, "проблема","проблемы","проблем") → "проблемы"
+function plural(n, one, few, many) {
+  const d = n % 10, h = n % 100;
+  if (d === 1 && h !== 11) return one;
+  if (d >= 2 && d <= 4 && (h < 12 || h > 14)) return few;
+  return many;
+}
 function ago(iso) { if (!iso) return ""; const t = Date.parse(iso); if (isNaN(t)) return "";
   let s = (Date.now() - t) / 1000; if (s < 60) return "только что"; if (s < 3600) return Math.floor(s / 60) + " мин";
   if (s < 86400) return Math.floor(s / 3600) + " ч"; return Math.floor(s / 86400) + " дн"; }
@@ -458,15 +465,16 @@ function drawPerson() {
   const p = peopleWithRoster().find(x => x.chat === PERSON);
   if (!p) { PERSON = null; return renderPeople(); }
   loadPersonFolders(p.rows.map(a => a.name));   // «его папки» для назначения
-  let h = '<div style="display:flex;align-items:center;gap:var(--s3);margin-bottom:var(--s3)">' +
+  const stats = (p.c.req ? p.c.req + " " + plural(p.c.req, "ждёт", "ждут", "ждут") + " выдачи" : "нет заявок") +
+    (p.c.prob ? ' · <span class="t-danger">' + p.c.prob + " " + plural(p.c.prob, "проблема", "проблемы", "проблем") + '</span>' : "") +
+    ' · всего ' + p.c.total;
+  // одна компактная шапка: назад + имя/сводка/ник слева, переключатель справа
+  let h = '<div style="display:flex;align-items:center;gap:var(--s3);flex-wrap:wrap;margin-bottom:var(--s3)">' +
     '<button class="btn sm" id="back">← Сотрудники</button>' +
-    '<div><div style="font-weight:600;font-size:var(--fs-md)">' + esc(p.name) + '</div>' +
-    '<div class="sub">' + (p.c.req ? p.c.req + " ждут выдачи" : "нет заявок") +
-      (p.c.prob ? ' · <span class="t-danger">' + p.c.prob + " проблем</span>" : "") + ' · всего ' + p.c.total + '</div></div></div>';
-  h += '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:var(--s3);margin-bottom:var(--s3)">' +
-    '<span class="sub" style="display:inline-flex;align-items:center;gap:6px">ник в антике:' +
-      '<input class="f" id="pnick" style="width:150px;padding:3px 8px;font-size:var(--fs-sm)" placeholder="—">' +
-      '<button class="btn sm" id="pnickSave">ок</button></span>' +
+    '<div style="min-width:0">' +
+      '<div style="font-weight:600;font-size:var(--fs-md)">' + esc(p.name) + '</div>' +
+      '<div class="sub">' + stats + ' · ник: <span class="lnk" id="pnickEdit" title="ник в антике">…</span></div>' +
+    '</div>' +
     '<span style="flex:1"></span>' +
     '<div class="views" style="margin:0">' +
       '<span class="view ' + (PMODE === "requests" ? "on" : "") + '" data-mode="requests">Его заявки</span>' +
@@ -477,23 +485,36 @@ function drawPerson() {
   c.querySelector("#back").onclick = () => { PERSON = null; SEL.clear(); Q = ""; go(); };
   c.querySelectorAll("[data-mode]").forEach(e => e.onclick = () => { PMODE = e.dataset.mode; drawPerson(); });
   loadNick(p.chat);
-  c.querySelector("#pnickSave").onclick = () => saveNick(p.chat, c.querySelector("#pnick").value);
   drawPersonTable(p);
 }
+// Ник — редкая настройка: показываем тихой подписью, правка по клику.
 async function loadNick(chat) {
+  const el = document.getElementById("pnickEdit"); if (!el) return;
   try {
     const d = await api("/api/nick?chat=" + encodeURIComponent(chat));
-    const inp = document.getElementById("pnick"); if (!inp) return;
-    inp.value = d.nick || "";
-    if (!d.nick) inp.placeholder = d.default ? d.default + " (по умолч.)" : "—";
-  } catch (e) {}
+    el.dataset.nick = d.nick || "";
+    el.dataset.def = d.default || "";
+    el.textContent = d.nick || d.default || "задать";
+    el.title = d.nick ? "ник в антике (задан вручную)"
+      : (d.default ? "ник в антике: по умолчанию @username" : "ник в антике не задан");
+    el.onclick = () => editNick(chat, el);
+  } catch (e) { el.textContent = "—"; }
 }
-async function saveNick(chat, nick) {
-  try {
-    await api("/api/nick", { method: "POST", body: JSON.stringify({ chat, nick }) });
-    toast("Ник сохранён");
-    if (PMODE === "all") drawPerson();
-  } catch (e) { toast(e.message); }
+function editNick(chat, el) {
+  const wrap = document.createElement("span");
+  wrap.innerHTML = '<input class="f" style="width:130px;padding:2px 6px;font-size:var(--fs-xs)" value="' +
+    esc(el.dataset.nick || el.dataset.def || "") + '"> <button class="btn link" style="padding:0 4px">ок</button>';
+  el.replaceWith(wrap);
+  const inp = wrap.querySelector("input"), ok = wrap.querySelector("button");
+  inp.focus();
+  ok.onclick = async () => {
+    ok.disabled = true;
+    try {
+      await api("/api/nick", { method: "POST", body: JSON.stringify({ chat, nick: inp.value }) });
+      toast("Ник сохранён");
+      drawPerson();                                  // перерисуем: подтянется ник и его папки
+    } catch (e) { toast(e.message); ok.disabled = false; }
+  };
 }
 async function drawPersonTable(p) {
   const box = document.getElementById("ptable"); if (!box) return;
