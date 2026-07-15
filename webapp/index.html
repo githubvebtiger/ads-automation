@@ -535,15 +535,16 @@ async function loadPersonFolders(names) {
   catch (e) { PFOLDERS = []; }
 }
 function sbadge(cls, txt) { return '<span class="chip ' + cls + '" style="font-size:var(--fs-xs);padding:1px 7px">' + esc(txt) + '</span>'; }
+// Колонка-исключение: показываем ТОЛЬКО отклонения. Всё в порядке — тихий «—»,
+// чтобы проблема бросалась в глаза, а не тонула среди зелёных «всё ок».
 function renderStat(st, name) {
-  if (!st || st.exists === null) return '<span class="sub" style="font-size:var(--fs-xs)">статус недоступен</span>';
+  if (!st || st.exists === null) return '<span class="sub" style="font-size:var(--fs-xs)">—</span>';
   if (st.exists === false) return sbadge("problem", "нет профиля");
-  let h = sbadge("ok", "профиль") + " ";
-  h += st.folder ? sbadge("ok", st.folder) + " "
-                 : sbadge("warn", "локально") + ' <button class="btn link" data-folder="' + esc(name) + '" style="padding:0 4px;font-size:var(--fs-xs)">в папку…</button> ';
-  if (st.proxy === true) h += sbadge("ok", "прокси");
-  else if (st.proxy === false) h += sbadge("problem", "нет прокси");
-  return h;
+  let h = "";
+  if (st.proxy === false) h += sbadge("problem", "нет прокси") + " ";
+  if (!st.folder) h += sbadge("warn", "локально") +
+    ' <button class="btn link" data-folder="' + esc(name) + '" style="padding:0 4px;font-size:var(--fs-xs)">в папку…</button>';
+  return h || '<span class="sub" style="font-size:var(--fs-xs)">—</span>';
 }
 async function loadGiveStatus(names, box) {
   await ensureFolders();
@@ -555,6 +556,11 @@ async function loadGiveStatus(names, box) {
   }
   const items = data.items || {};
   box.querySelectorAll("[data-stat]").forEach(el => el.innerHTML = renderStat(items[el.dataset.stat], el.dataset.stat));
+  // папку показываем тихой подписью под именем аккаунта (если её там ещё нет)
+  box.querySelectorAll("[data-fld]").forEach(el => {
+    const st = items[el.dataset.fld];
+    if (!el.textContent.trim() && st && st.folder) el.textContent = st.folder;
+  });
   box.querySelectorAll("[data-folder]").forEach(b => b.onclick = () => pickFolder(b));
 }
 async function pickFolder(btn) {
@@ -596,7 +602,7 @@ function renderPersonTable(box, rows) {
     ? '<button class="btn sm pri" data-give="' + esc(a.name) + '">Выдать</button> <button class="btn link dgr" data-del="' + esc(a.name) + '" title="Удалить заявку" style="padding:2px 6px">' + ic("x", 14) + '</button>'
     : (a.cls === "problem" ? '<button class="btn sm" data-retry="' + esc(a.name) + '">Повторить</button>' : "");
   const body = rows.map(a => '<tr><td class="nm">' + esc(a.name) +
-    (a.folder ? '<div class="sub" style="font-size:var(--fs-xs)">' + esc(a.folder) + '</div>' : '') + '</td>' +
+    '<div class="sub" data-fld="' + esc(a.name) + '" style="font-size:var(--fs-xs)">' + esc(a.folder || "") + '</div></td>' +
     '<td class="need">' + (a.label ? chip(a.cls || "wait", a.label) : dash) + '</td>' +
     '<td class="need">' + needCell(a) + '</td>' +
     '<td class="cred">' + credCell(a) + '</td>' +
