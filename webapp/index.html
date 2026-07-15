@@ -103,6 +103,13 @@
   .tbl .cbx.on { color: var(--accent); }
   .tbl .act { text-align: right; white-space: nowrap; }
   .tbl .sub { color: var(--faint); }
+  /* таблица аккаунтов сотрудника: колонки по контенту, «состояние» забирает остаток */
+  table.ptbl { width: 100%; }
+  .ptbl td, .ptbl th { padding: 7px 10px; vertical-align: middle; }
+  .ptbl .nm, .ptbl .need, .ptbl .cred, .ptbl .act { width: 1%; white-space: nowrap; }
+  .ptbl .cred { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--fs-xs); }
+  .ptbl .stcell { width: 100%; }
+  .ptbl .pstat { display: inline-flex; gap: 4px; flex-wrap: wrap; align-items: center; }
   table.givetbl { width: 100%; min-width: 0; table-layout: fixed; }
   .givetbl td:first-child, .givetbl th:first-child { width: 42%; }
   .givetbl .nm { white-space: normal; word-break: break-all; }
@@ -579,8 +586,7 @@ async function pickFolder(btn) {
 function renderPersonTable(box, rows) {
   const dash = '<span class="sub">—</span>';
   const waiting = rows.filter(a => a.status === "requested");
-  const credOpen = a => (a.login || a.password)
-    ? '<span style="font-family:monospace;font-size:var(--fs-xs);word-break:break-all">' + esc(a.login || "") + ':' + esc(a.password || "") + '</span>' : dash;
+  const credOpen = a => (a.login || a.password) ? esc(a.login || "") + ':' + esc(a.password || "") : dash;
   const needCell = a => a.status === "requested" ? '<span class="t-warn" style="font-size:var(--fs-xs)">заполнить</span>'
     : (a.cls === "problem" ? '<span class="t-danger" style="font-size:var(--fs-xs)">да</span>' : dash);
   const credCell = a => a.status === "requested"
@@ -591,17 +597,18 @@ function renderPersonTable(box, rows) {
     : (a.cls === "problem" ? '<button class="btn sm" data-retry="' + esc(a.name) + '">Повторить</button>' : "");
   const body = rows.map(a => '<tr><td class="nm">' + esc(a.name) +
     (a.folder ? '<div class="sub" style="font-size:var(--fs-xs)">' + esc(a.folder) + '</div>' : '') + '</td>' +
-    '<td>' + (a.label ? chip(a.cls || "wait", a.label) : dash) + '</td>' +
-    '<td>' + needCell(a) + '</td>' +
-    '<td>' + credCell(a) + '</td>' +
-    '<td><span class="pstat" data-stat="' + esc(a.name) + '"><span class="sub" style="font-size:var(--fs-xs)">…</span></span></td>' +
+    '<td class="need">' + (a.label ? chip(a.cls || "wait", a.label) : dash) + '</td>' +
+    '<td class="need">' + needCell(a) + '</td>' +
+    '<td class="cred">' + credCell(a) + '</td>' +
+    '<td class="stcell"><span class="pstat" data-stat="' + esc(a.name) + '"><span class="sub" style="font-size:var(--fs-xs)">…</span></span></td>' +
     '<td class="act">' + actCell(a) + '</td></tr>').join("");
   const bulk = waiting.length
     ? '<div style="display:flex;gap:8px;margin-bottom:10px"><textarea class="f" id="pbulk" aria-label="Вставить пачкой" style="min-height:56px;flex:1" placeholder="имя логин:пароль — разложится по заявкам"></textarea>' +
       '<button class="btn" id="pspread" style="align-self:flex-start">Разложить</button></div><div id="pwarn"></div>'
     : "";
   box.innerHTML = bulk +
-    '<table class="tbl full"><thead><tr><th>аккаунт</th><th>статус</th><th>нужна замена</th><th>логин:пароль</th><th>состояние</th><th></th></tr></thead><tbody>' + body + '</tbody></table>' +
+    '<div style="overflow-x:auto"><table class="tbl ptbl"><thead><tr><th>аккаунт</th><th>статус</th><th>нужна замена</th><th>логин:пароль</th><th>состояние</th><th></th></tr></thead><tbody>' +
+    body + '</tbody></table></div>' +
     (waiting.length ? '<div style="margin-top:12px"><button class="btn pri" id="pgive" disabled>Выдать заполненные (0)</button></div>' : '');
   const cells = [...box.querySelectorAll(".cr")];
   const giveBtn = box.querySelector("#pgive");
