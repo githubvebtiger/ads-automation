@@ -612,16 +612,22 @@ async function pickFolder(btn) {
 // состояние (профиль/папка/прокси), действия. Ждущие заявки — с полем кредов и выдачей.
 function renderPersonTable(box, rows) {
   const dash = '<span class="sub">—</span>';
-  const waiting = rows.filter(a => a.status === "requested");
-  const credOpen = a => (a.login || a.password) ? esc(a.login || "") + ':' + esc(a.password || "") : dash;
   const needCell = a => a.status === "requested" ? '<span class="t-warn" style="font-size:var(--fs-xs)">заполнить</span>'
     : (a.cls === "problem" ? '<span class="t-danger" style="font-size:var(--fs-xs)">да</span>' : dash);
-  const credCell = a => a.status === "requested"
-    ? '<input class="f cr" data-name="' + esc(a.name) + '" aria-label="логин:пароль для ' + esc(a.name) + '" placeholder="логин:пароль" style="min-width:150px">'
-    : credOpen(a);
-  const actCell = a => a.status === "requested"
-    ? '<button class="btn sm pri" data-give="' + esc(a.name) + '">Выдать</button> <button class="btn link dgr" data-del="' + esc(a.name) + '" title="Удалить заявку" style="padding:2px 6px">' + ic("x", 14) + '</button>'
-    : (a.cls === "problem" ? '<button class="btn sm" data-retry="' + esc(a.name) + '">Повторить</button>' : "");
+  // Поле для новых кредов — у КАЖДОЙ строки (не только у заявок): упавшим аккаунтам
+  // тоже нужны новые логпасы, а заявка у них уже закрыта. Текущие — тихо под полем.
+  const credCell = a => '<input class="f cr" data-name="' + esc(a.name) + '" aria-label="новый логин:пароль для ' +
+    esc(a.name) + '" placeholder="логин:пароль" style="min-width:150px">' +
+    ((a.login || a.password) ? '<div class="sub" style="font-size:var(--fs-xs);margin-top:3px">сейчас: ' +
+      esc(a.login || "") + ':' + esc(a.password || "") + '</div>' : '');
+  const actCell = a => {
+    let h = '<button class="btn sm pri" data-give="' + esc(a.name) + '">' +
+      (a.status === "requested" ? "Выдать" : "Заменить") + '</button>';
+    if (a.cls === "problem") h += ' <button class="btn sm" data-retry="' + esc(a.name) + '">Повторить</button>';
+    if (a.status === "requested") h += ' <button class="btn link dgr" data-del="' + esc(a.name) +
+      '" title="Удалить заявку" style="padding:2px 6px">' + ic("x", 14) + '</button>';
+    return h;
+  };
   const body = rows.map(a => '<tr><td class="nm">' + esc(a.name) +
     '<div class="sub" data-fld="' + esc(a.name) + '" style="font-size:var(--fs-xs)">' + esc(a.folder || "") + '</div></td>' +
     '<td class="need">' + (a.label ? chip(a.cls || "wait", a.label) : dash) + '</td>' +
@@ -629,14 +635,12 @@ function renderPersonTable(box, rows) {
     '<td class="cred">' + credCell(a) + '</td>' +
     '<td class="stcell"><span class="pstat" data-stat="' + esc(a.name) + '"><span class="sub" style="font-size:var(--fs-xs)">…</span></span></td>' +
     '<td class="act">' + actCell(a) + '</td></tr>').join("");
-  const bulk = waiting.length
-    ? '<div style="display:flex;gap:8px;margin-bottom:10px"><textarea class="f" id="pbulk" aria-label="Вставить пачкой" style="min-height:56px;flex:1" placeholder="имя логин:пароль — разложится по заявкам"></textarea>' +
-      '<button class="btn" id="pspread" style="align-self:flex-start">Разложить</button></div><div id="pwarn"></div>'
-    : "";
+  const bulk = '<div style="display:flex;gap:8px;margin-bottom:10px"><textarea class="f" id="pbulk" aria-label="Вставить пачкой" style="min-height:56px;flex:1" placeholder="имя логин:пароль — разложится по строкам"></textarea>' +
+    '<button class="btn" id="pspread" style="align-self:flex-start">Разложить</button></div><div id="pwarn"></div>';
   box.innerHTML = bulk +
-    '<div style="overflow-x:auto"><table class="tbl ptbl"><thead><tr><th>аккаунт</th><th>статус</th><th>нужна замена</th><th>логин:пароль</th><th>состояние</th><th></th></tr></thead><tbody>' +
+    '<div style="overflow-x:auto"><table class="tbl ptbl"><thead><tr><th>аккаунт</th><th>статус</th><th>нужна замена</th><th>новый логин:пароль</th><th>состояние</th><th></th></tr></thead><tbody>' +
     body + '</tbody></table></div>' +
-    (waiting.length ? '<div style="margin-top:12px"><button class="btn pri" id="pgive" disabled>Выдать заполненные (0)</button></div>' : '');
+    '<div style="margin-top:12px"><button class="btn pri" id="pgive" disabled>Выдать заполненные (0)</button></div>';
   const cells = [...box.querySelectorAll(".cr")];
   const giveBtn = box.querySelector("#pgive");
   const gather = () => { const its = [], bad = [];
@@ -651,8 +655,10 @@ function renderPersonTable(box, rows) {
     const cr = inp && parseCred(inp.value);
     if (!cr) return toast("Впишите логин:пароль");
     b.disabled = true;
-    try { const res = await api("/api/fulfill", { method: "POST", body: JSON.stringify({ items: [{ name, login: cr.login, password: cr.password }] }) });
-      toast(res.done.length ? "Выдано: " + name : "Не найдено"); refresh();
+    // /api/replace (queue_replacement) — работает и без заявки: упавшим аккаунтам
+    // тоже можно выдать новые креды, заявка у них уже закрыта.
+    try { const res = await api("/api/replace", { method: "POST", body: JSON.stringify({ items: [{ name, login: cr.login, password: cr.password }] }) });
+      toast(res.done.length ? "В очередь на замену: " + name : "Не удалось"); refresh();
     } catch (e) { toast(e.message); b.disabled = false; }
   });
   box.querySelectorAll("[data-retry]").forEach(e => e.onclick = () => retry([e.dataset.retry], e, refresh));
@@ -678,16 +684,16 @@ function renderPersonTable(box, rows) {
     update();
     let w = "";
     if (notSys.length) w += '<div class="t-danger" style="margin:3px 0"><b>Нет в системе:</b> ' + notSys.map(esc).join(", ") + '</div>';
-    if (notReq.length) w += '<div class="t-warn" style="margin:3px 0"><b>Не в заявках этого сотрудника:</b> ' + notReq.map(esc).join(", ") + '</div>';
+    if (notReq.length) w += '<div class="t-warn" style="margin:3px 0"><b>Не у этого сотрудника:</b> ' + notReq.map(esc).join(", ") + '</div>';
     box.querySelector("#pwarn").innerHTML = w ? '<div style="margin-bottom:10px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;font-size:var(--fs-sm)">' + w + '</div>' : "";
     toast("Разложено: " + matched + ((notSys.length + notReq.length) ? ", не совпало: " + (notSys.length + notReq.length) : ""));
   };
   if (giveBtn) giveBtn.onclick = async (ev) => {
     const { items, bad } = gather();
-    if (!items.length) return toast("Заполните логин:пароль хотя бы у одной заявки");
+    if (!items.length) return toast("Заполните логин:пароль хотя бы у одной строки");
     ev.target.disabled = true;
-    try { const res = await api("/api/fulfill", { method: "POST", body: JSON.stringify({ items }) });
-      toast("Выдано: " + res.done.length + (res.missing.length ? ", не найдено: " + res.missing.length : "") + (bad.length ? ", без формата: " + bad.length : "")); refresh();
+    try { const res = await api("/api/replace", { method: "POST", body: JSON.stringify({ items }) });
+      toast("В очередь на замену: " + res.done.length + (res.bad.length ? ", пропущено: " + res.bad.length : "") + (bad.length ? ", без формата: " + bad.length : "")); refresh();
     } catch (e) { toast(e.message); ev.target.disabled = false; }
   };
   loadGiveStatus(rows.map(a => a.name), box);   // состояние: профиль/папка/прокси
