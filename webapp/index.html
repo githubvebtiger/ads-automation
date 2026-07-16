@@ -67,9 +67,9 @@
 <script>
 const tg = window.Telegram && window.Telegram.WebApp;
 let ME=null, SECTION="employees", ACC=[], PERSON=null;
-let EMPQ="", ITAB="all", IQ="", PMODE="own";           // own | all (профили папок)
+let EMPQ="", ITAB="all", IQ="", SELTICKET="";          // выбранная заявка (тикет)
 let ACCTAB="all", ACCQ="", ASEL=new Set();
-let CACHE={accounts:null, at:0}, ROSTER=null, FOLDERS=null, PFOLDERS=null, NICK={chat:null,nick:"",def:""};
+let CACHE={accounts:null, at:0}, ROSTER=null, FOLDERS=null;
 const ROLE_NAME={admin:"Админ", issuer:"Выдающий", user:"Сотрудник"};
 
 function esc(s){ return String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
@@ -107,7 +107,6 @@ async function loadAccounts(force){ if(force||!CACHE.accounts){ CACHE.accounts=(
 async function refresh(){ await loadAccounts(true); go(); }
 async function ensureRoster(){ if(ROSTER) return ROSTER; try{ ROSTER=(await api("/api/employees_roster")).items||[]; }catch(e){ ROSTER=[]; } return ROSTER; }
 async function ensureFolders(){ if(FOLDERS) return FOLDERS; try{ FOLDERS=(await api("/api/folders")).folders||[]; }catch(e){ FOLDERS=[]; } return FOLDERS; }
-async function loadPersonFolders(names){ PFOLDERS=null; try{ PFOLDERS=(await api("/api/employee_folders",{method:"POST",body:JSON.stringify({names})})).folders||[]; }catch(e){ PFOLDERS=[]; } }
 function counts(rows){ return { total:rows.length, req:rows.filter(a=>a.status==="requested").length,
   prob:rows.filter(a=>a.cls==="problem").length, ok:rows.filter(a=>a.cls==="ok").length }; }
 function peopleFromAcc(){ const g={};
@@ -172,7 +171,7 @@ function drawEmpList(list){
     '<div style="flex:1;overflow-y:auto;padding:0 10px 16px;display:flex;flex-direction:column;gap:2px">'+
     (l.length?l.map(empRow).join(""):'<div class="empty" style="padding:24px 14px">Никого не найдено.</div>')+'</div>';
   const inp=col.querySelector("#empq"); inp.oninput=()=>{ EMPQ=inp.value; const s=inp.selectionStart; drawEmpList(list); const ni=document.getElementById("empq"); if(ni){ ni.focus(); ni.setSelectionRange(s,s); } };
-  col.querySelectorAll("[data-emp]").forEach(e=>e.onclick=()=>{ PERSON=e.dataset.emp; ITAB="all"; IQ=""; PMODE="own"; drawEmpList(list); drawEmpDetail(list); });
+  col.querySelectorAll("[data-emp]").forEach(e=>e.onclick=()=>{ PERSON=e.dataset.emp; ITAB="all"; IQ=""; SELTICKET=""; drawEmpList(list); drawEmpDetail(list); });
 }
 function empRow(p){ const sel=p.chat===PERSON, open=p.c.req+p.c.prob;
   const nick=rosterNick(p.chat);
@@ -187,132 +186,123 @@ async function drawEmpDetail(list){
   const box=document.getElementById("empdetail"); if(!box) return;
   const p=list.find(x=>x.chat===PERSON);
   if(!p){ box.innerHTML='<div class="empty">Выберите сотрудника слева.</div>'; return; }
-  loadPersonFolders(p.rows.map(a=>a.name));
-  const done=p.rows.filter(a=>a.cls==="ok").length, open=p.c.req+p.c.prob;
-  const nick=rosterNick(p.chat);
+  const tickets=ticketsOf(p.rows);
+  if(!tickets.some(t=>t.key===SELTICKET)) SELTICKET=tickets[0]?tickets[0].key:"";
+  const openT=tickets.filter(t=>t.open).length, closedT=tickets.length-openT;
   const header='<header style="flex:none;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:13px 24px;border-bottom:1px solid var(--line);background:var(--bg)">'+
     '<div style="display:flex;align-items:center;gap:11px;min-width:0">'+
       '<div class="avatar" style="width:32px;height:32px;border-radius:10px;font-size:14px;font-weight:800">'+esc((p.name[0]||"?").toUpperCase())+'</div>'+
       '<span style="font-size:17px;font-weight:800;letter-spacing:-.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(p.name)+'</span>'+
-      '<span style="font-size:12.5px;color:var(--muted)" class="nickwrap" id="nickwrap"></span>'+
+      '<span style="font-size:12.5px;color:var(--muted)" class="lnk" id="nickwrap" title="ник в антике"></span>'+
     '</div>'+
     '<div style="display:flex;align-items:center;gap:14px;font-size:12.5px;color:var(--muted);flex:none">'+
-      '<span style="display:inline-flex;align-items:center;gap:6px"><span style="width:6px;height:6px;border-radius:50%;background:#e9a13b"></span><b style="color:var(--text)">'+open+'</b> открыто</span>'+
-      '<span style="display:inline-flex;align-items:center;gap:6px"><span style="width:6px;height:6px;border-radius:50%;background:#4cae6e"></span><b style="color:var(--text)">'+done+'</b> закрыто</span>'+
+      '<span style="display:inline-flex;align-items:center;gap:6px"><span style="width:6px;height:6px;border-radius:50%;background:#e9a13b"></span><b style="color:var(--text)">'+openT+'</b> открыто</span>'+
+      '<span style="display:inline-flex;align-items:center;gap:6px"><span style="width:6px;height:6px;border-radius:50%;background:#4cae6e"></span><b style="color:var(--text)">'+closedT+'</b> закрыто</span>'+
     '</div></header>';
   box.innerHTML=header+'<div id="detbody" style="flex:1;display:flex;flex-direction:column;overflow:hidden"></div>';
   loadNick(p.chat);
-  drawDetBody(p);
+  drawDetBody(p,tickets);
 }
+// заявки-«тикеты» = аккаунты, запрошенные вместе (по времени заявки)
+function ticketsOf(rows){
+  const g={};
+  rows.forEach(a=>{ const key=String(a.requested_at||a.updated_at||"—").slice(0,16); (g[key]=g[key]||[]).push(a); });
+  const list=Object.keys(g).map(k=>{ const items=g[k];
+    return {key:k, at:k, items, done:items.filter(a=>a.cls==="ok").length,
+            open:items.some(a=>a.status==="requested"||a.cls==="problem")}; });
+  list.sort((a,b)=>(a.open?0:1)-(b.open?0:1) || String(b.at).localeCompare(String(a.at)));
+  return list;
+}
+// ник — показываем только @ник (по клику можно поправить)
 async function loadNick(chat){
   const w=document.getElementById("nickwrap"); if(!w) return;
   let nick=rosterNick(chat), def="";
   try{ const d=await api("/api/nick?chat="+encodeURIComponent(chat)); nick=d.nick||""; def=d.default||""; }catch(e){}
-  NICK={chat,nick,def};
-  w.innerHTML=(nick?"@"+esc(nick):(def?"@"+esc(def)+" · по умолч.":"ник не задан"))+' <span class="lnk" id="nickEdit" style="font-size:11.5px">изм.</span>';
-  const e=document.getElementById("nickEdit"); if(e) e.onclick=()=>editNick(chat);
+  w.dataset.nick=nick; w.dataset.def=def;
+  w.textContent=nick?"@"+nick:(def?"@"+def:"задать ник");
+  w.onclick=()=>editNick(chat,w);
 }
-function editNick(chat){
-  const w=document.getElementById("nickwrap"); if(!w) return;
-  w.innerHTML='<input class="f" id="nickin" value="'+esc(NICK.nick||NICK.def||"")+'" style="width:120px;padding:2px 8px;font-size:12px"> <span class="lnk" id="nickok">ок</span>';
-  const inp=document.getElementById("nickin"); inp.focus();
-  document.getElementById("nickok").onclick=async()=>{
-    try{ await api("/api/nick",{method:"POST",body:JSON.stringify({chat,nick:inp.value})}); toast("Ник сохранён"); renderEmployees(); }
-    catch(e){ toast(e.message); } };
+function editNick(chat,w){
+  w.outerHTML='<span style="font-size:12px"><input class="f" id="nickin" value="'+esc(w.dataset.nick||w.dataset.def||"")+'" style="width:120px;padding:2px 8px;font-size:12px"> <span class="lnk" id="nickok">ок</span></span>';
+  const inp=document.getElementById("nickin"); if(inp) inp.focus();
+  const ok=document.getElementById("nickok"); if(ok) ok.onclick=async()=>{
+    try{ await api("/api/nick",{method:"POST",body:JSON.stringify({chat,nick:inp.value})}); toast("Ник сохранён"); renderEmployees(); }catch(e){ toast(e.message); } };
 }
-async function drawDetBody(p){
+function ticketChip(tk){ const on=tk.key===SELTICKET, n=tk.items.length;
+  const dot=tk.open?(tk.items.some(a=>a.cls==="problem")?"#e35555":"#e9a13b"):"#4cae6e";
+  return '<div data-tk="'+esc(tk.key)+'" style="flex:none;min-width:150px;padding:9px 13px;border:1px solid '+(on?"var(--accent)":"var(--line)")+';border-radius:10px;cursor:pointer;background:'+(on?"var(--soft)":"#fff")+'">'+
+    '<div style="display:flex;align-items:center;gap:8px"><span class="mono" style="font-size:11.5px;color:var(--muted)">'+esc(ago(tk.at)||"давно")+'</span><span style="width:7px;height:7px;border-radius:50%;background:'+dot+'"></span></div>'+
+    '<div style="font-size:13px;font-weight:700;white-space:nowrap;margin-top:3px">'+n+' '+plural(n,"аккаунт","аккаунта","аккаунтов")+'</div>'+
+    '<div style="font-size:11.5px;color:var(--muted);margin-top:1px">'+tk.done+'/'+n+' выдано</div></div>';
+}
+function drawDetBody(p,tickets){
   const box=document.getElementById("detbody"); if(!box) return;
-  // строки в зависимости от режима
-  let rows;
-  if(PMODE==="all"){
-    box.innerHTML='<div class="empty">Загрузка профилей…</div>';
-    let d; try{ d=await api("/api/employee_all_profiles",{method:"POST",body:JSON.stringify({chat:p.chat})}); }
-    catch(e){ box.innerHTML='<div class="empty">'+esc(e.message)+'</div>'; return; }
-    if(SECTION!=="employees"||PERSON!==p.chat) return;
-    if(!d.nick){ box.innerHTML='<div class="empty">Впишите ник сотрудника (изм. в шапке) — по нему найдём его папки.</div>'; return; }
-    const byName={}; ACC.forEach(a=>byName[a.name]=a);
-    rows=(d.rows||[]).map(r=>Object.assign({name:r.name,login:"",password:"",status:"",cls:"",label:""},byName[r.name]||{},{folder:r.folder}));
-  } else {
-    rows=p.rows.slice();
-  }
-  // счётчики вкладок
-  const cAll=rows.length, cWait=rows.filter(a=>a.status==="requested").length,
-        cProb=rows.filter(a=>a.cls==="problem").length, cReady=rows.filter(a=>a.cls==="ok").length;
+  if(!tickets.length){ box.innerHTML='<div class="empty"><div style="font-size:15px;font-weight:700;color:var(--text);margin-bottom:4px">Нет заявок</div>У этого сотрудника пока нет заявок на замену.</div>'; return; }
+  const t=tickets.find(x=>x.key===SELTICKET)||tickets[0];
+  const items=t.items;
+  const chips='<div style="flex:none;display:flex;gap:8px;padding:12px 24px;border-bottom:1px solid var(--line);background:#fff;overflow-x:auto">'+tickets.map(ticketChip).join("")+'</div>';
+  const cAll=items.length, cWait=items.filter(a=>a.status==="requested").length, cProb=items.filter(a=>a.cls==="problem").length, cReady=items.filter(a=>a.cls==="ok").length;
   const tabDefs=[["all","Все",cAll],["waiting","Ждут выдачи",cWait],["problem","Проблемы",cProb],["ready","Выдано",cReady]];
-  const tabs='<div class="seg">'+tabDefs.map(t=>'<button data-itab="'+t[0]+'" class="'+(ITAB===t[0]?"on":"")+'">'+t[1]+' <span class="n">'+t[2]+'</span></button>').join("")+'</div>';
-  const modeSeg='<div class="seg" style="background:#fff;border:1px solid var(--line)"><button data-mode="own" class="'+(PMODE==="own"?"on":"")+'">Его аккаунты</button><button data-mode="all" class="'+(PMODE==="all"?"on":"")+'">Все профили папок</button></div>';
-  const waitN=rows.filter(a=>a.status==="requested"||a.cls==="problem").length;
+  const tabs='<div class="seg">'+tabDefs.map(x=>'<button data-itab="'+x[0]+'" class="'+(ITAB===x[0]?"on":"")+'">'+x[1]+' <span class="n">'+x[2]+'</span></button>').join("")+'</div>';
+  const waitN=items.filter(a=>a.status==="requested"||a.cls==="problem").length;
   const toolbar='<div style="flex:none;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 24px;border-bottom:1px solid var(--line);background:#fff;flex-wrap:wrap">'+
-    '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">'+tabs+
-      '<input class="f" id="iq" value="'+esc(IQ)+'" placeholder="поиск аккаунта" style="width:190px;padding:8px 12px"></div>'+
-    '<div style="display:flex;align-items:center;gap:8px">'+modeSeg+
-      '<button class="btn" id="paste">Вставить пачку</button>'+
-      '<button class="btn pri" id="giveAll">Выдать всё · '+waitN+'</button></div></div>';
-  // фильтр по вкладке + поиску
+    '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">'+tabs+'<input class="f" id="iq" value="'+esc(IQ)+'" placeholder="поиск аккаунта" style="width:190px;padding:8px 12px"></div>'+
+    '<div style="display:flex;align-items:center;gap:8px"><button class="btn" id="paste">Вставить пачку</button><button class="btn pri" id="giveAll">Выдать всё · '+waitN+'</button></div></div>';
   const iq=IQ.trim().toLowerCase();
-  let vis=rows.filter(a=>{
-    const okT= ITAB==="waiting"?a.status==="requested" : ITAB==="problem"?a.cls==="problem" : ITAB==="ready"?a.cls==="ok" : true;
+  let vis=items.filter(a=>{ const okT= ITAB==="waiting"?a.status==="requested" : ITAB==="problem"?a.cls==="problem" : ITAB==="ready"?a.cls==="ok" : true;
     return okT && (!iq || (a.name||"").toLowerCase().includes(iq)); });
   vis.sort((a,b)=>GORDER[bucket(a)]-GORDER[bucket(b)] || (a.name||"").localeCompare(b.name||""));
-  const headRow='<div style="display:grid;grid-template-columns:1.6fr 0.9fr 1.8fr 132px;gap:14px;padding:11px 24px;background:#fafafb;border-bottom:1px solid var(--line);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);position:sticky;top:0;z-index:2"><div>аккаунт</div><div>статус</div><div>логин : пароль</div><div></div></div>';
+  const headRow='<div style="display:grid;grid-template-columns:1.6fr 0.9fr 1.8fr 116px;gap:14px;padding:11px 24px;background:#fafafb;border-bottom:1px solid var(--line);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);position:sticky;top:0;z-index:2"><div>аккаунт</div><div>статус</div><div>логин : пароль</div><div></div></div>';
   let body="", lastG=null;
   vis.forEach(a=>{ const g=bucket(a);
     if(g!==lastG){ body+='<div style="padding:8px 24px;background:var(--soft);font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:#9b9797;border-bottom:1px solid var(--accent-bg)">'+GRP[g]+'</div>'; lastG=g; }
     body+=detRow(a); });
-  box.innerHTML=toolbar+'<div style="flex:1;overflow-y:auto">'+headRow+(vis.length?body:'<div class="empty">Нет аккаунтов по этому фильтру.</div>')+'</div>';
-  // wiring
-  box.querySelectorAll("[data-itab]").forEach(e=>e.onclick=()=>{ ITAB=e.dataset.itab; drawDetBody(p); });
-  box.querySelectorAll("[data-mode]").forEach(e=>e.onclick=()=>{ PMODE=e.dataset.mode; ITAB="all"; drawDetBody(p); });
-  const iqi=box.querySelector("#iq"); iqi.oninput=()=>{ IQ=iqi.value; const s=iqi.selectionStart; drawDetBody(p); const ni=document.getElementById("iq"); if(ni){ ni.focus(); ni.setSelectionRange(s,s); } };
+  box.innerHTML=chips+toolbar+'<div style="flex:1;overflow-y:auto">'+headRow+(vis.length?body:'<div class="empty">Нет аккаунтов по этому фильтру.</div>')+'</div>';
+  box.querySelectorAll("[data-tk]").forEach(e=>e.onclick=()=>{ SELTICKET=e.dataset.tk; ITAB="all"; IQ=""; drawDetBody(p,tickets); });
+  box.querySelectorAll("[data-itab]").forEach(e=>e.onclick=()=>{ ITAB=e.dataset.itab; drawDetBody(p,tickets); });
+  const iqi=box.querySelector("#iq"); iqi.oninput=()=>{ IQ=iqi.value; const s=iqi.selectionStart; drawDetBody(p,tickets); const ni=document.getElementById("iq"); if(ni){ ni.focus(); ni.setSelectionRange(s,s); } };
   box.querySelector("#paste").onclick=()=>openPaste(box);
   box.querySelector("#giveAll").onclick=()=>{ const its=gatherCreds(box); if(!its.length) return toast("Заполните логин:пароль хотя бы у одного"); issueItems(its); };
   wireDetRows(box);
-  loadDetStatus(rows.map(a=>a.name), box);
+  loadDetStatus(vis.map(a=>a.name), box);
 }
 function detRow(a){
-  const editable = a.status==="requested"||a.cls==="problem"||PMODE==="all"||bucket(a)==="progress";
-  const cred = editable
-    ? '<input class="f cr" data-name="'+esc(a.name)+'" placeholder="логин : пароль" style="width:100%;padding:8px 11px;font-family:var(--mono);font-size:12px">'+
-      ((a.login||a.password)?'<div style="font-size:11px;color:var(--faint);margin-top:3px" class="mono">сейчас: '+esc(a.login||"")+':'+esc(a.password||"")+'</div>':'')
-    : ((a.login||a.password)?'<span class="mono" style="font-size:12px;color:#8a8a94;word-break:break-all">'+esc(a.login||"")+':'+esc(a.password||"")+'</span>':'<span style="color:#c3c3cb">—</span>');
-  let act='<button class="btn sm pri" data-give="'+esc(a.name)+'">'+(a.status==="requested"?"Выдать":"Заменить")+'</button>';
-  if(a.cls==="problem") act+=' <button class="btn sm" data-retry="'+esc(a.name)+'">Повтор</button>';
-  if(a.status==="requested") act+=' <button class="btn sm ghost" data-del="'+esc(a.name)+'" title="Удалить заявку" style="width:30px;height:30px;padding:0;border:1px solid var(--line)">×</button>';
-  return '<div style="display:grid;grid-template-columns:1.6fr 0.9fr 1.8fr 132px;gap:14px;align-items:center;padding:10px 24px;border-bottom:1px solid var(--line2)">'+
+  const b=bucket(a), editable=(b==="waiting"||b==="problem"||b==="progress");
+  let cred;
+  if(editable){ const pre=b==="problem"?esc((a.login||"")+((a.login||a.password)?":":"")+(a.password||"")):"";
+    cred='<input class="f cr" data-name="'+esc(a.name)+'" value="'+pre+'" placeholder="логин : пароль" style="width:100%;padding:8px 11px;font-family:var(--mono);font-size:12px">'; }
+  else if(b==="cancelled") cred='<span style="color:#c3c3cb">—</span>';
+  else cred=(a.login||a.password)?'<span class="mono" style="font-size:12px;color:#8a8a94;word-break:break-all">'+esc(a.login||"")+':'+esc(a.password||"")+'</span>':'<span style="color:#c3c3cb">—</span>';
+  let act="";
+  if(b==="waiting") act='<button class="btn sm pri" data-give="'+esc(a.name)+'">Выдать</button> <button class="btn sm ghost" data-del="'+esc(a.name)+'" title="Удалить заявку" style="width:30px;height:30px;padding:0;border:1px solid var(--line)">×</button>';
+  else if(b==="problem") act='<button class="btn sm pri" data-give="'+esc(a.name)+'">Заменить</button> <button class="btn sm" data-retry="'+esc(a.name)+'">Повтор</button>';
+  else if(b==="progress") act='<button class="btn sm" data-give="'+esc(a.name)+'">Заменить</button>';
+  else if(b==="ready") act='<a class="lnk" data-copy="'+esc((a.login||"")+":"+(a.password||""))+'" style="font-size:12px;color:var(--muted)">копир.</a>';
+  return '<div style="display:grid;grid-template-columns:1.6fr 0.9fr 1.8fr 116px;gap:14px;align-items:center;padding:10px 24px;border-bottom:1px solid var(--line2)">'+
     '<div style="min-width:0"><div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(a.name)+'</div>'+
       '<div data-fld="'+esc(a.name)+'" style="font-size:11px;color:var(--faint);margin-top:1px">'+esc(a.folder||"")+'</div></div>'+
     '<div>'+stChip(a)+'</div>'+
     '<div style="min-width:0">'+cred+'</div>'+
-    '<div class="pstat" data-stat="'+esc(a.name)+'" style="display:flex;justify-content:flex-end;gap:6px;flex-wrap:wrap">'+act+'</div></div>';
+    '<div style="display:flex;justify-content:flex-end;gap:6px;align-items:center">'+act+'</div></div>';
 }
 function gatherCreds(box){ const its=[]; box.querySelectorAll(".cr").forEach(inp=>{ const cr=parseCred(inp.value); if(cr) its.push({name:inp.dataset.name,login:cr.login,password:cr.password}); }); return its; }
 async function issueItems(items){ try{ const res=await api("/api/replace",{method:"POST",body:JSON.stringify({items})});
   toast("В очередь на замену: "+res.done.length+(res.bad.length?", пропущено: "+res.bad.length:"")); refresh(); }catch(e){ toast(e.message); } }
+function cssq(s){ return String(s).replace(/["\\]/g,"\\$&"); }
 function wireDetRows(box){
-  box.querySelectorAll("[data-give]").forEach(b=>b.onclick=async()=>{ const inp=b.closest("[style]").parentNode.querySelector(".cr")||document.querySelector('.cr[data-name="'+cssq(b.dataset.give)+'"]');
+  box.querySelectorAll("[data-give]").forEach(b=>b.onclick=async()=>{ const inp=document.querySelector('.cr[data-name="'+cssq(b.dataset.give)+'"]');
     const cr=inp&&parseCred(inp.value); if(!cr) return toast("Впишите логин:пароль"); b.disabled=true; await issueItems([{name:b.dataset.give,login:cr.login,password:cr.password}]); });
   box.querySelectorAll("[data-retry]").forEach(b=>b.onclick=async()=>{ b.disabled=true; try{ const r=await api("/api/retry",{method:"POST",body:JSON.stringify({names:[b.dataset.retry]})}); toast(r.retried.length?"Повтор запущен":"Нечего повторять"); refresh(); }catch(e){ toast(e.message); b.disabled=false; } });
   box.querySelectorAll("[data-del]").forEach(b=>b.onclick=async()=>{ if(!confirm("Удалить заявку «"+b.dataset.del+"»?")) return; b.disabled=true; try{ const r=await api("/api/request/delete",{method:"POST",body:JSON.stringify({names:[b.dataset.del]})}); toast((r.deleted.length+r.cancelled.length)?"Заявка удалена":"Не удалось"); refresh(); }catch(e){ toast(e.message); b.disabled=false; } });
+  box.querySelectorAll("[data-copy]").forEach(b=>b.onclick=()=>{ try{ navigator.clipboard.writeText(b.dataset.copy); }catch(e){} toast("Скопировано"); });
 }
-function cssq(s){ return String(s).replace(/["\\]/g,"\\$&"); }
+// подпись под именем: локальный профиль / облако · папка / нет профиля
 async function loadDetStatus(names,box){
-  await ensureFolders();
   let data; try{ data=await api("/api/profiles/status",{method:"POST",body:JSON.stringify({names})}); }catch(e){ return; }
   const items=data.items||{};
-  box.querySelectorAll("[data-fld]").forEach(el=>{ const st=items[el.dataset.fld]; if(!el.textContent.trim()&&st&&st.folder) el.textContent=st.folder; });
-  box.querySelectorAll("[data-stat]").forEach(el=>{ const st=items[el.dataset.stat]; if(!st) return;
-    let warn="";
-    if(st.exists===false) warn='<span class="chip" style="background:#fdecec;color:#c23b3b;padding:2px 8px;font-size:11px">нет профиля</span>';
-    else{ if(st.proxy===false) warn+='<span class="chip" style="background:#fdecec;color:#c23b3b;padding:2px 8px;font-size:11px">нет прокси</span> ';
-      if(!st.folder) warn+='<span class="lnk" data-folder="'+esc(el.dataset.stat)+'" style="font-size:11px">в папку…</span>'; }
-    if(warn) el.insertAdjacentHTML("afterbegin",'<span style="display:inline-flex;gap:5px;align-items:center;margin-right:auto">'+warn+'</span>'); });
-  box.querySelectorAll("[data-folder]").forEach(b=>b.onclick=()=>pickFolder(b));
+  box.querySelectorAll("[data-fld]").forEach(el=>{ const st=items[el.dataset.fld]; if(!st) return;
+    el.textContent = st.exists===false?"нет профиля" : (st.folder?("облако · "+st.folder):"локальный профиль"); });
 }
-async function pickFolder(btn){ const name=btn.dataset.folder; let folders=PFOLDERS||[];
-  if(!folders.length){ await ensureFolders(); folders=FOLDERS; }
-  if(!folders.length) return toast("Нет папок — создайте в Undetectable");
-  const g=prompt("Папка для «"+name+"» (из: "+folders.join(", ")+")", folders[0]); if(!g) return;
-  try{ const r=await api("/api/profiles/assign_folder",{method:"POST",body:JSON.stringify({names:[name],group:g})}); toast(r.assigned.length?"Папка назначена":"Не удалось"); refresh(); }catch(e){ toast(e.message); } }
 function parseCred(s){ s=(s||"").trim(); if(!s) return null; let login,password;
   if(s.includes(":")){ const i=s.indexOf(":"); login=s.slice(0,i).trim(); password=s.slice(i+1).trim(); }
   else{ const p=s.split(/\s+/); login=p[0]; password=p.slice(1).join(" "); }

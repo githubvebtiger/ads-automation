@@ -133,7 +133,7 @@ class NickBody(BaseModel):
     nick: str = ""                  # его ник в антике (пусто = сбросить к @username)
 
 
-def _acc_view(a: dict, names: dict | None = None) -> dict:
+def _acc_view(a: dict, names: dict | None = None, req: dict | None = None) -> dict:
     st = a.get("status")
     chat = str(a.get("requested_chat") or "")
     by = a.get("requested_by") or ""
@@ -151,6 +151,7 @@ def _acc_view(a: dict, names: dict | None = None) -> dict:
         "login": a.get("vk_login") or "",
         "password": a.get("vk_password") or "",
         "proxy": a.get("proxy") or "",
+        "requested_at": (req or {}).get(a.get("name")) or "",   # для группировки в тикеты
     }
 
 
@@ -296,7 +297,8 @@ def api_accounts(u: dict = Depends(require("admin", "issuer"))):
     with db.connect() as conn:
         accs = db.list_accounts(conn)
         names = db.list_names(conn)
-    return {"items": [_acc_view(a, names) for a in accs]}
+        req = db.latest_requested_at(conn)
+    return {"items": [_acc_view(a, names, req) for a in accs]}
 
 
 @app.get("/api/replacements")

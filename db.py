@@ -486,6 +486,15 @@ def replacements_for(conn, name: str) -> list[dict]:
         "SELECT * FROM replacements WHERE name=? ORDER BY id DESC", (name,)).fetchall()]
 
 
+def latest_requested_at(conn) -> dict:
+    """{имя: время последней заявки} из журнала — для группировки аккаунтов в
+    «тикеты» (пачки заявок, созданные вместе)."""
+    rows = conn.execute(
+        "SELECT name, MAX(requested_at) AS ra FROM replacements "
+        "WHERE requested_at IS NOT NULL GROUP BY name").fetchall()
+    return {r["name"]: r["ra"] for r in rows}
+
+
 def count_fulfilled_since(conn, since_iso: str) -> int:
     """Сколько замен ВЫДАНО (креды вписаны) начиная с since_iso — по fulfilled_at,
     независимо от итога входа. Именно момент выдачи, а не завершения логина."""
