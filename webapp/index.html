@@ -38,9 +38,12 @@
   .btn:disabled { opacity:.5; cursor:default; }
   .f { padding:9px 13px; border:1px solid var(--line); border-radius:var(--r); font-size:13px; background:var(--soft); color:var(--text); }
   .f:focus { border-color:var(--text); background:#fff; box-shadow:0 0 0 3px rgba(91,75,224,.1); }
-  .chip { display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:var(--r);
-          font-size:12px; font-weight:600; white-space:nowrap; }
+  .chip { display:inline-flex; align-items:center; gap:6px; padding:4px 9px; border-radius:var(--r);
+          font-size:11.5px; font-weight:600; white-space:nowrap; }
+  .chip.lg { gap:7px; padding:5px 11px; font-size:12.5px; }
   .chip .dot { width:6px; height:6px; border-radius:50%; flex:none; }
+  .emprow:hover { background:#f6f6f8; }
+  .drow:hover { background:#fbfbfc; }
   .avatar { border-radius:50%; background:var(--accent-bg); color:var(--text); font-weight:700;
             display:flex; align-items:center; justify-content:center; flex:none; }
   .lnk { color:var(--accent); cursor:pointer; } .lnk:hover { text-decoration:underline; }
@@ -104,8 +107,8 @@ function bucket(a){
   if(a.cls==="ok") return "ready";
   if(a.cls==="deleted"||a.status==="cancelled") return "cancelled";
   return "progress"; }
-function stChip(a){ const k=bucket(a), c=STCOL[k];
-  return '<span class="chip" style="background:'+c.bg+';color:'+c.fg+'"><span class="dot" style="background:'+c.dot+'"></span>'+esc(a.label||GRP[k])+'</span>'; }
+function stChip(a,lg){ const k=bucket(a), c=STCOL[k];
+  return '<span class="chip'+(lg?" lg":"")+'" style="background:'+c.bg+';color:'+c.fg+'"><span class="dot" style="background:'+c.dot+'"></span>'+esc(a.label||GRP[k])+'</span>'; }
 
 // --- данные ------------------------------------------------------------------
 async function loadAccounts(force){ if(force||!CACHE.accounts){ CACHE.accounts=(await api("/api/accounts")).items; CACHE.at=Date.now(); } ACC=CACHE.accounts; return ACC; }
@@ -180,7 +183,7 @@ function drawEmpList(list){
 }
 function empRow(p){ const sel=p.chat===PERSON, open=p.c.req+p.c.prob;
   const nick=rosterNick(p.chat);
-  return '<div data-emp="'+esc(p.chat)+'" style="display:flex;align-items:center;gap:11px;padding:10px 12px;border-radius:10px;cursor:pointer;'+(sel?"background:var(--accent-bg)":"")+'">'+
+  return '<div data-emp="'+esc(p.chat)+'" class="emprow" style="display:flex;align-items:center;gap:11px;padding:10px 12px;border-radius:10px;cursor:pointer;'+(sel?"background:var(--accent-bg)":"")+'">'+
     '<div class="avatar" style="width:36px;height:36px;font-size:14px">'+esc((p.name[0]||"?").toUpperCase())+'</div>'+
     '<div style="flex:1;overflow:hidden"><div style="font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(p.name)+'</div>'+
     (nick?'<div style="font-size:12px;color:var(--muted)">@'+esc(nick)+'</div>':'')+'</div>'+
@@ -237,7 +240,7 @@ function ticketChip(tk){ const on=tk.key===SELTICKET, n=tk.items.length;
   const dot=tk.open?(tk.items.some(a=>a.cls==="problem")?"#e35555":"#e9a13b"):"#4cae6e";
   return '<div data-tk="'+esc(tk.key)+'" style="flex:none;min-width:150px;padding:9px 13px;border:1px solid '+(on?"var(--accent)":"var(--line)")+';border-radius:10px;cursor:pointer;background:'+(on?"var(--soft)":"#fff")+'">'+
     '<div style="display:flex;align-items:center;gap:8px"><span class="mono" style="font-size:11.5px;color:var(--muted)">'+esc(ago(tk.at)||"давно")+'</span><span style="width:7px;height:7px;border-radius:50%;background:'+dot+'"></span></div>'+
-    '<div style="font-size:13px;font-weight:700;white-space:nowrap;margin-top:3px">'+n+' '+plural(n,"аккаунт","аккаунта","аккаунтов")+'</div>'+
+    '<div style="font-size:13px;font-weight:700;white-space:nowrap;margin-top:3px">'+n+' '+plural(n,"аккаунт","аккаунта","аккаунтов")+' на замену</div>'+
     '<div style="font-size:11.5px;color:var(--muted);margin-top:1px">'+tk.done+'/'+n+' выдано</div></div>';
 }
 function drawDetBody(p,tickets){
@@ -252,7 +255,7 @@ function drawDetBody(p,tickets){
   const waitN=items.filter(a=>a.status==="requested"||a.cls==="problem").length;
   const toolbar='<div style="flex:none;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 24px;border-bottom:1px solid var(--line);background:#fff;flex-wrap:wrap">'+
     '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">'+tabs+searchField("iq",IQ,"поиск аккаунта","","width:200px;padding:8px 12px 8px 31px")+'</div>'+
-    '<div style="display:flex;align-items:center;gap:8px"><button class="btn" id="paste">Вставить пачку</button><button class="btn pri" id="giveAll">Выдать всё · '+waitN+'</button></div></div>';
+    '<div style="display:flex;align-items:center;gap:8px"><button class="btn" id="paste" style="border-color:var(--accent-line)">Вставить пачку</button><button class="btn pri" id="giveAll">Выдать всё · '+waitN+'</button></div></div>';
   const iq=IQ.trim().toLowerCase();
   let vis=items.filter(a=>{ const okT= ITAB==="waiting"?a.status==="requested" : ITAB==="problem"?a.cls==="problem" : ITAB==="ready"?a.cls==="ok" : true;
     return okT && (!iq || (a.name||"").toLowerCase().includes(iq)); });
@@ -275,15 +278,15 @@ function detRow(a){
   const b=bucket(a), editable=(b==="waiting"||b==="problem"||b==="progress");
   let cred;
   if(editable){ const pre=b==="problem"?esc((a.login||"")+((a.login||a.password)?":":"")+(a.password||"")):"";
-    cred='<input class="f cr" data-name="'+esc(a.name)+'" value="'+pre+'" placeholder="логин : пароль" style="width:100%;padding:8px 11px;font-family:var(--mono);font-size:12px">'; }
+    cred='<input class="f cr" data-name="'+esc(a.name)+'" value="'+pre+'" placeholder="логин : пароль" style="width:100%;padding:8px 11px;font-family:var(--mono);font-size:12px;border-color:#e4e4e9">'; }
   else if(b==="cancelled") cred='<span style="color:#c3c3cb">—</span>';
   else cred=(a.login||a.password)?'<span class="mono" style="font-size:12px;color:#8a8a94;word-break:break-all">'+esc(a.login||"")+':'+esc(a.password||"")+'</span>':'<span style="color:#c3c3cb">—</span>';
   let act="";
-  if(b==="waiting") act='<button class="btn sm pri" data-give="'+esc(a.name)+'">Выдать</button> <button class="btn sm ghost" data-del="'+esc(a.name)+'" title="Удалить заявку" style="width:30px;height:30px;padding:0;border:1px solid var(--line)">×</button>';
+  if(b==="waiting") act='<button class="btn sm pri" data-give="'+esc(a.name)+'" style="padding:7px 15px">Выдать</button> <button class="btn sm ghost" data-del="'+esc(a.name)+'" title="Удалить заявку" style="width:30px;height:30px;padding:0;border:1px solid var(--line);color:var(--faint)">×</button>';
   else if(b==="problem") act='<button class="btn sm pri" data-give="'+esc(a.name)+'">Заменить</button> <button class="btn sm" data-retry="'+esc(a.name)+'">Повтор</button>';
   else if(b==="progress") act='<button class="btn sm" data-give="'+esc(a.name)+'">Заменить</button>';
   else if(b==="ready") act='<a class="lnk" data-copy="'+esc((a.login||"")+":"+(a.password||""))+'" style="font-size:12px;color:var(--muted)">копир.</a>';
-  return '<div style="display:grid;grid-template-columns:1.6fr 0.9fr 1.8fr 116px;gap:14px;align-items:center;padding:10px 24px;border-bottom:1px solid var(--line2)">'+
+  return '<div class="drow" style="display:grid;grid-template-columns:1.6fr 0.9fr 1.8fr 116px;gap:14px;align-items:center;padding:10px 24px;border-bottom:1px solid var(--line2)">'+
     '<div style="min-width:0"><div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(a.name)+'</div>'+
       '<div data-fld="'+esc(a.name)+'" style="font-size:11px;color:var(--faint);margin-top:1px">'+esc(a.folder||"")+'</div></div>'+
     '<div>'+stChip(a)+'</div>'+
@@ -348,7 +351,7 @@ function drawAcc(){
     return '<div style="'+headStyle+';border-top:1px solid var(--line2);box-shadow:inset 3px 0 0 '+accent+'">'+
       '<div><input type="checkbox" data-sel="'+esc(a.name)+'" '+(on?"checked":"")+' style="width:16px;height:16px;accent-color:var(--accent);cursor:pointer"></div>'+
       '<div style="font-size:14px;font-weight:600;word-break:break-all">'+esc(a.name)+'</div>'+
-      '<div>'+stChip(a)+'</div>'+
+      '<div>'+stChip(a,true)+'</div>'+
       '<div>'+(a.requested_by?'<span class="lnk" data-emp="'+esc(a.requested_chat)+'" style="font-size:13.5px;font-weight:600">'+esc(a.requested_by)+'</span>':'<span class="muted">—</span>')+'</div>'+
       '<div style="font-size:13px;color:var(--muted)">'+esc(ago(a.updated_at))+'</div>'+
       '<div style="display:flex;justify-content:flex-end">'+(a.cls==="problem"?'<button class="btn sm" data-retry1="'+esc(a.name)+'">Повторить</button>':"")+'</div></div>'; }).join("");
