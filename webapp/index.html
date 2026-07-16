@@ -5,915 +5,435 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Замены аккаунтов</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
   :root {
-    --bg: #f6f7f9; --surface: #ffffff; --sidebar: #fbfbfd;
-    --text: #17181b; --muted: #656a72; --faint: #767b83; --line: #eceef1;
-    --accent: #5b5bd6; --accent-hover: #4a4ac2; --accent-bg: #eeeefb; --accent-line: #d6d6f5;
-    --ok: #12805c; --ok-bg: #e7f6ef;
-    --warn: #9a6700; --warn-bg: #fdf4e3;
-    --danger: #c0362c; --danger-bg: #fdeceb;
-    --hover: #f4f5f7; --chip-neutral: #f0f1f3;
-    --r: 8px;
-    /* шкала отступов — единый ритм вместо разрозненных значений */
-    --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px;
-    /* размеры шрифта — ~4 ступени + крупный для метрик */
-    --fs-xs: 11.5px; --fs-sm: 13px; --fs-md: 14px; --fs-lg: 16px; --fs-xl: 22px;
+    --accent:#5b4be0; --accent-hover:#4a3ad0; --accent-bg:#f0edff; --accent-line:#ddd6ff; --accent-ink:#4535c9;
+    --bg:#f5f5f7; --surface:#ffffff; --soft:#fbfbfc; --line:#ececef; --line2:#f4f4f6;
+    --text:#1c1c22; --muted:#9b9ba6; --faint:#b4b4bf; --sub:#63636e;
+    --r:10px; --mono:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace;
   }
-  .t-ok { color: var(--ok); } .t-warn { color: var(--warn); }
-  .t-danger { color: var(--danger); } .t-muted { color: var(--muted); }
-  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; }
-  body { font: 14px/1.45 -apple-system, system-ui, "Segoe UI", Roboto, Arial, sans-serif;
-         background: var(--bg); color: var(--text); -webkit-font-smoothing: antialiased; }
-  svg { display: block; }
-  .app { display: flex; min-height: 100vh; }
-
-  .side { width: 212px; flex-shrink: 0; background: var(--sidebar); border-right: 1px solid var(--line);
-          display: flex; flex-direction: column; padding: 12px 10px; }
-  .brand { display: flex; align-items: center; gap: 9px; padding: 6px 8px 14px; }
-  .logo { width: 26px; height: 26px; border-radius: 7px; background: var(--accent); color: #fff;
-          display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 14px; }
-  .brand b { font-weight: 600; font-size: 14px; }
-  .nav { display: flex; flex-direction: column; gap: 2px; }
-  .nav a { display: flex; align-items: center; gap: 10px; padding: 8px 9px; border-radius: var(--r);
-           color: var(--muted); cursor: pointer; font-size: 13.5px; user-select: none; }
-  .nav a:hover { background: var(--hover); color: var(--text); }
-  .nav a.on { background: var(--accent-bg); color: var(--accent); font-weight: 500; }
-  .nav a .cnt { margin-left: auto; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 10px;
-                background: var(--danger-bg); color: var(--danger); }
-  .side .foot { margin-top: auto; padding: 8px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--muted); }
-  .side .foot a { color: var(--accent); text-decoration: none; cursor: pointer; }
-
-  .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-  .top { display: flex; align-items: center; gap: var(--s3); padding: var(--s3) var(--s5); border-bottom: 1px solid var(--line);
-         background: var(--surface); }
-  .top h1 { font-size: var(--fs-lg); font-weight: 600; margin: 0; }
-  .search { flex: 1; max-width: 340px; display: flex; align-items: center; gap: 7px; color: var(--faint);
-            border: 1px solid var(--line); border-radius: var(--r); padding: 0 10px; height: 34px; }
-  .search input { border: 0; outline: 0; background: none; font: inherit; font-size: 13.5px; width: 100%; color: var(--text); }
-  .spacer { flex: 1; }
-  .content { padding: var(--s4) var(--s5) 40px; overflow-x: auto; max-width: 1400px; }  /* десктоп: не растягивать на всю ширину */
-
-  .btn { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); background: var(--surface);
-         color: var(--text); border-radius: var(--r); padding: 7px 12px; font: inherit; font-size: 13.5px;
-         font-weight: 500; cursor: pointer; white-space: nowrap; }
-  .btn:hover { background: var(--hover); }
-  .btn.pri { background: var(--accent); border-color: var(--accent); color: #fff; }
-  .btn.pri:hover { background: var(--accent-hover); }
-  .btn.sm { padding: 5px 10px; font-size: 13px; }
-  .btn.dgr { color: var(--danger); }
-  .btn:disabled { opacity: .5; cursor: default; }
-  .btn.link { border: 0; background: none; color: var(--muted); padding: 6px 8px; }
-  .btn.link:hover { color: var(--text); background: var(--hover); }
-
-  .views { display: flex; align-items: center; gap: 4px; margin-bottom: 12px; flex-wrap: wrap; }
-  .view { display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 16px;
-          color: var(--muted); cursor: pointer; font-size: 13px; user-select: none; }
-  .view:hover { background: var(--hover); }
-  .view.on { background: var(--accent-bg); color: var(--accent); font-weight: 500; }
-  .view .n { font-size: 11px; opacity: .8; }
-
-  .bulk { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; padding: 7px 12px;
-          background: var(--accent-bg); border-radius: var(--r); color: var(--accent); font-size: 13.5px; }
-  .bulk b { font-weight: 600; }
-  .bulk .btn { background: transparent; border-color: var(--accent-line); color: var(--accent); }
-  .bulk .btn:hover { background: #fff; }
-
-  table.tbl { width: auto; min-width: 0; max-width: 100%; border-collapse: collapse; background: var(--surface);
-              border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }  /* по контенту: строки плотные, без пустот */
-  table.tbl.full { width: 100%; max-width: 1180px; }    /* реестр/история — таблица во всю колонку (читаемая ширина) */
-  table.tbl.full td.nm { width: 100%; }                 /* профиль тянется, мета+действие в кластере справа */
-  /* форма выдачи: заявка | логин:пароль | галочка */
-  table.givework { width: 100%; }
-  .givework td { padding: 6px 10px; }
-  .givework td.nm { width: 1%; white-space: nowrap; }   /* профиль по содержимому, поле забирает остаток */
-  .givework .cr { width: 100%; }
-  .givework .chk { width: 34px; text-align: center; }
-  .tbl thead th { text-align: left; font-size: 11.5px; font-weight: 500; color: var(--faint);
-                  padding: 9px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
-  .tbl tbody td { padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: middle; }
-  .tbl tbody tr:last-child td { border-bottom: 0; }
-  .tbl tbody tr:hover { background: var(--hover); }
-  .tbl tbody tr.sel { background: var(--accent-bg); }
-  .tbl tbody tr[data-open] { cursor: pointer; }        /* вся строка открывает историю */
-  .tbl .nm { font-weight: 500; white-space: nowrap; }
-  .tbl .cbx { width: 22px; cursor: pointer; color: var(--faint); }
-  .tbl .cbx.on { color: var(--accent); }
-  .tbl .act { text-align: right; white-space: nowrap; }
-  .tbl .sub { color: var(--faint); }
-  /* таблица аккаунтов сотрудника: колонки по контенту, «состояние» забирает остаток */
-  table.ptbl { width: 100%; }
-  .ptbl td, .ptbl th { padding: 7px 10px; vertical-align: middle; }
-  .ptbl .nm, .ptbl .need, .ptbl .cred, .ptbl .act { width: 1%; white-space: nowrap; }
-  .ptbl .cred { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--fs-xs); }
-  .ptbl .stcell { width: 100%; }
-  .ptbl .pstat { display: inline-flex; gap: 4px; flex-wrap: wrap; align-items: center; }
-  table.givetbl { width: 100%; min-width: 0; table-layout: fixed; }
-  .givetbl td:first-child, .givetbl th:first-child { width: 42%; }
-  .givetbl .nm { white-space: normal; word-break: break-all; }
-  .givetbl td { padding: 6px 8px; }
-
-  .chip { display: inline-flex; align-items: center; gap: 5px; font-size: var(--fs-xs); padding: 2px 9px;
-          border-radius: 12px; white-space: nowrap; font-weight: 500; }
-  .chip.ok { background: var(--ok-bg); color: var(--ok); }
-  .chip.problem { background: var(--danger-bg); color: var(--danger); }
-  .chip.warn { background: var(--warn-bg); color: var(--warn); }
-  .chip.wait { background: var(--chip-neutral); color: var(--muted); }
-  .chip.deleted { background: none; color: var(--faint); padding-left: 0; }  /* терминальный — без пилюли, тише */
-  .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
-
-  input.f, textarea.f, select.f { width: 100%; padding: 8px 10px; border: 1px solid var(--line);
-    border-radius: var(--r); background: var(--surface); color: var(--text); font: inherit; font-size: 13.5px; }
-  input.f:focus, textarea.f:focus, select.f:focus { outline: none; border-color: var(--accent); }
-  textarea.f { min-height: 92px; resize: vertical; }
-
-  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: var(--s3) var(--s4); margin-bottom: var(--s3); max-width: 760px; }
-  .h2 { font-size: var(--fs-sm); color: var(--muted); font-weight: 500; margin: var(--s5) 2px var(--s3); }
-  .h2:first-child { margin-top: 2px; }
-  .metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--s3); margin-bottom: var(--s2); }
-  .metric { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: var(--s3) var(--s4); }
-  .metric .n { font-size: var(--fs-xl); font-weight: 600; }
-  .metric .l { font-size: var(--fs-xs); color: var(--muted); margin-top: 2px; }
-  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s4); align-items: start; }
-  @media (max-width: 820px) { .grid2 { grid-template-columns: 1fr; } }
-  /* спокойная строка-сводка над списками (вместо цветных карточек) */
-  .summary { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s4); align-items: baseline;
-             color: var(--muted); font-size: var(--fs-sm); margin: 0 2px var(--s4); }
-  .summary b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
-  .sub { color: var(--muted); }                 /* единый приглушённый текст-подпись */
-  .lnk { color: var(--accent); cursor: pointer; }   /* кликабельное имя сотрудника → дровер */
-  .lnk:hover { text-decoration: underline; }
-  .empty { color: var(--muted); text-align: center; padding: 40px 14px; }
-  .empty .big { font-size: var(--fs-md); color: var(--text); font-weight: 500; margin-bottom: 4px; }
-
-  .over { position: fixed; inset: 0; background: rgba(20,22,26,.32); display: flex; justify-content: flex-end; z-index: 40; }
-  .panel { width: 440px; max-width: 92vw; background: var(--surface); height: 100%; overflow-y: auto;
-           padding: 18px 20px; box-shadow: -8px 0 24px rgba(0,0,0,.08); }
-  .panel h3 { margin: 0 0 4px; font-size: 16px; font-weight: 600; }
-  .panel .close { float: right; }
-
-  .toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: 22px; background: #17181b; color: #fff;
-    padding: 10px 16px; border-radius: 9px; font-size: 13.5px; opacity: 0; transition: .18s; pointer-events: none; z-index: 60; max-width: 90%; }
-  .toast.show { opacity: .97; }
-
-  @media (max-width: 820px) {
-    .app { flex-direction: column; }
-    .side { width: auto; flex-direction: row; align-items: center; padding: 8px; overflow-x: auto; }
-    .brand { padding: 4px 8px; } .brand b { display: none; }
-    .nav { flex-direction: row; } .nav a .cnt { margin-left: 6px; }
-    .side .foot { display: none; }
-    .metrics { grid-template-columns: repeat(2, 1fr); }
-  }
+  * { box-sizing:border-box; }
+  html,body { margin:0; padding:0; height:100%; }
+  body { font-family:'Manrope',system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; color:var(--text);
+         background:var(--bg); -webkit-font-smoothing:antialiased; font-size:14px; }
+  a { color:var(--accent); text-decoration:none; } a:hover { color:var(--accent-hover); }
+  input,button,textarea,select { font-family:inherit; }
+  input::placeholder,textarea::placeholder { color:var(--faint); }
+  input:focus,textarea:focus,select:focus { outline:none; }
+  ::-webkit-scrollbar { width:10px; height:10px; }
+  ::-webkit-scrollbar-thumb { background:#dcdce2; border-radius:20px; border:3px solid var(--bg); }
+  .mono { font-family:var(--mono); }
+  .btn { display:inline-flex; align-items:center; gap:7px; padding:8px 15px; border:1px solid var(--line);
+         border-radius:var(--r); background:var(--surface); color:var(--text); font-size:13px; font-weight:700;
+         cursor:pointer; white-space:nowrap; }
+  .btn:hover { background:var(--soft); }
+  .btn.pri { background:var(--accent); border-color:transparent; color:#fff; }
+  .btn.pri:hover { background:var(--accent-hover); }
+  .btn.sm { padding:7px 13px; font-size:12px; }
+  .btn.ghost { border:none; background:transparent; }
+  .btn.dgr:hover { border-color:#e35555; color:#c23b3b; background:#fdecec; }
+  .btn:disabled { opacity:.5; cursor:default; }
+  .f { padding:9px 13px; border:1px solid var(--line); border-radius:var(--r); font-size:13px; background:var(--soft); color:var(--text); }
+  .f:focus { border-color:var(--text); background:#fff; box-shadow:0 0 0 3px rgba(91,75,224,.1); }
+  .chip { display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:var(--r);
+          font-size:12px; font-weight:600; white-space:nowrap; }
+  .chip .dot { width:6px; height:6px; border-radius:50%; flex:none; }
+  .avatar { border-radius:50%; background:var(--accent-bg); color:var(--text); font-weight:700;
+            display:flex; align-items:center; justify-content:center; flex:none; }
+  .lnk { color:var(--accent); cursor:pointer; } .lnk:hover { text-decoration:underline; }
+  .muted { color:var(--muted); }
+  .toast { position:fixed; bottom:26px; left:50%; transform:translateX(-50%); z-index:50; display:flex;
+           align-items:center; gap:10px; padding:12px 18px; background:#1c1c22; color:#fff; border-radius:var(--r);
+           box-shadow:0 10px 30px rgba(0,0,0,.22); font-size:13.5px; font-weight:600; opacity:0; transition:.18s; pointer-events:none; }
+  .toast.show { opacity:.98; }
+  .over { position:fixed; inset:0; z-index:60; background:rgba(20,18,17,.4); display:flex; align-items:center; justify-content:center; padding:24px; }
+  .modal { width:560px; max-width:100%; max-height:86vh; display:flex; flex-direction:column; background:#fff;
+           border-radius:var(--r); overflow:hidden; box-shadow:0 24px 60px rgba(0,0,0,.28); }
+  .empty { padding:44px; text-align:center; color:var(--muted); font-size:13.5px; }
+  .seg { display:inline-flex; gap:4px; padding:4px; background:#f6f6f8; border-radius:var(--r); }
+  .seg button { display:inline-flex; align-items:center; gap:8px; padding:8px 14px; border:none; border-radius:8px;
+                font-size:13px; font-weight:600; cursor:pointer; background:transparent; color:var(--sub); }
+  .seg button.on { background:var(--accent-bg); color:var(--accent-ink); }
+  .seg .n { min-width:18px; padding:0 5px; border-radius:10px; font-size:11px; font-weight:700; background:var(--line); color:var(--muted); text-align:center; }
+  .seg button.on .n { background:var(--accent); color:#fff; }
 </style>
 </head>
 <body>
 <div id="root"><div class="empty">Загрузка…</div></div>
 <div class="toast" id="toast"></div>
-
 <script>
 const tg = window.Telegram && window.Telegram.WebApp;
-let ME = null, SECTION = null, ACC = [], SEL = new Set(), VIEW = "all", Q = "", PERSON = null;
-const ROLE_NAME = { admin: "Админ", issuer: "Выдающий", user: "Сотрудник" };
-// Общий кэш аккаунтов — один источник для всех разделов (без повторных запросов).
-let CACHE = { accounts: null, at: 0 };
-async function loadAccounts(force) {
-  if (force || !CACHE.accounts) { CACHE.accounts = (await api("/api/accounts")).items; CACHE.at = Date.now(); }
-  ACC = CACHE.accounts;
-  updateBadge();
-  return ACC;
-}
-async function refresh() { await loadAccounts(true); go(); }   // сброс кэша + перерисовать раздел
-function updateBadge() {
-  const items = CACHE.accounts || [];
-  const n = items.filter(a => a.status === "requested" || a.cls === "problem").length;
-  const el = document.querySelector('[data-cnt="people"]');
-  if (el) { el.textContent = n; el.style.display = n ? "inline" : "none"; }
-}
-function sinceCache() { return CACHE.at ? "обновлено " + ago(new Date(CACHE.at).toISOString()) : "обновить"; }
+let ME=null, SECTION="employees", ACC=[], PERSON=null;
+let EMPQ="", ITAB="all", IQ="", PMODE="own";           // own | all (профили папок)
+let ACCTAB="all", ACCQ="", ASEL=new Set();
+let CACHE={accounts:null, at:0}, ROSTER=null, FOLDERS=null, PFOLDERS=null, NICK={chat:null,nick:"",def:""};
+const ROLE_NAME={admin:"Админ", issuer:"Выдающий", user:"Сотрудник"};
 
-const ICO = {
-  inbox: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
-  list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
-  chart: '<path d="M18 20V10M12 20V4M6 20v-6"/>',
-  users: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>',
-  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/>',
-  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/>',
-  plus: '<path d="M12 5v14M5 12h14"/>',
-  refresh: '<path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>',
-  x: '<path d="M18 6 6 18M6 6l12 12"/>',
-  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
-  check: '<path d="M20 6 9 17l-5-5"/>',
-  filter: '<path d="M22 3H2l8 9.46V19l4 2v-8.54L22 3z"/>',
-  key: '<path d="M12.65 10A6 6 0 1 0 8 16l2 2 2-2 2 2 3-3-3-3z"/>',
-  logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5M21 12H9"/>',
-};
-function ic(n, s) { return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:' + (s || 18) + 'px;height:' + (s || 18) + 'px">' + (ICO[n] || "") + '</svg>'; }
+function esc(s){ return String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
+function ago(iso){ if(!iso) return ""; const t=Date.parse(iso); if(isNaN(t)) return "";
+  let s=(Date.now()-t)/1000; if(s<60) return "только что"; if(s<3600) return Math.floor(s/60)+" мин";
+  if(s<86400) return Math.floor(s/3600)+" ч"; return Math.floor(s/86400)+" дн"; }
+function plural(n,one,few,many){ const d=n%10,h=n%100;
+  if(d===1&&h!==11) return one; if(d>=2&&d<=4&&(h<12||h>14)) return few; return many; }
+function toast(m){ const t=document.getElementById("toast"); t.textContent=m; t.classList.add("show");
+  clearTimeout(t._h); t._h=setTimeout(()=>t.classList.remove("show"),2400); }
+async function api(path,opts){ opts=opts||{};
+  const h=Object.assign({"Content-Type":"application/json"}, opts.headers||{});
+  if(tg&&tg.initData) h["X-Telegram-Init-Data"]=tg.initData;
+  const r=await fetch(path,Object.assign({},opts,{headers:h}));
+  if(!r.ok){ let d="Ошибка "+r.status; try{ d=(await r.json()).detail||d; }catch(e){} throw new Error(d); }
+  return r.json(); }
 
-function toast(m) { const t = document.getElementById("toast"); t.textContent = m; t.classList.add("show");
-  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 2400); }
-function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
-// Русское склонение: plural(2, "проблема","проблемы","проблем") → "проблемы"
-function plural(n, one, few, many) {
-  const d = n % 10, h = n % 100;
-  if (d === 1 && h !== 11) return one;
-  if (d >= 2 && d <= 4 && (h < 12 || h > 14)) return few;
-  return many;
-}
-function ago(iso) { if (!iso) return ""; const t = Date.parse(iso); if (isNaN(t)) return "";
-  let s = (Date.now() - t) / 1000; if (s < 60) return "только что"; if (s < 3600) return Math.floor(s / 60) + " мин";
-  if (s < 86400) return Math.floor(s / 3600) + " ч"; return Math.floor(s / 86400) + " дн"; }
+// статус аккаунта → бакет+цвета (по нашим cls/status)
+const STCOL={ waiting:{bg:"#fdf3e3",fg:"#a86a12",dot:"#e9a13b"}, problem:{bg:"#fdecec",fg:"#c23b3b",dot:"#e35555"},
+  ready:{bg:"#eaf6ee",fg:"#2f7d4d",dot:"#4cae6e"}, progress:{bg:"#f0edff",fg:"#4535c9",dot:"#5b4be0"},
+  cancelled:{bg:"#f1f1f4",fg:"#8a8a94",dot:"#babac2"} };
+const GRP={ waiting:"Ждут выдачи", problem:"Проблемы", progress:"В работе", ready:"Выдано", cancelled:"Отменены" };
+const GORDER={ waiting:0, problem:1, progress:2, ready:3, cancelled:4 };
+function bucket(a){
+  if(a.status==="requested") return "waiting";
+  if(a.cls==="problem") return "problem";
+  if(a.cls==="ok") return "ready";
+  if(a.cls==="deleted"||a.status==="cancelled") return "cancelled";
+  return "progress"; }
+function stChip(a){ const k=bucket(a), c=STCOL[k];
+  return '<span class="chip" style="background:'+c.bg+';color:'+c.fg+'"><span class="dot" style="background:'+c.dot+'"></span>'+esc(a.label||GRP[k])+'</span>'; }
 
-async function api(path, opts) {
-  opts = opts || {};
-  const h = Object.assign({ "Content-Type": "application/json" }, opts.headers || {});
-  if (tg && tg.initData) h["X-Telegram-Init-Data"] = tg.initData;
-  const r = await fetch(path, Object.assign({}, opts, { headers: h }));
-  if (!r.ok) { let d = "Ошибка " + r.status; try { d = (await r.json()).detail || d; } catch (e) {} throw new Error(d); }
-  return r.json();
-}
-function chip(cls, label) { return '<span class="chip ' + (cls || "wait") + '"><span class="dot"></span>' + esc(label) + '</span>'; }
+// --- данные ------------------------------------------------------------------
+async function loadAccounts(force){ if(force||!CACHE.accounts){ CACHE.accounts=(await api("/api/accounts")).items; CACHE.at=Date.now(); } ACC=CACHE.accounts; return ACC; }
+async function refresh(){ await loadAccounts(true); go(); }
+async function ensureRoster(){ if(ROSTER) return ROSTER; try{ ROSTER=(await api("/api/employees_roster")).items||[]; }catch(e){ ROSTER=[]; } return ROSTER; }
+async function ensureFolders(){ if(FOLDERS) return FOLDERS; try{ FOLDERS=(await api("/api/folders")).folders||[]; }catch(e){ FOLDERS=[]; } return FOLDERS; }
+async function loadPersonFolders(names){ PFOLDERS=null; try{ PFOLDERS=(await api("/api/employee_folders",{method:"POST",body:JSON.stringify({names})})).folders||[]; }catch(e){ PFOLDERS=[]; } }
+function counts(rows){ return { total:rows.length, req:rows.filter(a=>a.status==="requested").length,
+  prob:rows.filter(a=>a.cls==="problem").length, ok:rows.filter(a=>a.cls==="ok").length }; }
+function peopleFromAcc(){ const g={};
+  ACC.forEach(a=>{ const k=a.requested_chat; if(!k) return;
+    (g[k]=g[k]||{chat:k, name:a.requested_by||("id "+k), rows:[]}).rows.push(a); });
+  return Object.values(g).map(p=>Object.assign(p,{c:counts(p.rows)})); }
+function people(){ const list=peopleFromAcc(); const have=new Set(list.map(p=>p.chat));
+  (ROSTER||[]).forEach(e=>{ if(!have.has(e.chat)) list.push({chat:e.chat, name:e.name, nick:"", rows:[], c:counts([])}); });
+  return list.sort((a,b)=>(b.c.req+b.c.prob)-(a.c.req+a.c.prob)||(a.name||"").localeCompare(b.name||"")); }
+function rosterNick(chat){ const e=(ROSTER||[]).find(x=>x.chat===chat); return e&&e.nick||""; }
 
-// --- каркас ------------------------------------------------------------------
-function sections() {
-  if (ME.role === "user") return [];
-  const s = [{ id: "people", label: "Сотрудники", icon: "user" },
-             { id: "accounts", label: "Аккаунты", icon: "list" },
-             { id: "stats", label: "Статистика", icon: "chart" }];
-  if (ME.role === "admin") s.push({ id: "roles", label: "Доступы", icon: "users" });
-  return s;
+// --- каркас (icon-рельс) -----------------------------------------------------
+const ICON={
+  employees:'<span style="width:18px;height:18px;display:inline-flex;align-items:flex-end;justify-content:center;position:relative"><span style="width:7px;height:7px;border-radius:50%;background:currentColor;position:absolute;top:0"></span><span style="width:15px;height:9px;border-radius:10px;background:currentColor"></span></span>',
+  accounts:'<span style="width:18px;height:18px;display:inline-flex;flex-direction:column;justify-content:center;gap:3px"><span style="height:2px;border-radius:2px;background:currentColor"></span><span style="height:2px;border-radius:2px;background:currentColor"></span><span style="height:2px;border-radius:2px;background:currentColor"></span></span>',
+  stats:'<span style="width:18px;height:18px;display:inline-flex;align-items:flex-end;gap:3px"><span style="width:3px;height:8px;border-radius:2px;background:currentColor"></span><span style="width:3px;height:15px;border-radius:2px;background:currentColor"></span><span style="width:3px;height:11px;border-radius:2px;background:currentColor"></span></span>',
+  access:'<span style="width:18px;height:18px;display:inline-flex;align-items:center;gap:2px"><span style="width:9px;height:9px;border:2px solid currentColor;border-radius:50%"></span><span style="width:7px;height:2px;border-radius:2px;background:currentColor;margin-left:-1px"></span></span>' };
+function railBtn(id,title){ const on=SECTION===id;
+  const style="position:relative;width:40px;height:40px;display:flex;align-items:center;justify-content:center;border-radius:10px;cursor:pointer;"+(on?"background:var(--accent-bg);color:var(--text)":"color:#8a8a94");
+  const badge=(id==="employees"&&window._openTotal)?'<span style="position:absolute;top:5px;right:9px;min-width:16px;height:16px;padding:0 4px;border-radius:10px;background:var(--accent);color:#fff;font-size:10px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;border:2px solid #fff">'+window._openTotal+'</span>':"";
+  return '<div data-sec="'+id+'" title="'+title+'" style="'+style+'">'+ICON[id]+badge+'</div>'; }
+function shell(inner){
+  const secs=[["employees","Сотрудники"],["accounts","Аккаунты"],["stats","Статистика"]];
+  if(ME.role==="admin") secs.push(["access","Доступы"]);
+  const rail='<aside style="width:64px;flex:none;background:#fff;border-right:1px solid var(--line);display:flex;flex-direction:column;align-items:center;padding:22px 0">'+
+    '<div style="width:34px;height:34px;border-radius:10px;background:var(--accent);display:flex;align-items:center;justify-content:center;box-shadow:0 4px 12px rgba(91,75,224,.32);margin-bottom:22px"><div style="width:15px;height:15px;border:2.5px solid #fff;border-radius:50%;border-right-color:transparent;transform:rotate(-45deg)"></div></div>'+
+    '<nav style="display:flex;flex-direction:column;gap:6px;align-items:center">'+secs.map(s=>railBtn(s[0],s[1])).join("")+'</nav>'+
+    '<div class="avatar" title="'+esc(meLabel())+' · '+ROLE_NAME[ME.role]+'" style="margin-top:auto;width:34px;height:34px;cursor:pointer" id="meAvatar">'+esc((meLabel()[0]||"?").toUpperCase())+'</div>'+
+    '</aside>';
+  document.getElementById("root").innerHTML='<div style="display:flex;height:100vh;overflow:hidden">'+rail+'<main style="flex:1;display:flex;flex-direction:column;overflow:hidden;min-width:0">'+inner+'</main></div>';
+  document.querySelectorAll("[data-sec]").forEach(e=>e.onclick=()=>{ SECTION=e.dataset.sec; go(); });
+  const av=document.getElementById("meAvatar"); if(av&&!(tg&&tg.initData)) av.onclick=()=>{ if(confirm("Выйти?")) location.href="/auth/logout"; };
 }
-function shell() {
-  const root = document.getElementById("root");
-  const secs = sections();
-  if (!SECTION || !secs.some(s => s.id === SECTION)) SECTION = secs[0].id;
-  const nav = secs.map(s => '<a data-sec="' + s.id + '" class="' + (SECTION === s.id ? "on" : "") + '">' + ic(s.icon) + '<span>' + s.label + '</span><span class="cnt" data-cnt="' + s.id + '" style="display:none"></span></a>').join("");
-  root.innerHTML =
-    '<div class="app"><div class="side">' +
-      '<div class="brand"><div class="logo">' + ic("refresh", 16) + '</div><b>Замены</b></div>' +
-      '<div class="nav">' + nav + '</div>' +
-      '<div class="foot">' + meLabel() + ' · ' + ROLE_NAME[ME.role] + logoutLink() + '</div>' +
-    '</div><div class="main">' +
-      '<div class="top"><h1 id="ttl"></h1>' +
-        '<div class="search" id="searchBox" style="display:none">' + ic("search", 16) + '<input id="q" aria-label="Поиск" placeholder="Поиск"></div>' +
-        '<div class="spacer"></div>' +
-        '<button class="btn link" id="refreshBtn" title="Обновить" style="font-size:12.5px"></button>' +
-        '<div id="topAct"></div></div>' +
-      '<div class="content" id="content"></div></div></div>';
-  root.querySelectorAll("[data-sec]").forEach(a => a.onclick = () => { SECTION = a.dataset.sec; PERSON = null; SEL.clear(); Q = ""; go(); });
-  const q = document.getElementById("q");
-  if (q) q.oninput = () => { Q = q.value.trim().toLowerCase(); if (SECTION === "accounts") drawAccounts(); else if (SECTION === "people" && !PERSON) drawPeopleList(); };
-  const rb = document.getElementById("refreshBtn"); if (rb) rb.onclick = refresh;
-}
-function meLabel() { return ME.name ? esc(ME.name) : (ME.username ? "@" + esc(ME.username) : "id " + esc(ME.chat_id)); }
-function logoutLink() { return (tg && tg.initData) ? "" : ' · <a onclick="location.href=\'/auth/logout\'" style="color:var(--accent);cursor:pointer">выйти</a>'; }
+function meLabel(){ return ME.name?ME.name:(ME.username?"@"+ME.username:"id "+ME.chat_id); }
 
-function go() {
-  shell();
-  document.getElementById("ttl").textContent = { people: "Сотрудники", accounts: "Аккаунты", stats: "Статистика", roles: "Доступы" }[SECTION];
-  const sb = document.getElementById("searchBox");
-  if (sb) sb.style.display = (SECTION === "accounts" || (SECTION === "people" && !PERSON)) ? "flex" : "none";
-  const q = document.getElementById("q"); if (q) q.value = Q;             // сохранить поиск через ре-рендер
-  const rbtn = document.getElementById("refreshBtn"); if (rbtn) rbtn.innerHTML = ic("refresh", 13) + " " + sinceCache();
-  const ta = document.getElementById("topAct");
-  ta.innerHTML =
-      (SECTION === "accounts")
-        ? '<button class="btn pri" id="repl">' + ic("plus", 15) + 'Заменить пачкой</button>'
-    : (SECTION === "people" && !PERSON)
-        ? '<button class="btn pri" id="order">' + ic("plus", 15) + 'Заказать замену</button>'
-    : "";
-  const rb = document.getElementById("repl"); if (rb) rb.onclick = openReplace;
-  const ob = document.getElementById("order"); if (ob) ob.onclick = openOrder;
-  if (SECTION === "people") renderPeople();
-  else if (SECTION === "accounts") renderAccounts();
-  else if (SECTION === "stats") renderStats();
-  else if (SECTION === "roles") renderRoles();
-  updateBadge();
+function go(){
+  if(SECTION==="employees") return renderEmployees();
+  if(SECTION==="accounts") return renderAccounts();
+  if(SECTION==="stats") return renderStats();
+  if(SECTION==="access") return renderAccess();
 }
 
-// --- Аккаунты (таблица) ------------------------------------------------------
-const VIEWS = [
-  { id: "all", label: "Все", f: () => true },
-  { id: "problem", label: "Проблемы", f: a => a.cls === "problem" },
-  { id: "wait", label: "В работе", f: a => a.cls === "wait" && a.status !== "requested" },
-  { id: "ok", label: "Готовы", f: a => a.cls === "ok" },
-  { id: "requested", label: "Ждут выдачи", f: a => a.status === "requested" },
-];
-async function renderAccounts() {
-  const c = document.getElementById("content");
-  c.innerHTML = '<div id="views" class="views"></div><div id="tbl"><div class="empty">Загрузка…</div></div>';
-  try { await loadAccounts(); } catch (e) { c.querySelector("#tbl").innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; return; }
-  SEL.clear();
-  drawAccounts();
+// --- ЭКРАН: Сотрудники (мастер-деталь) ---------------------------------------
+async function renderEmployees(){
+  shell('<div style="display:flex;height:100%;overflow:hidden"><div id="empcol" style="width:248px;flex:none;background:#fff;border-right:1px solid var(--line);display:flex;flex-direction:column"></div><div id="empdetail" style="flex:1;display:flex;flex-direction:column;overflow:hidden;min-width:0"></div></div>');
+  try{ await loadAccounts(); await ensureRoster(); }catch(e){ document.getElementById("empdetail").innerHTML='<div class="empty">'+esc(e.message)+'</div>'; return; }
+  const list=people();
+  window._openTotal=list.reduce((a,p)=>a+p.c.req+p.c.prob,0);
+  if(!PERSON||!list.some(p=>p.chat===PERSON)) PERSON=list[0]?list[0].chat:null;
+  drawEmpList(list); drawEmpDetail(list);
+  // обновить бейдж на рельсе
+  const rb=document.querySelector('[data-sec="employees"]'); if(rb&&!rb.querySelector("span[style*='top:5px']")&&window._openTotal){ /* перерисуется на следующем shell */ }
 }
-function filtered() {
-  const v = VIEWS.find(x => x.id === VIEW) || VIEWS[0];
-  return ACC.filter(v.f).filter(a => !Q ||
-    (a.name || "").toLowerCase().includes(Q) || (a.requested_by || "").toLowerCase().includes(Q));
+function drawEmpList(list){
+  const col=document.getElementById("empcol"); if(!col) return;
+  const openTotal=window._openTotal||0;
+  let l=list; const q=EMPQ.trim().toLowerCase();
+  if(q) l=list.filter(p=>((p.name||"")+" "+rosterNick(p.chat)).toLowerCase().includes(q));
+  col.innerHTML='<div style="padding:20px 18px 12px"><h1 style="margin:0 0 4px;font-size:19px;font-weight:800;letter-spacing:-.02em">Сотрудники</h1>'+
+    '<div style="font-size:12px;color:var(--muted);margin-bottom:13px">'+openTotal+' '+plural(openTotal,"открытая заявка","открытые заявки","открытых заявок")+'</div>'+
+    '<input class="f" id="empq" value="'+esc(EMPQ)+'" placeholder="поиск сотрудника" style="width:100%;padding:9px 13px"></div>'+
+    '<div style="flex:1;overflow-y:auto;padding:0 10px 16px;display:flex;flex-direction:column;gap:2px">'+
+    (l.length?l.map(empRow).join(""):'<div class="empty" style="padding:24px 14px">Никого не найдено.</div>')+'</div>';
+  const inp=col.querySelector("#empq"); inp.oninput=()=>{ EMPQ=inp.value; const s=inp.selectionStart; drawEmpList(list); const ni=document.getElementById("empq"); if(ni){ ni.focus(); ni.setSelectionRange(s,s); } };
+  col.querySelectorAll("[data-emp]").forEach(e=>e.onclick=()=>{ PERSON=e.dataset.emp; ITAB="all"; IQ=""; PMODE="own"; drawEmpList(list); drawEmpDetail(list); });
 }
-function drawAccounts() {
-  const c = document.getElementById("content"); if (!c || SECTION !== "accounts") return;
-  const vc = c.querySelector("#views");
-  vc.innerHTML = VIEWS.map(v => '<span class="view ' + (VIEW === v.id ? "on" : "") + '" data-v="' + v.id + '">' + v.label + ' <span class="n">' + ACC.filter(v.f).length + '</span></span>').join("");
-  vc.querySelectorAll("[data-v]").forEach(e => e.onclick = () => { VIEW = e.dataset.v; SEL.clear(); drawAccounts(); });
-  mountTable(c.querySelector("#tbl"), filtered(), refresh);
+function empRow(p){ const sel=p.chat===PERSON, open=p.c.req+p.c.prob;
+  const nick=rosterNick(p.chat);
+  return '<div data-emp="'+esc(p.chat)+'" style="display:flex;align-items:center;gap:11px;padding:10px 12px;border-radius:10px;cursor:pointer;'+(sel?"background:var(--accent-bg)":"")+'">'+
+    '<div class="avatar" style="width:36px;height:36px;font-size:14px">'+esc((p.name[0]||"?").toUpperCase())+'</div>'+
+    '<div style="flex:1;overflow:hidden"><div style="font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(p.name)+'</div>'+
+    (nick?'<div style="font-size:12px;color:var(--muted)">@'+esc(nick)+'</div>':'')+'</div>'+
+    (open?'<span style="min-width:22px;height:22px;padding:0 7px;border-radius:10px;background:#fdf3e3;color:#a86a12;font-size:12px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;flex:none">'+open+'</span>'
+        :'<span style="width:8px;height:8px;border-radius:50%;background:#cfe9d8;flex:none"></span>')+'</div>';
 }
-function cbxCell(on, name) {
-  return '<td class="cbx ' + (on ? "on" : "") + '" data-sel="' + esc(name) + '">' +
-    (on ? ic("check", 15) : '<span style="display:inline-block;width:14px;height:14px;border:1.5px solid var(--faint);border-radius:4px"></span>') + '</td>';
-}
-// Переиспользуемая таблица аккаунтов (вкладка «Аккаунты» и страница сотрудника).
-// reload() — как перечитать данные после действия (выдача/повтор/отмена).
-function mountTable(mount, rows, reload) {
-  const rr = () => mountTable(mount, rows, reload);
-  const allSel = rows.length && rows.every(a => SEL.has(a.name));
-  const bulk = SEL.size ? '<div class="bulk"><b>Выбрано: ' + SEL.size + '</b>' +
-    '<button class="btn sm" id="bRetry">' + ic("refresh", 14) + 'Повторить</button>' +
-    '<button class="btn sm dgr" id="bCancel">' + ic("x", 14) + 'Отменить</button>' +
-    '<span class="spacer"></span><button class="btn link" id="bClear">снять</button></div>' : "";
-  let body = rows.map(a => {
-    const on = SEL.has(a.name);
-    const act = a.cls === "problem" ? '<button class="btn sm" data-retry="' + esc(a.name) + '">Повторить</button>' : "";
-    return '<tr class="' + (on ? "sel" : "") + '" data-open="' + esc(a.name) + '">' + cbxCell(on, a.name) +
-      '<td class="nm">' + esc(a.name) + '</td><td>' + chip(a.cls, a.label) + '</td>' +
-      '<td class="sub">' + reqLink(a) + '</td>' +
-      '<td class="sub">' + esc(ago(a.updated_at)) + '</td>' +
-      '<td class="act">' + act + '</td></tr>';
-  }).join("");
-  if (!rows.length) body = '<tr><td colspan="6"><div class="empty">Ничего не найдено.</div></td></tr>';
-  mount.innerHTML = bulk + '<table class="tbl full"><thead><tr>' +
-    '<th class="cbx" id="selAll" style="cursor:pointer">' + (allSel ? ic("check", 15) : '<span style="display:inline-block;width:14px;height:14px;border:1.5px solid var(--faint);border-radius:4px"></span>') + '</th>' +
-    '<th>профиль</th><th>статус</th><th>заявитель</th><th>обновлён</th><th></th></tr></thead><tbody>' + body + '</tbody></table>';
-  if (SEL.size) {
-    mount.querySelector("#bRetry").onclick = () => bulkAction("/api/retry", "retried", "Повтор запущен", reload);
-    mount.querySelector("#bCancel").onclick = () => { if (confirm("Отменить заявки: " + SEL.size + "?")) bulkAction("/api/cancel", "cancelled", "Отменено", reload); };
-    mount.querySelector("#bClear").onclick = () => { SEL.clear(); rr(); };
-  }
-  const sa = mount.querySelector("#selAll");
-  if (sa) sa.onclick = () => { if (allSel) rows.forEach(a => SEL.delete(a.name)); else rows.forEach(a => SEL.add(a.name)); rr(); };
-  // клик по строке открывает историю; чекбокс и кнопки — свои действия (stopPropagation)
-  mount.querySelectorAll("[data-sel]").forEach(e => e.onclick = (ev) => { ev.stopPropagation(); const n = e.dataset.sel; SEL.has(n) ? SEL.delete(n) : SEL.add(n); rr(); });
-  mount.querySelectorAll("[data-retry]").forEach(e => e.onclick = (ev) => { ev.stopPropagation(); retry([e.dataset.retry], e, reload); });
-  mount.querySelectorAll("[data-person]").forEach(e => e.onclick = (ev) => { ev.stopPropagation(); SECTION = "people"; PERSON = e.dataset.person; SEL.clear(); Q = ""; go(); });
-  mount.querySelectorAll("tr[data-open]").forEach(e => e.onclick = () => openAccount(e.dataset.open));
-}
-
-// --- карточка аккаунта: история замен (дровер) -------------------------------
-function fmtDate(iso) { if (!iso) return ""; const t = Date.parse(iso); if (isNaN(t)) return "";
-  return new Date(t).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }); }
-function replCard(r, num) {
-  const res = (r.result === "logged_in" || r.result === "already_logged_in")
-    ? '<span class="chip ok"><span class="dot"></span>вошёл</span>'
-    : (r.result === "cancelled" ? '<span class="chip deleted">отменена</span>' : '<span class="chip wait"><span class="dot"></span>в процессе</span>');
-  const line = (label, val) => val ? '<div class="sub" style="margin:3px 0">' + label + ': ' + esc(val) + '</div>' : "";
-  return '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">' +
-    '<b>Замена #' + num + '</b>' + res + '</div>' +
-    line("запрошена", fmtDate(r.requested_at) + (r.requested_by ? " · от " + r.requested_by : "")) +
-    line("выданы креды", fmtDate(r.fulfilled_at)) +
-    line("завершена", fmtDate(r.finished_at)) + '</div>';
-}
-async function openAccount(name) {
-  const o = document.createElement("div"); o.className = "over";
-  o.innerHTML = '<div class="panel"><button class="btn link close" aria-label="Закрыть">' + ic("x", 16) + '</button>' +
-    '<h3>' + esc(name) + '</h3><div id="det" class="sub">Загрузка…</div></div>';
-  o.onclick = (e) => { if (e.target === o) o.remove(); };
-  o.querySelector(".close").onclick = () => o.remove();
-  document.body.appendChild(o);
-  let d; try { d = await api("/api/replacements?name=" + encodeURIComponent(name)); }
-  catch (e) { o.querySelector("#det").textContent = e.message; return; }
-  const acc = d.account;
-  let h = acc ? '<div style="margin:8px 0 18px">' + chip(acc.cls, acc.label) +
-    (acc.requested_by ? ' <span class="sub">· ' + esc(acc.requested_by) + '</span>' : "") + '</div>' : "";
-  h += '<div class="h2" style="margin-top:0">История замен</div>';
-  h += d.items.length ? d.items.map((r, i) => replCard(r, d.items.length - i)).join("")
-                      : '<div class="empty">Замен ещё не было.</div>';
-  o.querySelector("#det").innerHTML = h;
-}
-async function bulkAction(path, key, okmsg, reload) {
-  const names = [...SEL];
-  try { const res = await api(path, { method: "POST", body: JSON.stringify({ names }) });
-    const n = (res[key] || []).length;
-    const skipped = (res.skipped || []).length;   // /api/retry возвращает пропущенные (не в статусе проблемы)
-    toast(n ? okmsg + ": " + n + (skipped ? ", пропущено: " + skipped : "") : "Нет подходящих");
-    SEL.clear(); reload();
-  } catch (e) { toast(e.message); }
-}
-async function retry(names, btn, reload) {
-  if (btn) btn.disabled = true;
-  try { const res = await api("/api/retry", { method: "POST", body: JSON.stringify({ names }) });
-    if (res.retried.length) { toast("Повтор запущен: " + res.retried.join(", ")); (reload || refresh)(); }
-    else { toast("Нечего повторять"); if (btn) btn.disabled = false; }
-  } catch (e) { toast(e.message); if (btn) btn.disabled = false; }
-}
-
-// --- группировка по заявителю (для Инбокса и дровера сотрудника) --------------
-function counts(rows) {
-  return { total: rows.length, req: rows.filter(a => a.status === "requested").length,
-           prob: rows.filter(a => a.cls === "problem").length, ok: rows.filter(a => a.cls === "ok").length,
-           work: rows.filter(a => a.cls === "wait" && a.status !== "requested").length };
-}
-function people() {
-  const g = {};
-  ACC.forEach(a => { const k = a.requested_chat; if (!k) return;
-    (g[k] = g[k] || { chat: k, name: a.requested_by || ("id " + k), rows: [] }).rows.push(a); });
-  return Object.values(g).map(p => Object.assign(p, { c: counts(p.rows) }))
-    .sort((a, b) => (b.c.req + b.c.prob) - (a.c.req + a.c.prob) || a.name.localeCompare(b.name));
-}
-// Дровер истории сотрудника — по клику на имя в Инбоксе/Аккаунтах (отдельного раздела нет).
-async function renderPeople() {
-  const c = document.getElementById("content");
-  c.innerHTML = '<div class="empty">Загрузка…</div>';
-  try { await loadAccounts(); } catch (e) { c.innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; return; }
-  if (PERSON) return drawPerson();
-  c.innerHTML = '<div id="plist"></div>';
-  await ensureRoster();          // все сотрудники, в т.ч. без заявок
-  drawPeopleList();
-}
-// объединяет сотрудников с аккаунтами (people()) и ростер (роль user без заявок)
-function peopleWithRoster() {
-  const list = people();
-  const have = new Set(list.map(p => p.chat));
-  (ROSTER || []).forEach(e => {
-    if (!have.has(e.chat)) list.push({ chat: e.chat, name: e.name, rows: [],
-      c: { total: 0, req: 0, prob: 0, ok: 0, work: 0 } });
-  });
-  return list.sort((a, b) => (b.c.req + b.c.prob) - (a.c.req + a.c.prob) ||
-                             (a.name || "").localeCompare(b.name || ""));
-}
-function drawPeopleList() {
-  const c = document.getElementById("content"); if (!c || SECTION !== "people" || PERSON) return;
-  const box = c.querySelector("#plist"); if (!box) return;
-  let list = peopleWithRoster();
-  if (Q) list = list.filter(p => (p.name || "").toLowerCase().includes(Q));
-  if (!list.length) {
-    box.innerHTML = Q ? '<div class="empty">Никого не найдено по «' + esc(Q) + '».</div>'
-      : '<div class="empty"><div class="big">Пока нет сотрудников</div>Выдайте кому-нибудь доступ в разделе «Доступы».</div>';
-    return;
-  }
-  box.innerHTML = '<table class="tbl full"><thead><tr><th>сотрудник</th><th>ждут выдачи</th><th>проблемы</th><th>всего</th><th></th></tr></thead><tbody>' +
-    list.map(p => '<tr data-person="' + esc(p.chat) + '" style="cursor:pointer"><td class="nm">' + esc(p.name) + '</td>' +
-      '<td>' + (p.c.req ? '<span class="chip warn">' + p.c.req + '</span>' : '<span class="sub">—</span>') + '</td>' +
-      '<td>' + (p.c.prob ? '<span class="chip problem">' + p.c.prob + '</span>' : '<span class="sub">—</span>') + '</td>' +
-      '<td class="sub">' + p.c.total + '</td>' +
-      '<td class="act sub" style="font-size:18px">›</td></tr>').join("") + '</tbody></table>';
-  box.querySelectorAll("[data-person]").forEach(r => r.onclick = () => { PERSON = r.dataset.person; SEL.clear(); Q = ""; go(); });
-}
-let PMODE = "requests";                        // requests | all — режим таблицы сотрудника
-function drawPerson() {
-  const c = document.getElementById("content");
-  const p = peopleWithRoster().find(x => x.chat === PERSON);
-  if (!p) { PERSON = null; return renderPeople(); }
-  loadPersonFolders(p.rows.map(a => a.name));   // «его папки» для назначения
-  const stats = (p.c.req ? p.c.req + " " + plural(p.c.req, "ждёт", "ждут", "ждут") + " выдачи" : "нет заявок") +
-    (p.c.prob ? ' · <span class="t-danger">' + p.c.prob + " " + plural(p.c.prob, "проблема", "проблемы", "проблем") + '</span>' : "") +
-    ' · всего ' + p.c.total;
-  // одна компактная шапка: назад + имя/сводка/ник слева, переключатель справа
-  let h = '<div style="display:flex;align-items:center;gap:var(--s3);flex-wrap:wrap;margin-bottom:var(--s3)">' +
-    '<button class="btn sm" id="back">← Сотрудники</button>' +
-    '<div style="min-width:0">' +
-      '<div style="font-weight:600;font-size:var(--fs-md)">' + esc(p.name) + '</div>' +
-      '<div class="sub">' + stats + ' · ник: <span class="lnk" id="pnickEdit" title="ник в антике">…</span></div>' +
-    '</div>' +
-    '<span style="flex:1"></span>' +
-    '<div class="views" style="margin:0">' +
-      '<span class="view ' + (PMODE === "requests" ? "on" : "") + '" data-mode="requests">Его заявки</span>' +
-      '<span class="view ' + (PMODE === "all" ? "on" : "") + '" data-mode="all">Все профили папок</span>' +
-    '</div></div>' +
-    '<div id="ptable"><div class="empty">Загрузка…</div></div>';
-  c.innerHTML = h;
-  c.querySelector("#back").onclick = () => { PERSON = null; SEL.clear(); Q = ""; go(); };
-  c.querySelectorAll("[data-mode]").forEach(e => e.onclick = () => { PMODE = e.dataset.mode; drawPerson(); });
+async function drawEmpDetail(list){
+  const box=document.getElementById("empdetail"); if(!box) return;
+  const p=list.find(x=>x.chat===PERSON);
+  if(!p){ box.innerHTML='<div class="empty">Выберите сотрудника слева.</div>'; return; }
+  loadPersonFolders(p.rows.map(a=>a.name));
+  const done=p.rows.filter(a=>a.cls==="ok").length, open=p.c.req+p.c.prob;
+  const nick=rosterNick(p.chat);
+  const header='<header style="flex:none;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:13px 24px;border-bottom:1px solid var(--line);background:var(--bg)">'+
+    '<div style="display:flex;align-items:center;gap:11px;min-width:0">'+
+      '<div class="avatar" style="width:32px;height:32px;border-radius:10px;font-size:14px;font-weight:800">'+esc((p.name[0]||"?").toUpperCase())+'</div>'+
+      '<span style="font-size:17px;font-weight:800;letter-spacing:-.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(p.name)+'</span>'+
+      '<span style="font-size:12.5px;color:var(--muted)" class="nickwrap" id="nickwrap"></span>'+
+    '</div>'+
+    '<div style="display:flex;align-items:center;gap:14px;font-size:12.5px;color:var(--muted);flex:none">'+
+      '<span style="display:inline-flex;align-items:center;gap:6px"><span style="width:6px;height:6px;border-radius:50%;background:#e9a13b"></span><b style="color:var(--text)">'+open+'</b> открыто</span>'+
+      '<span style="display:inline-flex;align-items:center;gap:6px"><span style="width:6px;height:6px;border-radius:50%;background:#4cae6e"></span><b style="color:var(--text)">'+done+'</b> закрыто</span>'+
+    '</div></header>';
+  box.innerHTML=header+'<div id="detbody" style="flex:1;display:flex;flex-direction:column;overflow:hidden"></div>';
   loadNick(p.chat);
-  drawPersonTable(p);
+  drawDetBody(p);
 }
-// Ник — редкая настройка: показываем тихой подписью, правка по клику.
-async function loadNick(chat) {
-  const el = document.getElementById("pnickEdit"); if (!el) return;
-  try {
-    const d = await api("/api/nick?chat=" + encodeURIComponent(chat));
-    el.dataset.nick = d.nick || "";
-    el.dataset.def = d.default || "";
-    el.textContent = d.nick || d.default || "задать";
-    el.title = d.nick ? "ник в антике (задан вручную)"
-      : (d.default ? "ник в антике: по умолчанию @username" : "ник в антике не задан");
-    el.onclick = () => editNick(chat, el);
-  } catch (e) { el.textContent = "—"; }
+async function loadNick(chat){
+  const w=document.getElementById("nickwrap"); if(!w) return;
+  let nick=rosterNick(chat), def="";
+  try{ const d=await api("/api/nick?chat="+encodeURIComponent(chat)); nick=d.nick||""; def=d.default||""; }catch(e){}
+  NICK={chat,nick,def};
+  w.innerHTML=(nick?"@"+esc(nick):(def?"@"+esc(def)+" · по умолч.":"ник не задан"))+' <span class="lnk" id="nickEdit" style="font-size:11.5px">изм.</span>';
+  const e=document.getElementById("nickEdit"); if(e) e.onclick=()=>editNick(chat);
 }
-function editNick(chat, el) {
-  const wrap = document.createElement("span");
-  wrap.innerHTML = '<input class="f" style="width:130px;padding:2px 6px;font-size:var(--fs-xs)" value="' +
-    esc(el.dataset.nick || el.dataset.def || "") + '"> <button class="btn link" style="padding:0 4px">ок</button>';
-  el.replaceWith(wrap);
-  const inp = wrap.querySelector("input"), ok = wrap.querySelector("button");
-  inp.focus();
-  ok.onclick = async () => {
-    ok.disabled = true;
-    try {
-      await api("/api/nick", { method: "POST", body: JSON.stringify({ chat, nick: inp.value }) });
-      toast("Ник сохранён");
-      drawPerson();                                  // перерисуем: подтянется ник и его папки
-    } catch (e) { toast(e.message); ok.disabled = false; }
-  };
+function editNick(chat){
+  const w=document.getElementById("nickwrap"); if(!w) return;
+  w.innerHTML='<input class="f" id="nickin" value="'+esc(NICK.nick||NICK.def||"")+'" style="width:120px;padding:2px 8px;font-size:12px"> <span class="lnk" id="nickok">ок</span>';
+  const inp=document.getElementById("nickin"); inp.focus();
+  document.getElementById("nickok").onclick=async()=>{
+    try{ await api("/api/nick",{method:"POST",body:JSON.stringify({chat,nick:inp.value})}); toast("Ник сохранён"); renderEmployees(); }
+    catch(e){ toast(e.message); } };
 }
-async function drawPersonTable(p) {
-  const box = document.getElementById("ptable"); if (!box) return;
+async function drawDetBody(p){
+  const box=document.getElementById("detbody"); if(!box) return;
+  // строки в зависимости от режима
   let rows;
-  if (PMODE === "all") {
-    box.innerHTML = '<div class="empty">Загрузка профилей…</div>';
-    let d;
-    try { d = await api("/api/employee_all_profiles", { method: "POST", body: JSON.stringify({ chat: p.chat }) }); }
-    catch (e) { box.innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; return; }
-    if (SECTION !== "people" || PERSON !== p.chat) return;    // ушли со страницы
-    if (!d.nick) { box.innerHTML = '<div class="empty">Впишите ник сотрудника в антике выше — по нему найдём его папки.</div>'; return; }
-    const byName = {}; ACC.forEach(a => byName[a.name] = a);
-    rows = (d.rows || []).map(r => Object.assign({ name: r.name, login: "", password: "", status: "", cls: "", label: "" }, byName[r.name] || {}, { folder: r.folder }));
-    if (!rows.length) { box.innerHTML = '<div class="empty">Нет профилей в папках по нику «' + esc(d.nick) + '».</div>'; return; }
+  if(PMODE==="all"){
+    box.innerHTML='<div class="empty">Загрузка профилей…</div>';
+    let d; try{ d=await api("/api/employee_all_profiles",{method:"POST",body:JSON.stringify({chat:p.chat})}); }
+    catch(e){ box.innerHTML='<div class="empty">'+esc(e.message)+'</div>'; return; }
+    if(SECTION!=="employees"||PERSON!==p.chat) return;
+    if(!d.nick){ box.innerHTML='<div class="empty">Впишите ник сотрудника (изм. в шапке) — по нему найдём его папки.</div>'; return; }
+    const byName={}; ACC.forEach(a=>byName[a.name]=a);
+    rows=(d.rows||[]).map(r=>Object.assign({name:r.name,login:"",password:"",status:"",cls:"",label:""},byName[r.name]||{},{folder:r.folder}));
   } else {
-    const rank = a => a.status === "requested" ? 0 : (a.cls === "problem" ? 1 : 2);
-    rows = p.rows.slice().sort((a, b) => rank(a) - rank(b) || (a.name || "").localeCompare(b.name || ""));
-    if (!rows.length) { box.innerHTML = '<div class="empty">Нет заявок.</div>'; return; }
+    rows=p.rows.slice();
   }
-  renderPersonTable(box, rows);
+  // счётчики вкладок
+  const cAll=rows.length, cWait=rows.filter(a=>a.status==="requested").length,
+        cProb=rows.filter(a=>a.cls==="problem").length, cReady=rows.filter(a=>a.cls==="ok").length;
+  const tabDefs=[["all","Все",cAll],["waiting","Ждут выдачи",cWait],["problem","Проблемы",cProb],["ready","Выдано",cReady]];
+  const tabs='<div class="seg">'+tabDefs.map(t=>'<button data-itab="'+t[0]+'" class="'+(ITAB===t[0]?"on":"")+'">'+t[1]+' <span class="n">'+t[2]+'</span></button>').join("")+'</div>';
+  const modeSeg='<div class="seg" style="background:#fff;border:1px solid var(--line)"><button data-mode="own" class="'+(PMODE==="own"?"on":"")+'">Его аккаунты</button><button data-mode="all" class="'+(PMODE==="all"?"on":"")+'">Все профили папок</button></div>';
+  const waitN=rows.filter(a=>a.status==="requested"||a.cls==="problem").length;
+  const toolbar='<div style="flex:none;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 24px;border-bottom:1px solid var(--line);background:#fff;flex-wrap:wrap">'+
+    '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">'+tabs+
+      '<input class="f" id="iq" value="'+esc(IQ)+'" placeholder="поиск аккаунта" style="width:190px;padding:8px 12px"></div>'+
+    '<div style="display:flex;align-items:center;gap:8px">'+modeSeg+
+      '<button class="btn" id="paste">Вставить пачку</button>'+
+      '<button class="btn pri" id="giveAll">Выдать всё · '+waitN+'</button></div></div>';
+  // фильтр по вкладке + поиску
+  const iq=IQ.trim().toLowerCase();
+  let vis=rows.filter(a=>{
+    const okT= ITAB==="waiting"?a.status==="requested" : ITAB==="problem"?a.cls==="problem" : ITAB==="ready"?a.cls==="ok" : true;
+    return okT && (!iq || (a.name||"").toLowerCase().includes(iq)); });
+  vis.sort((a,b)=>GORDER[bucket(a)]-GORDER[bucket(b)] || (a.name||"").localeCompare(b.name||""));
+  const headRow='<div style="display:grid;grid-template-columns:1.6fr 0.9fr 1.8fr 132px;gap:14px;padding:11px 24px;background:#fafafb;border-bottom:1px solid var(--line);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);position:sticky;top:0;z-index:2"><div>аккаунт</div><div>статус</div><div>логин : пароль</div><div></div></div>';
+  let body="", lastG=null;
+  vis.forEach(a=>{ const g=bucket(a);
+    if(g!==lastG){ body+='<div style="padding:8px 24px;background:var(--soft);font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:#9b9797;border-bottom:1px solid var(--accent-bg)">'+GRP[g]+'</div>'; lastG=g; }
+    body+=detRow(a); });
+  box.innerHTML=toolbar+'<div style="flex:1;overflow-y:auto">'+headRow+(vis.length?body:'<div class="empty">Нет аккаунтов по этому фильтру.</div>')+'</div>';
+  // wiring
+  box.querySelectorAll("[data-itab]").forEach(e=>e.onclick=()=>{ ITAB=e.dataset.itab; drawDetBody(p); });
+  box.querySelectorAll("[data-mode]").forEach(e=>e.onclick=()=>{ PMODE=e.dataset.mode; ITAB="all"; drawDetBody(p); });
+  const iqi=box.querySelector("#iq"); iqi.oninput=()=>{ IQ=iqi.value; const s=iqi.selectionStart; drawDetBody(p); const ni=document.getElementById("iq"); if(ni){ ni.focus(); ni.setSelectionRange(s,s); } };
+  box.querySelector("#paste").onclick=()=>openPaste(box);
+  box.querySelector("#giveAll").onclick=()=>{ const its=gatherCreds(box); if(!its.length) return toast("Заполните логин:пароль хотя бы у одного"); issueItems(its); };
+  wireDetRows(box);
+  loadDetStatus(rows.map(a=>a.name), box);
 }
-// --- статус профилей в выдаче (профиль/папка/прокси) + назначение папки -------
-let FOLDERS = null;                                   // кэш всех облачных папок
-async function ensureFolders() {
-  if (FOLDERS) return FOLDERS;
-  try { FOLDERS = (await api("/api/folders")).folders || []; } catch (e) { FOLDERS = []; }
-  return FOLDERS;
+function detRow(a){
+  const editable = a.status==="requested"||a.cls==="problem"||PMODE==="all"||bucket(a)==="progress";
+  const cred = editable
+    ? '<input class="f cr" data-name="'+esc(a.name)+'" placeholder="логин : пароль" style="width:100%;padding:8px 11px;font-family:var(--mono);font-size:12px">'+
+      ((a.login||a.password)?'<div style="font-size:11px;color:var(--faint);margin-top:3px" class="mono">сейчас: '+esc(a.login||"")+':'+esc(a.password||"")+'</div>':'')
+    : ((a.login||a.password)?'<span class="mono" style="font-size:12px;color:#8a8a94;word-break:break-all">'+esc(a.login||"")+':'+esc(a.password||"")+'</span>':'<span style="color:#c3c3cb">—</span>');
+  let act='<button class="btn sm pri" data-give="'+esc(a.name)+'">'+(a.status==="requested"?"Выдать":"Заменить")+'</button>';
+  if(a.cls==="problem") act+=' <button class="btn sm" data-retry="'+esc(a.name)+'">Повтор</button>';
+  if(a.status==="requested") act+=' <button class="btn sm ghost" data-del="'+esc(a.name)+'" title="Удалить заявку" style="width:30px;height:30px;padding:0;border:1px solid var(--line)">×</button>';
+  return '<div style="display:grid;grid-template-columns:1.6fr 0.9fr 1.8fr 132px;gap:14px;align-items:center;padding:10px 24px;border-bottom:1px solid var(--line2)">'+
+    '<div style="min-width:0"><div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(a.name)+'</div>'+
+      '<div data-fld="'+esc(a.name)+'" style="font-size:11px;color:var(--faint);margin-top:1px">'+esc(a.folder||"")+'</div></div>'+
+    '<div>'+stChip(a)+'</div>'+
+    '<div style="min-width:0">'+cred+'</div>'+
+    '<div class="pstat" data-stat="'+esc(a.name)+'" style="display:flex;justify-content:flex-end;gap:6px;flex-wrap:wrap">'+act+'</div></div>';
 }
-let ROSTER = null;                                    // все сотрудники (роль user), даже без заявок
-async function ensureRoster() {
-  if (ROSTER) return ROSTER;
-  try { ROSTER = (await api("/api/employees_roster")).items || []; } catch (e) { ROSTER = []; }
-  return ROSTER;
+function gatherCreds(box){ const its=[]; box.querySelectorAll(".cr").forEach(inp=>{ const cr=parseCred(inp.value); if(cr) its.push({name:inp.dataset.name,login:cr.login,password:cr.password}); }); return its; }
+async function issueItems(items){ try{ const res=await api("/api/replace",{method:"POST",body:JSON.stringify({items})});
+  toast("В очередь на замену: "+res.done.length+(res.bad.length?", пропущено: "+res.bad.length:"")); refresh(); }catch(e){ toast(e.message); } }
+function wireDetRows(box){
+  box.querySelectorAll("[data-give]").forEach(b=>b.onclick=async()=>{ const inp=b.closest("[style]").parentNode.querySelector(".cr")||document.querySelector('.cr[data-name="'+cssq(b.dataset.give)+'"]');
+    const cr=inp&&parseCred(inp.value); if(!cr) return toast("Впишите логин:пароль"); b.disabled=true; await issueItems([{name:b.dataset.give,login:cr.login,password:cr.password}]); });
+  box.querySelectorAll("[data-retry]").forEach(b=>b.onclick=async()=>{ b.disabled=true; try{ const r=await api("/api/retry",{method:"POST",body:JSON.stringify({names:[b.dataset.retry]})}); toast(r.retried.length?"Повтор запущен":"Нечего повторять"); refresh(); }catch(e){ toast(e.message); b.disabled=false; } });
+  box.querySelectorAll("[data-del]").forEach(b=>b.onclick=async()=>{ if(!confirm("Удалить заявку «"+b.dataset.del+"»?")) return; b.disabled=true; try{ const r=await api("/api/request/delete",{method:"POST",body:JSON.stringify({names:[b.dataset.del]})}); toast((r.deleted.length+r.cancelled.length)?"Заявка удалена":"Не удалось"); refresh(); }catch(e){ toast(e.message); b.disabled=false; } });
 }
-let PFOLDERS = null;                                  // папки текущего сотрудника (по его аккаунтам)
-async function loadPersonFolders(names) {
-  PFOLDERS = null;                                    // сбросить, чтобы не утекли папки прошлого сотрудника
-  try { PFOLDERS = (await api("/api/employee_folders", { method: "POST", body: JSON.stringify({ names }) })).folders || []; }
-  catch (e) { PFOLDERS = []; }
-}
-function sbadge(cls, txt) { return '<span class="chip ' + cls + '" style="font-size:var(--fs-xs);padding:1px 7px">' + esc(txt) + '</span>'; }
-// Колонка-исключение: показываем ТОЛЬКО отклонения. Всё в порядке — тихий «—»,
-// чтобы проблема бросалась в глаза, а не тонула среди зелёных «всё ок».
-function renderStat(st, name) {
-  if (!st || st.exists === null) return '<span class="sub" style="font-size:var(--fs-xs)">—</span>';
-  if (st.exists === false) return sbadge("problem", "нет профиля");
-  let h = "";
-  if (st.proxy === false) h += sbadge("problem", "нет прокси") + " ";
-  if (!st.folder) h += sbadge("warn", "локально") +
-    ' <button class="btn link" data-folder="' + esc(name) + '" style="padding:0 4px;font-size:var(--fs-xs)">в папку…</button>';
-  return h || '<span class="sub" style="font-size:var(--fs-xs)">—</span>';
-}
-async function loadGiveStatus(names, box) {
+function cssq(s){ return String(s).replace(/["\\]/g,"\\$&"); }
+async function loadDetStatus(names,box){
   await ensureFolders();
-  let data;
-  try { data = await api("/api/profiles/status", { method: "POST", body: JSON.stringify({ names }) }); }
-  catch (e) {
-    box.querySelectorAll("[data-stat]").forEach(el => el.innerHTML = '<span class="sub" style="font-size:var(--fs-xs)">статус недоступен</span>');
-    return;
-  }
-  const items = data.items || {};
-  box.querySelectorAll("[data-stat]").forEach(el => el.innerHTML = renderStat(items[el.dataset.stat], el.dataset.stat));
-  // папку показываем тихой подписью под именем аккаунта (если её там ещё нет)
-  box.querySelectorAll("[data-fld]").forEach(el => {
-    const st = items[el.dataset.fld];
-    if (!el.textContent.trim() && st && st.folder) el.textContent = st.folder;
-  });
-  box.querySelectorAll("[data-folder]").forEach(b => b.onclick = () => pickFolder(b));
+  let data; try{ data=await api("/api/profiles/status",{method:"POST",body:JSON.stringify({names})}); }catch(e){ return; }
+  const items=data.items||{};
+  box.querySelectorAll("[data-fld]").forEach(el=>{ const st=items[el.dataset.fld]; if(!el.textContent.trim()&&st&&st.folder) el.textContent=st.folder; });
+  box.querySelectorAll("[data-stat]").forEach(el=>{ const st=items[el.dataset.stat]; if(!st) return;
+    let warn="";
+    if(st.exists===false) warn='<span class="chip" style="background:#fdecec;color:#c23b3b;padding:2px 8px;font-size:11px">нет профиля</span>';
+    else{ if(st.proxy===false) warn+='<span class="chip" style="background:#fdecec;color:#c23b3b;padding:2px 8px;font-size:11px">нет прокси</span> ';
+      if(!st.folder) warn+='<span class="lnk" data-folder="'+esc(el.dataset.stat)+'" style="font-size:11px">в папку…</span>'; }
+    if(warn) el.insertAdjacentHTML("afterbegin",'<span style="display:inline-flex;gap:5px;align-items:center;margin-right:auto">'+warn+'</span>'); });
+  box.querySelectorAll("[data-folder]").forEach(b=>b.onclick=()=>pickFolder(b));
 }
-async function pickFolder(btn) {
-  const name = btn.dataset.folder;
-  let folders = PFOLDERS || [], hint = "";        // папки этого сотрудника
-  if (!folders.length) {                          // своих папок нет → показать все + подсказка
-    await ensureFolders(); folders = FOLDERS;
-    hint = "у сотрудника нет папок — показаны все";
-  }
-  if (!folders.length) return toast("Нет доступных папок — создайте папку в Undetectable");
-  const wrap = document.createElement("span");
-  wrap.innerHTML = '<select class="f" style="width:auto;display:inline-block;padding:2px 6px;font-size:var(--fs-xs)">' +
-    folders.map(f => '<option value="' + esc(f) + '">' + esc(f) + '</option>').join("") +
-    '</select> <button class="btn link" style="padding:0 4px">ок</button>' +
-    (hint ? ' <span class="sub" style="font-size:var(--fs-xs)">' + esc(hint) + '</span>' : '');
-  btn.replaceWith(wrap);
-  const sel = wrap.querySelector("select"), ok = wrap.querySelector("button");
-  ok.onclick = async () => {
-    ok.disabled = true;
-    try {
-      const res = await api("/api/profiles/assign_folder", { method: "POST", body: JSON.stringify({ names: [name], group: sel.value }) });
-      if (res.assigned && res.assigned.length) { toast("Папка назначена: " + sel.value); refresh(); }
-      else { toast("Не удалось назначить папку"); ok.disabled = false; }
-    } catch (e) { toast(e.message); ok.disabled = false; }
-  };
-}
-// Единая таблица аккаунтов сотрудника: статус, «нужна замена», логин:пароль (открыто),
-// состояние (профиль/папка/прокси), действия. Ждущие заявки — с полем кредов и выдачей.
-function renderPersonTable(box, rows) {
-  const dash = '<span class="sub">—</span>';
-  const needCell = a => a.status === "requested" ? '<span class="t-warn" style="font-size:var(--fs-xs)">заполнить</span>'
-    : (a.cls === "problem" ? '<span class="t-danger" style="font-size:var(--fs-xs)">да</span>' : dash);
-  // Поле для новых кредов — у КАЖДОЙ строки (не только у заявок): упавшим аккаунтам
-  // тоже нужны новые логпасы, а заявка у них уже закрыта. Текущие — тихо под полем.
-  const credCell = a => '<input class="f cr" data-name="' + esc(a.name) + '" aria-label="новый логин:пароль для ' +
-    esc(a.name) + '" placeholder="логин:пароль" style="min-width:150px">' +
-    ((a.login || a.password) ? '<div class="sub" style="font-size:var(--fs-xs);margin-top:3px">сейчас: ' +
-      esc(a.login || "") + ':' + esc(a.password || "") + '</div>' : '');
-  const actCell = a => {
-    let h = '<button class="btn sm pri" data-give="' + esc(a.name) + '">' +
-      (a.status === "requested" ? "Выдать" : "Заменить") + '</button>';
-    if (a.cls === "problem") h += ' <button class="btn sm" data-retry="' + esc(a.name) + '">Повторить</button>';
-    if (a.status === "requested") h += ' <button class="btn link dgr" data-del="' + esc(a.name) +
-      '" title="Удалить заявку" style="padding:2px 6px">' + ic("x", 14) + '</button>';
-    return h;
-  };
-  const body = rows.map(a => '<tr><td class="nm">' + esc(a.name) +
-    '<div class="sub" data-fld="' + esc(a.name) + '" style="font-size:var(--fs-xs)">' + esc(a.folder || "") + '</div></td>' +
-    '<td class="need">' + (a.label ? chip(a.cls || "wait", a.label) : dash) + '</td>' +
-    '<td class="need">' + needCell(a) + '</td>' +
-    '<td class="cred">' + credCell(a) + '</td>' +
-    '<td class="stcell"><span class="pstat" data-stat="' + esc(a.name) + '"><span class="sub" style="font-size:var(--fs-xs)">…</span></span></td>' +
-    '<td class="act">' + actCell(a) + '</td></tr>').join("");
-  const bulk = '<div style="display:flex;gap:8px;margin-bottom:10px"><textarea class="f" id="pbulk" aria-label="Вставить пачкой" style="min-height:56px;flex:1" placeholder="имя логин:пароль — разложится по строкам"></textarea>' +
-    '<button class="btn" id="pspread" style="align-self:flex-start">Разложить</button></div><div id="pwarn"></div>';
-  box.innerHTML = bulk +
-    '<div style="overflow-x:auto"><table class="tbl ptbl"><thead><tr><th>аккаунт</th><th>статус</th><th>нужна замена</th><th>новый логин:пароль</th><th>состояние</th><th></th></tr></thead><tbody>' +
-    body + '</tbody></table></div>' +
-    '<div style="margin-top:12px"><button class="btn pri" id="pgive" disabled>Выдать заполненные (0)</button></div>';
-  const cells = [...box.querySelectorAll(".cr")];
-  const giveBtn = box.querySelector("#pgive");
-  const gather = () => { const its = [], bad = [];
-    cells.forEach(inp => { const cr = parseCred(inp.value);
-      if (cr) its.push({ name: inp.dataset.name, login: cr.login, password: cr.password });
-      else if (inp.value.trim()) bad.push(inp.dataset.name); });
-    return { items: its, bad }; };
-  const update = () => { if (!giveBtn) return; const n = gather().items.length; giveBtn.textContent = "Выдать заполненные (" + n + ")"; giveBtn.disabled = !n; };
-  cells.forEach(inp => inp.addEventListener("input", update));
-  box.querySelectorAll("[data-give]").forEach(b => b.onclick = async () => {
-    const name = b.dataset.give, inp = b.closest("tr").querySelector(".cr");
-    const cr = inp && parseCred(inp.value);
-    if (!cr) return toast("Впишите логин:пароль");
-    b.disabled = true;
-    // /api/replace (queue_replacement) — работает и без заявки: упавшим аккаунтам
-    // тоже можно выдать новые креды, заявка у них уже закрыта.
-    try { const res = await api("/api/replace", { method: "POST", body: JSON.stringify({ items: [{ name, login: cr.login, password: cr.password }] }) });
-      toast(res.done.length ? "В очередь на замену: " + name : "Не удалось"); refresh();
-    } catch (e) { toast(e.message); b.disabled = false; }
-  });
-  box.querySelectorAll("[data-retry]").forEach(e => e.onclick = () => retry([e.dataset.retry], e, refresh));
-  box.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => {
-    const n = b.dataset.del;
-    if (!confirm("Удалить заявку «" + n + "»? Это уберёт её из очереди.")) return;
-    b.disabled = true;
-    try { const res = await api("/api/request/delete", { method: "POST", body: JSON.stringify({ names: [n] }) });
-      toast((res.deleted.length + res.cancelled.length) ? "Заявка удалена" : "Не удалось удалить"); refresh();
-    } catch (e) { toast(e.message); b.disabled = false; }
-  });
-  const spread = box.querySelector("#pspread");
-  if (spread) spread.onclick = () => {
-    const parsed = parseBulk(box.querySelector("#pbulk").value);
-    if (!parsed.length) return toast("Вставьте строки: имя логин:пароль");
-    const byName = {}; cells.forEach(inp => byName[inp.dataset.name] = inp);
-    const inSystem = new Set(ACC.map(a => a.name));
-    let matched = 0; const notReq = [], notSys = [];
-    parsed.forEach(it => { const inp = byName[it.name];
-      if (inp) { inp.value = it.login + ":" + it.password; matched++; }
-      else if (inSystem.has(it.name)) notReq.push(it.name);
-      else notSys.push(it.name); });
-    update();
-    let w = "";
-    if (notSys.length) w += '<div class="t-danger" style="margin:3px 0"><b>Нет в системе:</b> ' + notSys.map(esc).join(", ") + '</div>';
-    if (notReq.length) w += '<div class="t-warn" style="margin:3px 0"><b>Не у этого сотрудника:</b> ' + notReq.map(esc).join(", ") + '</div>';
-    box.querySelector("#pwarn").innerHTML = w ? '<div style="margin-bottom:10px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;font-size:var(--fs-sm)">' + w + '</div>' : "";
-    toast("Разложено: " + matched + ((notSys.length + notReq.length) ? ", не совпало: " + (notSys.length + notReq.length) : ""));
-  };
-  if (giveBtn) giveBtn.onclick = async (ev) => {
-    const { items, bad } = gather();
-    if (!items.length) return toast("Заполните логин:пароль хотя бы у одной строки");
-    ev.target.disabled = true;
-    try { const res = await api("/api/replace", { method: "POST", body: JSON.stringify({ items }) });
-      toast("В очередь на замену: " + res.done.length + (res.bad.length ? ", пропущено: " + res.bad.length : "") + (bad.length ? ", без формата: " + bad.length : "")); refresh();
-    } catch (e) { toast(e.message); ev.target.disabled = false; }
-  };
-  loadGiveStatus(rows.map(a => a.name), box);   // состояние: профиль/папка/прокси
-}
-// Разбор одной ячейки «логин:пароль» (или «логин пароль»). null — если неполно.
-function parseCred(s) {
-  s = (s || "").trim();
-  if (!s) return null;
-  let login, password;
-  if (s.includes(":")) { const i = s.indexOf(":"); login = s.slice(0, i).trim(); password = s.slice(i + 1).trim(); }
-  else { const parts = s.split(/\s+/); login = parts[0]; password = parts.slice(1).join(" "); }
-  return (login && password) ? { login, password } : null;
+async function pickFolder(btn){ const name=btn.dataset.folder; let folders=PFOLDERS||[];
+  if(!folders.length){ await ensureFolders(); folders=FOLDERS; }
+  if(!folders.length) return toast("Нет папок — создайте в Undetectable");
+  const g=prompt("Папка для «"+name+"» (из: "+folders.join(", ")+")", folders[0]); if(!g) return;
+  try{ const r=await api("/api/profiles/assign_folder",{method:"POST",body:JSON.stringify({names:[name],group:g})}); toast(r.assigned.length?"Папка назначена":"Не удалось"); refresh(); }catch(e){ toast(e.message); } }
+function parseCred(s){ s=(s||"").trim(); if(!s) return null; let login,password;
+  if(s.includes(":")){ const i=s.indexOf(":"); login=s.slice(0,i).trim(); password=s.slice(i+1).trim(); }
+  else{ const p=s.split(/\s+/); login=p[0]; password=p.slice(1).join(" "); }
+  return (login&&password)?{login,password}:null; }
+function openPaste(box){
+  const editable=[...box.querySelectorAll(".cr")];
+  const o=document.createElement("div"); o.className="over";
+  o.innerHTML='<div class="modal"><div style="padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:800">Массовая вставка</div><div style="font-size:12.5px;color:var(--muted);margin-top:3px">Строки <b style="color:var(--sub)">логин:пароль</b> — по одной на аккаунт, сверху вниз.</div></div>'+
+    '<div style="padding:18px 22px;overflow-y:auto"><textarea class="f" id="pta" style="width:100%;height:120px;font-family:var(--mono);font-size:12.5px;line-height:1.6" placeholder="+79161234567:Qw34RtY&#10;+380671234567:Zx9CvBn"></textarea></div>'+
+    '<div style="padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:10px"><button class="btn" id="pcancel">Отмена</button><button class="btn pri" id="papply">Заполнить</button></div></div>';
+  o.onclick=e=>{ if(e.target===o) o.remove(); };
+  o.querySelector("#pcancel").onclick=()=>o.remove();
+  o.querySelector("#papply").onclick=()=>{ const lines=o.querySelector("#pta").value.split(/\r?\n/).map(l=>l.split("\t").pop().trim()).filter(Boolean);
+    let n=0; editable.forEach((inp,i)=>{ if(lines[i]){ inp.value=lines[i]; n++; } });
+    o.remove(); toast("Заполнено полей: "+n); };
+  document.body.appendChild(o); o.querySelector("#pta").focus();
 }
 
-// ячейка заявителя: кликабельное имя (если известен chat) → страница сотрудника
-function reqLink(a) {
-  if (!a.requested_by) return "—";
-  return a.requested_chat
-    ? '<span class="lnk" data-person="' + esc(a.requested_chat) + '">' + esc(a.requested_by) + '</span>'
-    : esc(a.requested_by);
+// --- ЭКРАН: Аккаунты ---------------------------------------------------------
+async function renderAccounts(){
+  shell('<header style="flex:none;display:flex;align-items:center;justify-content:space-between;gap:20px;padding:20px 32px;border-bottom:1px solid var(--line);background:var(--bg)"><div style="display:flex;align-items:center;gap:18px;flex:1"><h1 style="margin:0;font-size:21px;font-weight:800;letter-spacing:-.02em">Аккаунты</h1><input class="f" id="accq" value="'+esc(ACCQ)+'" placeholder="поиск по профилю" style="flex:1;max-width:380px;background:#fff"></div><div style="display:flex;align-items:center;gap:16px"><span style="font-size:13px;color:var(--muted)">обновлено '+esc(ago(new Date(CACHE.at||Date.now()).toISOString())||"только что")+'</span><button class="btn pri" id="bulkRepl">+ Заменить пачкой</button></div></header><div id="accbody" style="flex:1;overflow-y:auto;padding:22px 32px 40px"></div>');
+  try{ await loadAccounts(); }catch(e){ document.getElementById("accbody").innerHTML='<div class="empty">'+esc(e.message)+'</div>'; return; }
+  const q=document.getElementById("accq"); q.oninput=()=>{ ACCQ=q.value; const s=q.selectionStart; drawAcc(); const ni=document.getElementById("accq"); if(ni){ ni.focus(); ni.setSelectionRange(s,s); } };
+  document.getElementById("bulkRepl").onclick=openBulkReplace;
+  drawAcc();
 }
-// --- заказ замены на себя (issuer/admin): создать заявку и сразу выдать -------
-// Выдающему часто нужно заменить собственные аккаунты: здесь он оформляет заявку
-// на себя, и мы сразу открываем его страницу — там та же форма выдачи, чтобы
-// «взять» заказ самому, без ожидания второго человека.
-async function openOrder() {
-  await ensureRoster();
-  const o = document.createElement("div"); o.className = "over";
-  // тот же список, что и в разделе «Сотрудники»: у кого есть заявки/аккаунты + роль user
-  const list = peopleWithRoster().filter(p => p.chat !== String(ME.chat_id));   // себя — отдельной опцией
-  const opts = '<option value="">— на себя (выдающий) —</option>' +
-    list.map(p => '<option value="' + esc(p.chat) + '">' + esc(p.name) + '</option>').join("");
-  o.innerHTML = '<div class="panel"><button class="btn link close" aria-label="Закрыть">' + ic("x", 16) + '</button>' +
-    '<h3>Заказать замену</h3>' +
-    '<div class="sub" style="margin:4px 0 6px">На кого оформить заявку:</div>' +
-    '<select class="f" id="orderWho" aria-label="На кого оформить">' + opts + '</select>' +
-    '<div id="orderFolders" class="sub" style="margin:8px 0 12px;font-size:var(--fs-xs)"></div>' +
-    '<textarea class="f" id="orderTa" aria-label="Имена профилей" placeholder="По одному имени в строке (имя может быть с пробелами):&#10;1.1.1 Виктор Антонович&#10;1.1.2 Виктор Дмитриевич"></textarea>' +
-    '<div style="height:10px"></div><button class="btn pri" id="doOrder">Заказать</button></div>';
-  o.onclick = (e) => { if (e.target === o) o.remove(); };
-  o.querySelector(".close").onclick = () => o.remove();
-  const whoSel = o.querySelector("#orderWho"), foldersBox = o.querySelector("#orderFolders");
-  // при выборе сотрудника — показать его доступные папки (для справки)
-  whoSel.onchange = async () => {
-    const chat = whoSel.value;
-    if (!chat) { foldersBox.innerHTML = ""; return; }
-    const names = ACC.filter(a => a.requested_chat === chat).map(a => a.name);
-    if (!names.length) { foldersBox.innerHTML = "Папки сотрудника: у него пока нет аккаунтов."; return; }
-    foldersBox.innerHTML = "Папки сотрудника: загрузка…";
-    try {
-      const res = await api("/api/employee_folders", { method: "POST", body: JSON.stringify({ names }) });
-      foldersBox.innerHTML = "Папки сотрудника: " + (res.folders && res.folders.length ? res.folders.map(esc).join(", ") : "нет (аккаунты локальные)");
-    } catch (e) { foldersBox.innerHTML = ""; }
-  };
-  o.querySelector("#doOrder").onclick = async (ev) => {
-    const names = o.querySelector("#orderTa").value.trim();
-    if (!names) return toast("Впишите имена профилей");
-    const target = whoSel.value;
-    ev.target.disabled = true;
-    try {
-      const res = await api("/api/request", { method: "POST", body: JSON.stringify({ names, target }) });
-      toast("Заявок создано: " + res.created);
-      o.remove();
-      if (res.created > 0) { PERSON = String(target || ME.chat_id); SEL.clear(); Q = ""; }  // к странице выбранного (или своей)
-      refresh();
-    } catch (e) { toast(e.message); ev.target.disabled = false; }
-  };
-  document.body.appendChild(o);
-  o.querySelector("#orderTa").focus();
+function drawAcc(){
+  const box=document.getElementById("accbody"); if(!box||SECTION!=="accounts") return;
+  const defs=[["all","Все",a=>true],["problem","Проблемы",a=>a.cls==="problem"],["wait","В работе",a=>a.cls==="wait"&&a.status!=="requested"],["ok","Готовы",a=>a.cls==="ok"],["requested","Ждут выдачи",a=>a.status==="requested"]];
+  const tabs='<div class="seg" style="background:#fff;border:1px solid var(--line);align-self:flex-start">'+defs.map(d=>'<button data-atab="'+d[0]+'" class="'+(ACCTAB===d[0]?"on":"")+'">'+d[1]+' <span class="n">'+ACC.filter(d[2]).length+'</span></button>').join("")+'</div>';
+  const f=defs.find(d=>d[0]===ACCTAB)||defs[0]; const q=ACCQ.trim().toLowerCase();
+  let rows=ACC.filter(f[2]).filter(a=>!q||(a.name||"").toLowerCase().includes(q)||(a.requested_by||"").toLowerCase().includes(q));
+  const bulk=ASEL.size?'<div style="display:flex;align-items:center;justify-content:space-between;padding:12px 18px;background:var(--accent-bg);border:1px solid var(--accent-line);border-radius:10px"><span style="font-size:13.5px;font-weight:600">Выбрано: '+ASEL.size+'</span><div style="display:flex;gap:8px"><button class="btn sm" id="aClear">Снять</button><button class="btn sm" id="aRetry">Повторить</button><button class="btn sm dgr" id="aCancel">Отменить</button></div></div>':"";
+  const headStyle="display:grid;grid-template-columns:44px 2.2fr 1.1fr 1fr 0.8fr 1fr;gap:16px;align-items:center;padding:13px 22px";
+  const allSel=rows.length&&rows.every(a=>ASEL.has(a.name));
+  let body=rows.map(a=>{ const on=ASEL.has(a.name);
+    const accent=a.status==="requested"?"#e9a13b":(a.cls==="problem"?"#e35555":"transparent");
+    return '<div style="'+headStyle+';border-top:1px solid var(--line2);box-shadow:inset 3px 0 0 '+accent+'">'+
+      '<div><input type="checkbox" data-sel="'+esc(a.name)+'" '+(on?"checked":"")+' style="width:16px;height:16px;accent-color:var(--accent);cursor:pointer"></div>'+
+      '<div style="font-size:14px;font-weight:600;word-break:break-all">'+esc(a.name)+'</div>'+
+      '<div>'+stChip(a)+'</div>'+
+      '<div>'+(a.requested_by?'<span class="lnk" data-emp="'+esc(a.requested_chat)+'" style="font-size:13.5px;font-weight:600">'+esc(a.requested_by)+'</span>':'<span class="muted">—</span>')+'</div>'+
+      '<div style="font-size:13px;color:var(--muted)">'+esc(ago(a.updated_at))+'</div>'+
+      '<div style="display:flex;justify-content:flex-end">'+(a.cls==="problem"?'<button class="btn sm" data-retry1="'+esc(a.name)+'">Повторить</button>':"")+'</div></div>'; }).join("");
+  if(!rows.length) body='<div class="empty">Ничего не найдено.</div>';
+  box.innerHTML='<div style="max-width:1180px;margin:0 auto;display:flex;flex-direction:column;gap:16px">'+tabs+bulk+
+    '<section style="background:#fff;border:1px solid var(--line);border-radius:10px;overflow:hidden">'+
+    '<div style="'+headStyle+';border-bottom:1px solid #f0f0f2;font-size:11.5px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--muted)"><div><input type="checkbox" id="accAll" '+(allSel?"checked":"")+' style="width:16px;height:16px;accent-color:var(--accent);cursor:pointer"></div><div>профиль</div><div>статус</div><div>заявитель</div><div>обновлён</div><div></div></div>'+
+    body+'</section></div>';
+  box.querySelectorAll("[data-atab]").forEach(e=>e.onclick=()=>{ ACCTAB=e.dataset.atab; ASEL.clear(); drawAcc(); });
+  box.querySelectorAll("[data-sel]").forEach(e=>e.onclick=()=>{ const n=e.dataset.sel; ASEL.has(n)?ASEL.delete(n):ASEL.add(n); drawAcc(); });
+  const aa=box.querySelector("#accAll"); if(aa) aa.onclick=()=>{ if(allSel) rows.forEach(a=>ASEL.delete(a.name)); else rows.forEach(a=>ASEL.add(a.name)); drawAcc(); };
+  box.querySelectorAll("[data-retry1]").forEach(e=>e.onclick=async()=>{ e.disabled=true; try{ const r=await api("/api/retry",{method:"POST",body:JSON.stringify({names:[e.dataset.retry1]})}); toast(r.retried.length?"Повтор запущен":"Нечего повторять"); refresh(); }catch(x){ toast(x.message); e.disabled=false; } });
+  box.querySelectorAll("[data-emp]").forEach(e=>e.onclick=()=>{ SECTION="employees"; PERSON=e.dataset.emp; go(); });
+  const bc=box.querySelector("#aClear"); if(bc) bc.onclick=()=>{ ASEL.clear(); drawAcc(); };
+  const br=box.querySelector("#aRetry"); if(br) br.onclick=()=>bulkAcc("/api/retry","retried","Повтор запущен");
+  const bx=box.querySelector("#aCancel"); if(bx) bx.onclick=()=>{ if(confirm("Отменить заявки: "+ASEL.size+"?")) bulkAcc("/api/cancel","cancelled","Отменено"); };
 }
-// --- пакетная замена (слайд-овер) --------------------------------------------
-function openReplace() {
-  const o = document.createElement("div"); o.className = "over";
-  o.innerHTML = '<div class="panel"><button class="btn link close" aria-label="Закрыть">' + ic("x", 16) + '</button>' +
-    '<h3>Заменить пачкой</h3><p class="sub" style="margin:4px 0 12px">Все встанут в очередь на пересоздание и вход сразу — заявка не нужна.</p>' +
-    '<textarea class="f" id="bulkTa" aria-label="Список: имя логин:пароль" placeholder="По строке: имя логин:пароль&#10;vk-79990000000 79991112222:pass"></textarea>' +
-    '<div style="height:10px"></div><button class="btn pri" id="doRepl">Заменить</button></div>';
-  o.onclick = (e) => { if (e.target === o) o.remove(); };
-  o.querySelector(".close").onclick = () => o.remove();
-  o.querySelector("#doRepl").onclick = async (ev) => {
-    const items = parseBulk(o.querySelector("#bulkTa").value);
-    if (!items.length) return toast("Формат: имя логин:пароль");
-    ev.target.disabled = true;
-    try { const res = await api("/api/replace", { method: "POST", body: JSON.stringify({ items }) });
-      toast("В очередь на замену: " + res.done.length + (res.bad.length ? ", пропущено: " + res.bad.length : ""));
-      o.remove(); refresh();
-    } catch (e) { toast(e.message); ev.target.disabled = false; }
-  };
-  document.body.appendChild(o);
-  o.querySelector("#bulkTa").focus();
+async function bulkAcc(path,key,msg){ const names=[...ASEL]; try{ const r=await api(path,{method:"POST",body:JSON.stringify({names})}); toast((r[key]||[]).length?msg:"Нет подходящих"); ASEL.clear(); refresh(); }catch(e){ toast(e.message); } }
+function openBulkReplace(){
+  const o=document.createElement("div"); o.className="over";
+  o.innerHTML='<div class="modal"><div style="padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:800">Заменить пачкой</div><div style="font-size:12.5px;color:var(--muted);margin-top:3px">Строки <b style="color:var(--sub)">имя логин:пароль</b> — сразу в очередь на пересоздание и вход.</div></div>'+
+    '<div style="padding:18px 22px"><textarea class="f" id="bta" style="width:100%;height:130px;font-family:var(--mono);font-size:12.5px" placeholder="vk-79990000000 79991112222:pass"></textarea></div>'+
+    '<div style="padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:10px"><button class="btn" id="bcancel">Отмена</button><button class="btn pri" id="bapply">Заменить</button></div></div>';
+  o.onclick=e=>{ if(e.target===o) o.remove(); };
+  o.querySelector("#bcancel").onclick=()=>o.remove();
+  o.querySelector("#bapply").onclick=async ev=>{ const items=parseBulk(o.querySelector("#bta").value); if(!items.length) return toast("Формат: имя логин:пароль"); ev.target.disabled=true;
+    try{ const r=await api("/api/replace",{method:"POST",body:JSON.stringify({items})}); toast("В очередь: "+r.done.length+(r.bad.length?", пропущено: "+r.bad.length:"")); o.remove(); refresh(); }catch(e){ toast(e.message); ev.target.disabled=false; } };
+  document.body.appendChild(o); o.querySelector("#bta").focus();
 }
-// Строка «имя логин:пароль». Имя может содержать пробелы, поэтому имя — это всё
-// до логина: логин = последнее слово перед ':', пароль = первое слово после ':'.
-function parseBulk(text) {
-  const out = [];
-  (text || "").split(/\r?\n/).forEach(line => {
-    line = line.trim();
-    const ci = line.indexOf(":"); if (ci < 0) return;   // нужен логин:пароль
-    const before = line.slice(0, ci).trim().split(/\s+/).filter(Boolean);
-    const after = line.slice(ci + 1).trim().split(/\s+/).filter(Boolean);
-    if (before.length < 2 || !after.length) return;     // имя + логин перед ':', пароль после
-    const login = before[before.length - 1];
-    const password = after[0];
-    const name = before.slice(0, -1).join(" ");
-    if (name && login && password) out.push({ name, login, password });
-  });
-  return out;
+function parseBulk(text){ const out=[]; (text||"").split(/\r?\n/).forEach(line=>{ line=line.trim(); const ci=line.indexOf(":"); if(ci<0) return;
+  const before=line.slice(0,ci).trim().split(/\s+/).filter(Boolean); const after=line.slice(ci+1).trim().split(/\s+/).filter(Boolean);
+  if(before.length<2||!after.length) return; out.push({name:before.slice(0,-1).join(" "),login:before[before.length-1],password:after[0]}); }); return out; }
+
+// --- ЭКРАН: Статистика -------------------------------------------------------
+async function renderStats(){
+  shell('<header style="flex:none;display:flex;align-items:center;justify-content:space-between;padding:22px 32px;border-bottom:1px solid var(--line);background:var(--bg)"><h1 style="margin:0;font-size:21px;font-weight:800;letter-spacing:-.02em">Статистика</h1></header><div id="statbody" style="flex:1;overflow-y:auto;padding:26px 32px 40px"><div class="empty">Загрузка…</div></div>');
+  let s; try{ s=await api("/api/status"); }catch(e){ document.getElementById("statbody").innerHTML='<div class="empty">'+esc(e.message)+'</div>'; return; }
+  const kpi=(v,l,ac)=>'<div style="background:#fff;border:1px solid var(--line);border-radius:10px;padding:20px 22px;border-top:3px solid '+ac+'"><div style="font-size:32px;font-weight:800;letter-spacing:-.02em;line-height:1">'+v+'</div><div style="font-size:13px;color:var(--muted);margin-top:8px">'+l+'</div></div>';
+  const maxP=Math.max(1,...s.problems_by_type.map(p=>p.count)), maxL=Math.max(1,...s.load_by_person.map(p=>p.count)), maxS=Math.max(1,...s.by_status.map(x=>x.count));
+  const barRow=(label,count,w,dot)=>'<div style="padding:15px 18px;border-top:1px solid var(--line2)"><div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:9px"><span style="display:inline-flex;align-items:center;gap:9px;font-size:14px;font-weight:600">'+(dot?'<span style="width:8px;height:8px;border-radius:50%;background:'+dot+'"></span>':"")+esc(label)+'</span><b style="font-size:15px;font-weight:800">'+count+'</b></div><div style="height:6px;border-radius:4px;background:#f1f1f4;overflow:hidden"><div style="height:100%;width:'+w+';background:'+(dot||"var(--accent)")+';border-radius:4px"></div></div></div>';
+  const sect=inner=>'<section style="background:#fff;border:1px solid var(--line);border-radius:10px;overflow:hidden">'+inner+'</section>';
+  const cap=t=>'<div style="font-size:13px;font-weight:700;color:var(--muted);margin-bottom:10px">'+t+'</div>';
+  document.getElementById("statbody").innerHTML='<div style="max-width:1180px;margin:0 auto;display:flex;flex-direction:column;gap:22px">'+
+    '<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:16px">'+
+      kpi(s.total,"всего аккаунтов","#201e1d")+kpi(s.issued_today,"выдано сегодня","#4cae6e")+kpi(s.issued_week,"выдано за неделю","#201e1d")+kpi(s.pending_actions,"в очереди действий","#e9a13b")+'</div>'+
+    '<div style="display:grid;grid-template-columns:1fr 1fr;gap:22px"><div>'+cap("Проблемы по типам")+sect(s.problems_by_type.length?s.problems_by_type.map(p=>barRow(p.label,p.count,Math.round(p.count/maxP*100)+"%","#e35555")).join(""):'<div class="empty">Пусто.</div>')+'</div>'+
+    '<div>'+cap("Нагрузка по сотрудникам")+sect(s.load_by_person.length?s.load_by_person.map(p=>barRow(p.name,p.count,Math.round(p.count/maxL*100)+"%","#5b4be0")).join(""):'<div class="empty">Пусто.</div>')+'</div></div>'+
+    '<div>'+cap("Все статусы")+sect(s.by_status.map(x=>barRow(x.label,x.count,Math.round(x.count/maxS*100)+"%","#9b9ba6")).join(""))+'</div></div>';
 }
 
-// --- Статистика --------------------------------------------------------------
-async function renderStats() {
-  const c = document.getElementById("content");
-  c.innerHTML = '<div class="empty">Загрузка…</div>';
-  let s; try { s = await api("/api/status"); } catch (e) { c.innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; return; }
-  const metric = (n, l) => '<div class="metric"><div class="n">' + n + '</div><div class="l">' + l + '</div></div>';
-  const cntTable = (rows, col1) => rows.length
-    ? '<table class="tbl full"><tbody>' + rows.map(r =>
-        '<tr><td class="nm" style="font-weight:400">' + esc(r[col1]) + '</td><td class="act sub">' + r.count + '</td></tr>').join("") + '</tbody></table>'
-    : '<div class="empty">Пусто.</div>';
-  c.innerHTML =
-    '<div class="metrics">' +
-      metric(s.total, "всего аккаунтов") +
-      metric(s.issued_today, "выдано сегодня") +
-      metric(s.issued_week, "выдано за неделю") +
-      metric(s.pending_actions, "в очереди действий") +
-    '</div>' +
-    '<div class="grid2">' +
-      '<div><div class="h2">Проблемы по типам</div>' + cntTable(s.problems_by_type, "label") + '</div>' +
-      '<div><div class="h2">Нагрузка по сотрудникам</div>' + cntTable(s.load_by_person, "name") + '</div>' +
-    '</div>' +
-    '<div class="h2">Все статусы</div>' + cntTable(s.by_status, "label");
+// --- ЭКРАН: Доступы ----------------------------------------------------------
+async function renderAccess(){
+  shell('<header style="flex:none;display:flex;align-items:center;justify-content:space-between;padding:22px 32px;border-bottom:1px solid var(--line);background:var(--bg)"><h1 style="margin:0;font-size:21px;font-weight:800;letter-spacing:-.02em">Доступы</h1></header><div id="accessbody" style="flex:1;overflow-y:auto;padding:26px 32px 40px"><div class="empty">Загрузка…</div></div>');
+  let d; try{ d=await api("/api/roles"); }catch(e){ document.getElementById("accessbody").innerHTML='<div class="empty">'+esc(e.message)+'</div>'; return; }
+  const owners=d.owners.length?d.owners.map(esc).join(", "):"—";
+  const rowsHtml=d.items.length?d.items.map(i=>'<div style="display:flex;align-items:center;gap:16px;padding:16px 20px;border-top:1px solid var(--line2)"><div class="avatar" style="width:34px;height:34px;font-size:13px">'+esc((i.display.replace("@","")[0]||"?").toUpperCase())+'</div><span style="flex:1;font-size:14.5px;font-weight:600" class="mono">'+esc(i.display)+'</span><span style="padding:4px 11px;border-radius:10px;background:#f1f1f4;color:var(--sub);font-size:12px;font-weight:600">'+esc(i.role_title)+'</span><button class="btn sm" data-rm="'+esc(i.subject)+'" style="border-color:#f2d9d9;color:#c23b3b">Убрать</button></div>').join(""):'<div class="empty">Доступ пока никому не выдан.</div>';
+  document.getElementById("accessbody").innerHTML='<div style="max-width:900px;margin:0 auto;display:flex;flex-direction:column;gap:22px">'+
+    '<section style="background:#fff;border:1px solid var(--line);border-radius:10px;padding:22px 24px"><div style="display:flex;gap:12px;flex-wrap:wrap"><input class="f" id="accInput" placeholder="@username или chat_id" style="flex:1;min-width:220px;padding:12px 15px"><select class="f" id="accRole" style="padding:12px 15px;min-width:150px;cursor:pointer"><option value="user">Сотрудник</option><option value="issuer">Выдающий</option><option value="admin">Админ</option></select><button class="btn pri" id="accAdd" style="padding:12px 20px">Добавить доступ</button></div><div style="margin-top:14px;font-size:12.5px;color:var(--muted)">Главные админы (защищены): <span class="mono" style="color:var(--sub)">'+owners+'</span></div></section>'+
+    '<div><div style="font-size:13px;font-weight:700;color:var(--muted);margin-bottom:10px">Кому выдан доступ</div><section style="background:#fff;border:1px solid var(--line);border-radius:10px;overflow:hidden">'+rowsHtml+'</section></div></div>';
+  const b=document.getElementById("accessbody");
+  b.querySelector("#accAdd").onclick=async ev=>{ const subject=b.querySelector("#accInput").value.trim(), role=b.querySelector("#accRole").value; if(!subject) return toast("Впишите @username или chat_id"); ev.target.disabled=true;
+    try{ const r=await api("/api/roles/set",{method:"POST",body:JSON.stringify({subject,role})}); toast(r.protected&&r.protected.length?"Защищён":(r.applied.join("; ")||"Без изменений")); renderAccess(); }catch(e){ toast(e.message); ev.target.disabled=false; } };
+  b.querySelectorAll("[data-rm]").forEach(x=>x.onclick=async()=>{ if(!confirm("Убрать доступ у "+x.dataset.rm+"?")) return; x.disabled=true;
+    try{ const r=await api("/api/roles/remove",{method:"POST",body:JSON.stringify({subject:x.dataset.rm})}); if(r.protected&&r.protected.length){ toast("Защищён"); x.disabled=false; } else { toast("Доступ убран"); renderAccess(); } }catch(e){ toast(e.message); x.disabled=false; } });
 }
 
-// --- Доступы -----------------------------------------------------------------
-function isSelf(subj) {
-  const s = String(subj || "").trim().replace(/^@/, "").toLowerCase();
-  return s === String(ME.chat_id) || (ME.username && s === ME.username.toLowerCase());
-}
-async function renderRoles() {
-  const c = document.getElementById("content");
-  c.innerHTML = '<div class="empty">Загрузка…</div>';
-  let data; try { data = await api("/api/roles"); } catch (e) { c.innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; return; }
-  const owners = data.owners.length ? data.owners.map(esc).join(", ") : "—";
-  c.innerHTML = '<div class="card"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
-    '<input class="f" id="subj" aria-label="@username или chat_id" style="flex:1;min-width:160px" placeholder="@username или chat_id">' +
-    '<select class="f" id="role" aria-label="Роль" style="width:auto"><option value="user">Сотрудник</option><option value="issuer">Выдающий</option><option value="admin">Админ</option></select>' +
-    '<button class="btn pri" id="add">Добавить доступ</button></div>' +
-    '<div class="sub" style="margin-top:8px">Главные админы (защищены): ' + owners + '</div></div>' +
-    '<div class="h2">Кому выдан доступ</div><div id="rl"></div>';
-  c.querySelector("#add").onclick = async (ev) => {
-    const subject = c.querySelector("#subj").value.trim(), role = c.querySelector("#role").value;
-    if (!subject) return toast("Впишите @username или chat_id");
-    if (isSelf(subject) && !confirm("Это вы. Сменить роль себе?")) return;
-    ev.target.disabled = true;
-    try { const res = await api("/api/roles/set", { method: "POST", body: JSON.stringify({ subject, role }) });
-      toast(res.protected && res.protected.length ? "Защищён: " + res.protected.join(", ") : (res.applied.join("; ") || "Без изменений"));
-      renderRoles();
-    } catch (e) { toast(e.message); ev.target.disabled = false; }
-  };
-  const rl = c.querySelector("#rl");
-  if (!data.items.length) { rl.innerHTML = '<div class="empty">Пока никому не выдан.</div>'; return; }
-  rl.innerHTML = '<table class="tbl full"><tbody>' + data.items.map(i =>
-    '<tr><td class="nm">' + esc(i.display) + '</td><td class="sub">' + esc(i.role_title) + '</td>' +
-    '<td class="act"><button class="btn sm dgr" data-rm="' + esc(i.subject) + '">Убрать</button></td></tr>').join("") + '</tbody></table>';
-  rl.querySelectorAll("[data-rm]").forEach(b => b.onclick = async () => {
-    if (!confirm("Убрать доступ у " + b.dataset.rm + "?")) return;
-    if (isSelf(b.dataset.rm) && !confirm("Это вы. Точно снять доступ себе? Вы потеряете доступ к панели.")) return;
-    b.disabled = true;
-    try { const res = await api("/api/roles/remove", { method: "POST", body: JSON.stringify({ subject: b.dataset.rm }) });
-      if (res.protected && res.protected.length) { toast("Защищён"); b.disabled = false; } else { toast("Доступ убран"); renderRoles(); }
-    } catch (e) { toast(e.message); b.disabled = false; } });
-}
-
-// --- Сотрудник: сайт не нужен, заявки — в боте --------------------------------
-// Роль user на сайт не заходит (заявки и статус живут в чате с ботом). Показываем
-// короткий экран с переходом в бота вместо веб-доски.
-async function showEmployeeNotice() {
-  let cfg = {}; try { cfg = await (await fetch("/api/config")).json(); } catch (e) {}
-  const uname = cfg.bot_username ? "@" + cfg.bot_username : "боте";
-  const botUrl = cfg.bot_username ? "https://t.me/" + cfg.bot_username : "";
-  document.getElementById("root").innerHTML =
-    '<div style="max-width:360px;margin:12vh auto 0;padding:0 16px">' +
-      '<div class="card" style="text-align:center;padding:28px 22px">' +
-        '<div class="logo" style="width:46px;height:46px;border-radius:13px;margin:0 auto 16px">' + ic("refresh", 24) + '</div>' +
-        '<div style="font-weight:600;font-size:18px;margin-bottom:6px">Заявки — в боте</div>' +
-        '<div class="sub" style="margin-bottom:20px">Замены запрашиваются прямо в чате с ботом ' + esc(uname) +
-          ': напишите имена профилей — бот создаст заявки и покажет статус.</div>' +
-        (botUrl ? '<a class="btn pri" href="' + botUrl + '" target="_blank" rel="noopener" style="width:100%;justify-content:center">Открыть бота ' + esc(uname) + '</a>' : "") +
-        ((tg && tg.initData) ? "" : '<div class="sub" style="margin-top:14px"><a href="/auth/logout" style="color:var(--accent)">выйти</a></div>') +
-      '</div>' +
-    '</div>';
-}
-
-// --- вход --------------------------------------------------------------------
-async function showLogin() {
-  let cfg = {}; try { cfg = await (await fetch("/api/config")).json(); } catch (e) {}
-  const root = document.getElementById("root");
-  if (!cfg.bot_username) { root.innerHTML = '<div class="empty">Вход не настроен (нет имени бота). Сообщите администратору.</div>'; return; }
-  const botUrl = "https://t.me/" + cfg.bot_username;
-  root.innerHTML =
-    '<div style="max-width:340px;margin:12vh auto 0;padding:0 16px">' +
-      '<div class="card" style="text-align:center;padding:28px 22px">' +
-        '<div class="logo" style="width:46px;height:46px;border-radius:13px;margin:0 auto 16px">' + ic("refresh", 24) + '</div>' +
-        '<div style="font-weight:600;font-size:18px;margin-bottom:6px">Замены аккаунтов</div>' +
-        '<div class="sub" style="margin-bottom:20px">Вход — через бота. Откройте его и нажмите «Открыть сайт».</div>' +
-        '<a class="btn pri" href="' + botUrl + '" target="_blank" rel="noopener" style="width:100%;justify-content:center">Открыть бота @' + esc(cfg.bot_username) + '</a>' +
-      '</div>' +
-    '</div>';
-}
-async function init() {
-  const inTg = !!(tg && tg.initData);
-  if (tg) { try { tg.ready(); tg.expand(); } catch (e) {} }
-  try { ME = await api("/api/me"); }
-  catch (e) { if (inTg) { document.getElementById("root").innerHTML = '<div class="empty">Нет доступа. ' + esc(e.message) + '</div>'; return; } return showLogin(); }
-  if (!ME.role) {
-    const uname = ME.username ? "@" + esc(ME.username) : "id " + esc(ME.chat_id);
-    document.getElementById("root").innerHTML = '<div class="empty"><div class="big">Доступ ещё не выдан</div>Сообщите админу свой ник: <b>' + uname + '</b>.' + (inTg ? "" : ' <a href="/auth/logout" style="color:var(--accent)">выйти</a>') + '</div>';
-    return;
-  }
-  if (ME.role === "user") return showEmployeeNotice();   // сотрудник работает в боте, не на сайте
+// --- вход / роли -------------------------------------------------------------
+async function showLogin(){ let cfg={}; try{ cfg=await (await fetch("/api/config")).json(); }catch(e){}
+  const root=document.getElementById("root");
+  if(!cfg.bot_username){ root.innerHTML='<div class="empty">Вход не настроен. Сообщите администратору.</div>'; return; }
+  root.innerHTML='<div style="max-width:360px;margin:12vh auto 0;padding:0 16px"><div style="background:#fff;border:1px solid var(--line);border-radius:16px;text-align:center;padding:30px 24px"><div style="width:46px;height:46px;border-radius:13px;background:var(--accent);margin:0 auto 16px"></div><div style="font-weight:800;font-size:18px;margin-bottom:6px">Замены аккаунтов</div><div style="color:var(--muted);margin-bottom:20px;font-size:13.5px">Вход — через бота. Откройте и нажмите «Открыть сайт».</div><a class="btn pri" href="https://t.me/'+esc(cfg.bot_username)+'" target="_blank" rel="noopener" style="width:100%;justify-content:center">Открыть бота @'+esc(cfg.bot_username)+'</a></div></div>'; }
+async function showEmployeeNotice(){ let cfg={}; try{ cfg=await (await fetch("/api/config")).json(); }catch(e){}
+  const uname=cfg.bot_username?"@"+cfg.bot_username:"боте", url=cfg.bot_username?"https://t.me/"+cfg.bot_username:"";
+  document.getElementById("root").innerHTML='<div style="max-width:360px;margin:12vh auto 0;padding:0 16px"><div style="background:#fff;border:1px solid var(--line);border-radius:16px;text-align:center;padding:30px 24px"><div style="width:46px;height:46px;border-radius:13px;background:var(--accent);margin:0 auto 16px"></div><div style="font-weight:800;font-size:18px;margin-bottom:6px">Заявки — в боте</div><div style="color:var(--muted);margin-bottom:20px;font-size:13.5px">Замены запрашиваются в чате с ботом '+esc(uname)+': напишите имена профилей.</div>'+(url?'<a class="btn pri" href="'+url+'" target="_blank" rel="noopener" style="width:100%;justify-content:center">Открыть бота '+esc(uname)+'</a>':"")+((tg&&tg.initData)?"":'<div style="margin-top:14px"><a href="/auth/logout" class="lnk">выйти</a></div>')+'</div></div>'; }
+async function init(){
+  const inTg=!!(tg&&tg.initData); if(tg){ try{ tg.ready(); tg.expand(); }catch(e){} }
+  try{ ME=await api("/api/me"); }catch(e){ if(inTg){ document.getElementById("root").innerHTML='<div class="empty">Нет доступа. '+esc(e.message)+'</div>'; return; } return showLogin(); }
+  if(!ME.role){ const u=ME.username?"@"+esc(ME.username):"id "+esc(ME.chat_id);
+    document.getElementById("root").innerHTML='<div class="empty"><div style="font-size:15px;font-weight:700;color:var(--text);margin-bottom:6px">Доступ ещё не выдан</div>Сообщите админу свой ник: <b>'+u+'</b>.'+(inTg?"":' <a href="/auth/logout" class="lnk">выйти</a>')+'</div>'; return; }
+  if(ME.role==="user") return showEmployeeNotice();
   go();
 }
 init();
