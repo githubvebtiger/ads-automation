@@ -54,7 +54,7 @@
            border-radius:var(--r); overflow:hidden; box-shadow:0 24px 60px rgba(0,0,0,.28); }
   .empty { padding:44px; text-align:center; color:var(--muted); font-size:13.5px; }
   .seg { display:inline-flex; gap:4px; padding:4px; background:#f6f6f8; border-radius:var(--r); }
-  .seg button { display:inline-flex; align-items:center; gap:8px; padding:8px 14px; border:none; border-radius:8px;
+  .seg button { display:inline-flex; align-items:center; gap:8px; padding:8px 14px; border:none; border-radius:10px;
                 font-size:13px; font-weight:600; cursor:pointer; background:transparent; color:var(--sub); }
   .seg button.on { background:var(--accent-bg); color:var(--accent-ink); }
   .seg .n { min-width:18px; padding:0 5px; border-radius:10px; font-size:11px; font-weight:700; background:var(--line); color:var(--muted); text-align:center; }
@@ -80,6 +80,11 @@ function plural(n,one,few,many){ const d=n%10,h=n%100;
   if(d===1&&h!==11) return one; if(d>=2&&d<=4&&(h<12||h>14)) return few; return many; }
 function toast(m){ const t=document.getElementById("toast"); t.textContent=m; t.classList.add("show");
   clearTimeout(t._h); t._h=setTimeout(()=>t.classList.remove("show"),2400); }
+// поле поиска с иконкой-лупой (как в макете): кружок слева от текста
+function searchField(id,val,ph,wrapStyle,inStyle){
+  return '<div style="position:relative;'+(wrapStyle||"")+'">'+
+    '<span style="position:absolute;left:12px;top:50%;transform:translateY(-50%);width:12px;height:12px;border:2px solid var(--faint);border-radius:50%;pointer-events:none"></span>'+
+    '<input class="f" id="'+esc(id)+'" value="'+esc(val)+'" placeholder="'+esc(ph)+'" style="'+(inStyle||"")+'"></div>'; }
 async function api(path,opts){ opts=opts||{};
   const h=Object.assign({"Content-Type":"application/json"}, opts.headers||{});
   if(tg&&tg.initData) h["X-Telegram-Init-Data"]=tg.initData;
@@ -167,7 +172,7 @@ function drawEmpList(list){
   if(q) l=list.filter(p=>((p.name||"")+" "+rosterNick(p.chat)).toLowerCase().includes(q));
   col.innerHTML='<div style="padding:20px 18px 12px"><h1 style="margin:0 0 4px;font-size:19px;font-weight:800;letter-spacing:-.02em">Сотрудники</h1>'+
     '<div style="font-size:12px;color:var(--muted);margin-bottom:13px">'+openTotal+' '+plural(openTotal,"открытая заявка","открытые заявки","открытых заявок")+'</div>'+
-    '<input class="f" id="empq" value="'+esc(EMPQ)+'" placeholder="поиск сотрудника" style="width:100%;padding:9px 13px"></div>'+
+    searchField("empq",EMPQ,"поиск сотрудника","","width:100%;padding:9px 13px 9px 33px")+'</div>'+
     '<div style="flex:1;overflow-y:auto;padding:0 10px 16px;display:flex;flex-direction:column;gap:2px">'+
     (l.length?l.map(empRow).join(""):'<div class="empty" style="padding:24px 14px">Никого не найдено.</div>')+'</div>';
   const inp=col.querySelector("#empq"); inp.oninput=()=>{ EMPQ=inp.value; const s=inp.selectionStart; drawEmpList(list); const ni=document.getElementById("empq"); if(ni){ ni.focus(); ni.setSelectionRange(s,s); } };
@@ -246,7 +251,7 @@ function drawDetBody(p,tickets){
   const tabs='<div class="seg">'+tabDefs.map(x=>'<button data-itab="'+x[0]+'" class="'+(ITAB===x[0]?"on":"")+'">'+x[1]+' <span class="n">'+x[2]+'</span></button>').join("")+'</div>';
   const waitN=items.filter(a=>a.status==="requested"||a.cls==="problem").length;
   const toolbar='<div style="flex:none;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 24px;border-bottom:1px solid var(--line);background:#fff;flex-wrap:wrap">'+
-    '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">'+tabs+'<input class="f" id="iq" value="'+esc(IQ)+'" placeholder="поиск аккаунта" style="width:190px;padding:8px 12px"></div>'+
+    '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">'+tabs+searchField("iq",IQ,"поиск аккаунта","","width:200px;padding:8px 12px 8px 31px")+'</div>'+
     '<div style="display:flex;align-items:center;gap:8px"><button class="btn" id="paste">Вставить пачку</button><button class="btn pri" id="giveAll">Выдать всё · '+waitN+'</button></div></div>';
   const iq=IQ.trim().toLowerCase();
   let vis=items.filter(a=>{ const okT= ITAB==="waiting"?a.status==="requested" : ITAB==="problem"?a.cls==="problem" : ITAB==="ready"?a.cls==="ok" : true;
@@ -323,7 +328,7 @@ function openPaste(box){
 
 // --- ЭКРАН: Аккаунты ---------------------------------------------------------
 async function renderAccounts(){
-  shell('<header style="flex:none;display:flex;align-items:center;justify-content:space-between;gap:20px;padding:20px 32px;border-bottom:1px solid var(--line);background:var(--bg)"><div style="display:flex;align-items:center;gap:18px;flex:1"><h1 style="margin:0;font-size:21px;font-weight:800;letter-spacing:-.02em">Аккаунты</h1><input class="f" id="accq" value="'+esc(ACCQ)+'" placeholder="поиск по профилю" style="flex:1;max-width:380px;background:#fff"></div><div style="display:flex;align-items:center;gap:16px"><span style="font-size:13px;color:var(--muted)">обновлено '+esc(ago(new Date(CACHE.at||Date.now()).toISOString())||"только что")+'</span><button class="btn pri" id="bulkRepl">+ Заменить пачкой</button></div></header><div id="accbody" style="flex:1;overflow-y:auto;padding:22px 32px 40px"></div>');
+  shell('<header style="flex:none;display:flex;align-items:center;justify-content:space-between;gap:20px;padding:20px 32px;border-bottom:1px solid var(--line);background:var(--bg)"><div style="display:flex;align-items:center;gap:18px;flex:1"><h1 style="margin:0;font-size:21px;font-weight:800;letter-spacing:-.02em">Аккаунты</h1>'+searchField("accq",ACCQ,"поиск по профилю","flex:1;max-width:380px","width:100%;padding:10px 14px 10px 34px;background:#fff")+'</div><div style="display:flex;align-items:center;gap:16px"><span style="font-size:13px;color:var(--muted)">обновлено '+esc(ago(new Date(CACHE.at||Date.now()).toISOString())||"только что")+'</span><button class="btn pri" id="bulkRepl">+ Заменить пачкой</button></div></header><div id="accbody" style="flex:1;overflow-y:auto;padding:22px 32px 40px"></div>');
   try{ await loadAccounts(); }catch(e){ document.getElementById("accbody").innerHTML='<div class="empty">'+esc(e.message)+'</div>'; return; }
   const q=document.getElementById("accq"); q.oninput=()=>{ ACCQ=q.value; const s=q.selectionStart; drawAcc(); const ni=document.getElementById("accq"); if(ni){ ni.focus(); ni.setSelectionRange(s,s); } };
   document.getElementById("bulkRepl").onclick=openBulkReplace;
