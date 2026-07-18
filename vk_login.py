@@ -262,6 +262,28 @@ def _login_field_visible(page) -> bool:
     return _first_visible(page, LOGIN_SELECTORS) is not None
 
 
+def _open_signin_form(page, attempts: int = 4) -> bool:
+    """Открывает форму входа VK ID и терпит нестабильность.
+
+    Диагностика показала: на лендинге (QR) кнопка «Other sign-in options» ведёт
+    на настоящую форму входа (input[name=login] + кнопка «Sign in»), НО VK иногда
+    не реагирует на первый клик (бот повисает) либо уводит на «Create account».
+    Поэтому жмём повторно, пока не увидим поле логина/кнопку входа; если занесло
+    в регистрацию — сначала «назад». Возвращает True, если форма входа открыта."""
+    for _ in range(attempts):
+        if _first_visible(page, LOGIN_SELECTORS) or _first_visible(page, SIGNIN_MARK_SELECTORS):
+            return True                                    # форма входа уже перед нами
+        body = _body_text(page)
+        if _looks_like_registration(page) or "create account" in body \
+           or "phone number to sign in" in body:
+            _click_first(page, BACK_SELECTORS)             # ушли в регистрацию — назад
+            _pause(page, 400, 900)
+        _wait_for_any(page, OTHER_OPTIONS_SELECTORS, timeout_ms=4000)
+        _click_first(page, OTHER_OPTIONS_SELECTORS)        # (пере)открыть форму входа
+        _wait_for_any(page, LOGIN_SELECTORS + SIGNIN_MARK_SELECTORS, timeout_ms=6000)
+    return _first_visible(page, LOGIN_SELECTORS) is not None
+
+
 def _ensure_signin_screen(page, attempts: int = 3) -> bool:
     """VK ID иногда открывает автосессии «Create account» вместо формы входа
     (у пользователя вручную «Other sign-in options» ведёт на «Sign in to VK»).
@@ -380,10 +402,7 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = 
     # Шаг 0 — лендинг показывает QR-вход. Раскрываем форму логина:
     # дождаться кнопки «другой способ», пробивающе кликнуть, дождаться поля логина.
     if not _login_field_visible(page):
-        if _wait_for_any(page, OTHER_OPTIONS_SELECTORS, timeout_ms=10000):
-            _click_first(page, OTHER_OPTIONS_SELECTORS)
-            _wait_for_any(page, LOGIN_SELECTORS, timeout_ms=10000)
-        _ensure_signin_screen(page)   # VK иногда открывает «Create account» — вернуться на вход
+        _open_signin_form(page)       # повторяет клик, пока не откроется форма входа
         shot("01b_login_form")
 
     # Если логинимся почтой — переключаемся на вкладку Email.

@@ -224,6 +224,23 @@ def test_registration_beats_password_field():
     assert v._wait_for_next_step(page, ctx_anon()) == "registration"
 
 
+def test_open_signin_form_ok_when_login_present():
+    # поле логина уже на экране → форма входа открыта, ничего делать не нужно
+    page = FakePage(visible={'input[name="login"]'})
+    assert v._open_signin_form(page) is True
+
+
+def test_open_signin_form_ok_when_signin_button():
+    page = FakePage(visible={'button:has-text("Sign in")'})
+    assert v._open_signin_form(page) is True
+
+
+def test_open_signin_form_gives_up_when_nothing():
+    # ни формы входа, ни «Other sign-in options» — после попыток вернём False
+    page = FakePage(visible=set())
+    assert v._open_signin_form(page) is False
+
+
 def test_ensure_signin_screen_ok_when_signin_button():
     # на форме входа есть кнопка «Sign in» → экран пригоден, ничего не делаем
     page = FakePage(visible={'button:has-text("Sign in")', 'input[type="tel"]'})
