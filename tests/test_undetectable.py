@@ -23,19 +23,19 @@ class FakeResp:
 
 def test_get_success(monkeypatch):
     monkeypatch.setattr(u.requests, "request",
-                        lambda method, url, json, timeout: FakeResp({"status": "success", "data": {"x": 1}}))
+                        lambda method, url, json, timeout, params=None: FakeResp({"status": "success", "data": {"x": 1}}))
     assert u._get("/list")["data"] == {"x": 1}
 
 
 def test_get_status_error_raises(monkeypatch):
     monkeypatch.setattr(u.requests, "request",
-                        lambda method, url, json, timeout: FakeResp({"status": "error", "data": {}}))
+                        lambda method, url, json, timeout, params=None: FakeResp({"status": "error", "data": {}}))
     with pytest.raises(u.UndetectableError):
         u._get("/x")
 
 
 def test_get_network_error_raises(monkeypatch):
-    def boom(method, url, json, timeout):
+    def boom(method, url, json, timeout, params=None):
         raise u.requests.RequestException("connection refused")
     monkeypatch.setattr(u.requests, "request", boom)
     with pytest.raises(u.UndetectableError):
@@ -44,7 +44,7 @@ def test_get_network_error_raises(monkeypatch):
 
 def test_get_non_json_raises(monkeypatch):
     monkeypatch.setattr(u.requests, "request",
-                        lambda method, url, json, timeout: FakeResp(text="<html>", raise_json=True))
+                        lambda method, url, json, timeout, params=None: FakeResp(text="<html>", raise_json=True))
     with pytest.raises(u.UndetectableError):
         u._get("/x")
 
@@ -52,7 +52,7 @@ def test_get_non_json_raises(monkeypatch):
 def test_post_sends_json_and_parses(monkeypatch):
     captured = {}
 
-    def fake_request(method, url, json, timeout):
+    def fake_request(method, url, json, timeout, params=None):
         captured["method"] = method
         captured["url"] = url
         captured["json"] = json
@@ -158,12 +158,25 @@ def test_find_profiles_by_folder(monkeypatch):
 # --- start_profile: обычный + уже запущен -------------------------------------
 
 def test_start_profile_normal(monkeypatch):
-    monkeypatch.setattr(u, "_get", lambda path: {"data": {"debug_port": "6000"}})
+    monkeypatch.setattr(u, "_get", lambda path, params=None: {"data": {"debug_port": "6000"}})
     assert u.start_profile("ID1")["debug_port"] == "6000"
 
 
+def test_start_profile_opens_start_pages(monkeypatch):
+    """По умолчанию при запуске открываем vk.ru (параметр start-pages)."""
+    seen = {}
+    monkeypatch.setattr(u, "_get",
+                        lambda path, params=None: seen.update(params or {}) or {"data": {"debug_port": "1"}})
+    u.start_profile("ID1")
+    assert seen.get("start-pages") == u.START_PAGES == "https://vk.ru/"
+    # явный пустой список — ничего не открываем
+    seen.clear()
+    u.start_profile("ID1", start_pages="")
+    assert seen == {}
+
+
 def test_start_profile_already_started_falls_back_to_list(monkeypatch):
-    def fake_get(path):
+    def fake_get(path, params=None):
         if path.startswith("/profile/start/"):
             raise u.UndetectableError("Profile already started")
         if path == "/list":
@@ -176,7 +189,7 @@ def test_start_profile_already_started_falls_back_to_list(monkeypatch):
 
 
 def test_start_profile_no_endpoint_raises(monkeypatch):
-    monkeypatch.setattr(u, "_get", lambda path: {"data": {}})
+    monkeypatch.setattr(u, "_get", lambda path, params=None: {"data": {}})
     with pytest.raises(u.UndetectableError):
         u.start_profile("ID1")
 

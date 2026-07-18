@@ -22,11 +22,12 @@ class UndetectableError(RuntimeError):
     """Любая ошибка при работе с Local API Undetectable."""
 
 
-def _request(method: str, path: str, body: dict | None = None) -> dict:
+def _request(method: str, path: str, body: dict | None = None,
+             params: dict | None = None) -> dict:
     """Единый HTTP-вызов к Local API: запрос → разбор JSON → проверка status."""
     url = f"{BASE_URL}{path}"
     try:
-        resp = requests.request(method, url, json=body, timeout=TIMEOUT)
+        resp = requests.request(method, url, json=body, params=params, timeout=TIMEOUT)
     except requests.RequestException as exc:
         raise UndetectableError(
             f"Не удалось обратиться к Undetectable по {url}. "
@@ -44,8 +45,8 @@ def _request(method: str, path: str, body: dict | None = None) -> dict:
     return payload
 
 
-def _get(path: str) -> dict:
-    return _request("GET", path)
+def _get(path: str, params: dict | None = None) -> dict:
+    return _request("GET", path, params=params)
 
 
 def _post(path: str, body: dict) -> dict:
@@ -138,16 +139,28 @@ def find_profiles_by_folder(folder: str) -> list[dict]:
     ]
 
 
-def start_profile(profile_id: str) -> dict:
+# Стартовая страница при запуске профиля. Local API НЕ умеет прописывать её в сам
+# профиль (в /profile/create такого поля нет) — только открыть вкладку при запуске
+# через параметр start-pages. Пусто = не открывать (поведение по умолчанию антика).
+START_PAGES = os.environ.get("VK_START_URL", "https://vk.ru/")
+
+
+def start_profile(profile_id: str, start_pages: str | None = None) -> dict:
     """Запускает профиль и возвращает data с debug_port и websocket_link.
+
+    start_pages — какие вкладки открыть при запуске (через запятую). None → берём
+    START_PAGES (по умолчанию vk.ru), "" → не открывать ничего. Работает только для
+    запуска через API; на ручное открытие профиля в программе не влияет.
 
     Если профиль уже запущен (частый случай — окно открыто вручную),
     Undetectable отдаёт ошибку 'Profile already started'. В этом случае
     берём точку подключения из /list, где для запущенного профиля уже
     лежат debug_port и websocket_link.
     """
+    pages = START_PAGES if start_pages is None else start_pages
+    params = {"start-pages": pages} if pages else None
     try:
-        data = _get(f"/profile/start/{profile_id}").get("data", {})
+        data = _get(f"/profile/start/{profile_id}", params=params).get("data", {})
     except UndetectableError as exc:
         if "already started" not in str(exc).lower():
             raise
