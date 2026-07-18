@@ -209,17 +209,27 @@ def api_board(u: dict = Depends(require("admin", "issuer"))):
     return {"items": [_acc_view(a, names) for a in accs]}
 
 
+def _split_name_proxy(line: str):
+    """Строка заявки «имя_профиля [прокси]». Прокси — последний пробельный токен,
+    если содержит ':' (host:port[:login:pass]); остальное — имя (в имени бывают
+    пробелы). Возвращает (имя, прокси)."""
+    line = (line or "").strip()
+    if not line:
+        return "", ""
+    toks = line.split()
+    if len(toks) >= 2 and ":" in toks[-1]:
+        return " ".join(toks[:-1]).strip(), toks[-1].strip()
+    return line, ""
+
+
 @app.post("/api/request")
 def api_request(body: RequestBody, u: dict = Depends(require("admin", "issuer"))):
-    """Создать заявки на замену по именам профилей. По умолчанию — на себя;
-    выдающий/админ может оформить на конкретного сотрудника (target = его chat_id),
-    чтобы заявка легла под правильного сотрудника, а не под выдающего.
+    """Создать заявки на замену. Каждая строка: `имя_профиля [прокси]` — прокси
+    (host:port[:login:pass]) необязателен, сохраняется на аккаунт, чтобы профиль
+    создался С НИМ при замене. По умолчанию заявка на себя; target — на сотрудника.
     Сайт — только для админа/выдающего; сотрудник делает заявки в боте."""
-    names = bot.parse_request_names(body.names)
-    if not names:
-        raise HTTPException(status_code=400, detail="Не разобрал имена профилей.")
     target = (body.target or "").strip()
-    created = 0
+    created, seen = 0, set()
     with db.connect() as conn:
         if target:                                  # на конкретного сотрудника
             chat = target
@@ -227,10 +237,18 @@ def api_request(body: RequestBody, u: dict = Depends(require("admin", "issuer"))
         else:                                       # на себя (выдающий)
             chat = str(u["chat_id"])
             who = u["username"] or str(u["chat_id"])
-        for n in names:
-            if db.request_replacement(conn, n, requested_by=who, requested_chat=chat):
+        for raw in (body.names or "").split("\n"):
+            name, proxy = _split_name_proxy(raw)
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            if db.request_replacement(conn, name, requested_by=who, requested_chat=chat):
                 created += 1
-    return {"created": created, "names": names}
+                if proxy:
+                    db.set_proxy(conn, name, proxy)     # указан явно → подтверждён (guess=0)
+    if not seen:
+        raise HTTPException(status_code=400, detail="Не разобрал имена профилей.")
+    return {"created": created}
 
 
 @app.post("/api/fulfill")

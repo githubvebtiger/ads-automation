@@ -180,6 +180,32 @@ def test_request_on_behalf_of_employee(client):
     assert row["requested_chat"] == "900" and row["requested_by"] == "Иван Иванов"
 
 
+def test_request_with_proxy_sets_account_proxy(client):
+    """Заявка со строкой «имя прокси» сохраняет прокси на аккаунт (для создания
+    профиля с ним), имя с пробелами сохраняется целиком."""
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+    r = client.post("/api/request",
+                    json={"names": "1.1.2 Виктор Дмитриевич 1.2.3.4:8000:u:p"},
+                    headers=_hdr({"id": 777}))
+    assert r.status_code == 200 and r.json()["created"] == 1
+    with db.connect() as c:
+        acc = db.get_account(c, "1.1.2 Виктор Дмитриевич")
+    assert acc is not None and acc["proxy"] == "1.2.3.4:8000:u:p"
+    assert acc["request"] == "requested" and acc["proxy_guess"] == 0   # указан явно
+
+
+def test_request_without_proxy_still_works(client):
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+    r = client.post("/api/request", json={"names": "1.1.2 Виктор Дмитриевич"},
+                    headers=_hdr({"id": 777}))
+    assert r.json()["created"] == 1
+    with db.connect() as c:
+        acc = db.get_account(c, "1.1.2 Виктор Дмитриевич")
+    assert acc["request"] == "requested" and not (acc["proxy"] or "")   # имя целиком, прокси нет
+
+
 def test_issuer_orders_and_fulfills_own(client):
     """Выдающий сам заказывает замену на себя и сам же её выдаёт (self-serve)."""
     with db.connect() as c:

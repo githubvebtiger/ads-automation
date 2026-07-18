@@ -433,10 +433,10 @@ function openRequest(person){
       return '<option value="'+esc(p.chat)+'">'+esc(p.name)+(nick?" (@"+esc(nick)+")":"")+'</option>'; }).join("");
   const o=document.createElement("div"); o.className="over";
   o.innerHTML='<div class="modal">'+
-    '<div style="padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:800;letter-spacing:-.01em">Запросить замену</div><div style="font-size:12.5px;color:var(--muted);margin-top:3px">Каждая строка — один аккаунт. Заявка оформится на выбранного заявителя.</div></div>'+
+    '<div style="padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:800;letter-spacing:-.01em">Запросить замену</div><div style="font-size:12.5px;color:var(--muted);margin-top:3px">Строка: <b style="color:var(--sub)">имя_профиля прокси</b> — прокси необязателен (host:port:логин:пароль). Профиль создастся с ним.</div></div>'+
     '<div style="padding:18px 22px"><div style="font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin-bottom:6px">Для кого</div>'+
       '<select class="f" id="rtarget" style="width:100%;padding:10px 12px;border-color:#e4e4e9;cursor:pointer;margin-bottom:12px">'+opts+'</select>'+
-      '<textarea id="rta" placeholder="vk-79990000000&#10;11.1.1 Виктор Антонович&#10;…" style="width:100%;height:130px;resize:vertical;padding:12px 14px;border:1px solid #e4e4e9;border-radius:10px;font-family:var(--mono);font-size:12.5px;line-height:1.6;background:var(--soft)"></textarea></div>'+
+      '<textarea id="rta" placeholder="1.1.2 Виктор Дмитриевич 1.2.3.4:8000:user:pass&#10;vk-79990000000 5.6.7.8:8000:user:pass&#10;…" style="width:100%;height:130px;resize:vertical;padding:12px 14px;border:1px solid #e4e4e9;border-radius:10px;font-family:var(--mono);font-size:12.5px;line-height:1.6;background:var(--soft)"></textarea></div>'+
     '<div style="padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:10px"><button class="btn" id="rcancel" style="color:var(--sub);font-weight:600">Отмена</button><button class="btn pri" id="rapply">Запросить</button></div></div>';
   o.onclick=e=>{ if(e.target===o) o.remove(); };
   o.querySelector("#rcancel").onclick=()=>o.remove();
