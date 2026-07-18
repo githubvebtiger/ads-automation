@@ -42,6 +42,8 @@
           font-size:11.5px; font-weight:600; white-space:nowrap; }
   .chip.lg { gap:7px; padding:5px 11px; font-size:12.5px; }
   .chip .dot { width:6px; height:6px; border-radius:50%; flex:none; }
+  @keyframes livepulse { 0%,100%{opacity:1} 50%{opacity:.28} }
+  .dot.live { animation:livepulse 1.1s ease-in-out infinite; }
   .emprow:hover { background:#f6f6f8; }
   .drow:hover { background:#fbfbfc; }
   .avatar { border-radius:50%; background:var(--accent-bg); color:var(--text); font-weight:700;
@@ -72,7 +74,7 @@ const tg = window.Telegram && window.Telegram.WebApp;
 let ME=null, SECTION="employees", ACC=[], PERSON=null;
 let EMPQ="", ITAB="all", IQ="", SELTICKET="";          // выбранная заявка (тикет)
 let ACCTAB="all", ACCQ="", ASEL=new Set();
-let CACHE={accounts:null, at:0}, ROSTER=null, FOLDERS=null;
+let CACHE={accounts:null, at:0}, ROSTER=null, FOLDERS=null, POLL=null;
 const ROLE_NAME={admin:"Админ", issuer:"Выдающий", user:"Сотрудник"};
 
 function esc(s){ return String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
@@ -107,12 +109,28 @@ function bucket(a){
   if(a.cls==="ok") return "ready";
   if(a.cls==="deleted"||a.status==="cancelled") return "cancelled";
   return "progress"; }
-function stChip(a,lg){ const k=bucket(a), c=STCOL[k];
-  return '<span class="chip'+(lg?" lg":"")+'" style="background:'+c.bg+';color:'+c.fg+'"><span class="dot" style="background:'+c.dot+'"></span>'+esc(a.label||GRP[k])+'</span>'; }
+function stChip(a,lg){ const k=bucket(a), c=STCOL[k], live=k==="progress"?" live":"";
+  return '<span class="chip'+(lg?" lg":"")+'" style="background:'+c.bg+';color:'+c.fg+'"><span class="dot'+live+'" style="background:'+c.dot+'"></span>'+esc(a.label||GRP[k])+'</span>'; }
 
 // --- данные ------------------------------------------------------------------
 async function loadAccounts(force){ if(force||!CACHE.accounts){ CACHE.accounts=(await api("/api/accounts")).items; CACHE.at=Date.now(); } ACC=CACHE.accounts; return ACC; }
 async function refresh(){ await loadAccounts(true); go(); }
+function stopPoll(){ if(POLL){ clearInterval(POLL); POLL=null; } }
+// пока есть аккаунты «в работе» — тихо обновляем доску, чтобы статус сам перещёлкнулся
+function startPoll(){
+  stopPoll();
+  if(!ACC.some(a=>bucket(a)==="progress")) return;
+  const sig=()=>ACC.map(a=>a.name+":"+bucket(a)+":"+(a.updated_at||"")).join("|");
+  POLL=setInterval(async()=>{
+    if(SECTION!=="employees"){ stopPoll(); return; }
+    if(document.querySelector(".over")) return;                                   // открыта модалка
+    if([...document.querySelectorAll(".cr")].some(i=>i.value.trim()!==""||i===document.activeElement)) return; // выдающий печатает
+    let before; try{ before=sig(); await loadAccounts(true); }catch(e){ return; }
+    const list=people(); window._openTotal=list.reduce((x,p)=>x+p.c.req+p.c.prob,0);
+    if(before!==sig()){ drawEmpList(list); drawEmpDetail(list); }
+    if(!ACC.some(a=>bucket(a)==="progress")) stopPoll();
+  }, 15000);
+}
 async function ensureRoster(){ if(ROSTER) return ROSTER; try{ ROSTER=(await api("/api/employees_roster")).items||[]; }catch(e){ ROSTER=[]; } return ROSTER; }
 async function ensureFolders(){ if(FOLDERS) return FOLDERS; try{ FOLDERS=(await api("/api/folders")).folders||[]; }catch(e){ FOLDERS=[]; } return FOLDERS; }
 function counts(rows){ return { total:rows.length, req:rows.filter(a=>a.status==="requested").length,
@@ -151,6 +169,7 @@ function shell(inner){
 function meLabel(){ return ME.name?ME.name:(ME.username?"@"+ME.username:"id "+ME.chat_id); }
 
 function go(){
+  stopPoll();
   if(SECTION==="employees") return renderEmployees();
   if(SECTION==="accounts") return renderAccounts();
   if(SECTION==="stats") return renderStats();
@@ -164,7 +183,7 @@ async function renderEmployees(){
   const list=people();
   window._openTotal=list.reduce((a,p)=>a+p.c.req+p.c.prob,0);
   if(!PERSON||!list.some(p=>p.chat===PERSON)) PERSON=list[0]?list[0].chat:null;
-  drawEmpList(list); drawEmpDetail(list);
+  drawEmpList(list); drawEmpDetail(list); startPoll();
   // обновить бейдж на рельсе
   const rb=document.querySelector('[data-sec="employees"]'); if(rb&&!rb.querySelector("span[style*='top:5px']")&&window._openTotal){ /* перерисуется на следующем shell */ }
 }
@@ -293,7 +312,7 @@ function detRow(a){
   return '<div class="drow" style="display:grid;grid-template-columns:1.6fr 0.9fr 1.8fr 116px;gap:14px;align-items:center;padding:10px 24px;border-bottom:1px solid var(--line2)">'+
     '<div style="min-width:0"><div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(a.name)+'</div>'+
       '<div data-fld="'+esc(a.name)+'" style="font-size:11px;color:var(--faint);margin-top:1px">'+esc(a.folder||"")+'</div></div>'+
-    '<div>'+stChip(a)+'</div>'+
+    '<div>'+stChip(a)+(b==="progress"&&a.updated_at?'<div style="font-size:11px;color:var(--faint);margin-top:3px">'+esc(ago(a.updated_at))+' в работе</div>':"")+'</div>'+
     '<div style="min-width:0">'+cred+'</div>'+
     '<div style="display:flex;justify-content:flex-end;gap:6px;align-items:center">'+act+'</div></div>';
 }
