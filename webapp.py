@@ -160,6 +160,7 @@ def _acc_view(a: dict, names: dict | None = None, req: dict | None = None) -> di
         "login": a.get("vk_login") or "",
         "password": a.get("vk_password") or "",
         "proxy": a.get("proxy") or "",
+        "proxy_guess": bool(a.get("proxy_guess")),              # прокси из пачки — надо проверить
         "requested_at": (req or {}).get(a.get("name")) or "",   # для группировки в тикеты
     }
 
@@ -469,29 +470,32 @@ def api_assign_folder(body: FolderBody, u: dict = Depends(require("admin", "issu
     return {"assigned": assigned, "failed": failed, "group": group}
 
 
-def _folder_key(name: str) -> str | None:
-    """Номер папки из имени вида A.B.C — это ВТОРАЯ цифра (B). Прокси общий по папке:
-    у всех аккаунтов с одинаковой второй цифрой один прокси (напр. все *.6.* — папка 6).
-    Возвращает B как строку или None, если имя не в этом формате."""
+def _pack_key(name: str):
+    """«Тот же аккаунт в другой пачке» = имя A.B.C с одинаковыми A (номер аккаунта)
+    и C (подаккаунт), но другим B (папка). Ключ = (A, C); B игнорируем. Прокси у
+    таких повторяется. Возвращает (A, C) или None, если имя не в этом формате."""
     tok = (name or "").strip().split()[0] if (name or "").strip() else ""
     parts = tok.split(".")
-    return parts[1].strip() if len(parts) >= 2 and parts[1].strip() else None
+    if len(parts) >= 3 and parts[0].strip() and parts[2].strip():
+        return (parts[0].strip(), parts[2].strip())
+    return None
 
 
 @app.post("/api/proxy_autofill")
 def api_proxy_autofill(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
-    """Заполняет прокси у аккаунтов БЕЗ прокси, беря его у соседа по пачке (та же
-    вторая цифра = папка), у кого прокси есть. Применяет к профилю + пишет в БД."""
+    """Заполняет прокси у аккаунтов БЕЗ прокси, беря его у аккаунта с тем же номером
+    (A) и подаккаунтом (C), но в ДРУГОЙ пачке (B). Ставит флаг «проверить» (guess).
+    Применяет к профилю + пишет в БД."""
     ptype = os.environ.get("VK_PROXY_TYPE", "http")
     filled, nofound = [], []
     with db.connect() as conn:
         accs = db.list_accounts(conn)
-        by_folder: dict = {}                       # папка → прокси (от первого, у кого есть)
+        by_pack: dict = {}                         # (A,C) → прокси (от первого, у кого есть)
         for a in accs:
-            fk = _folder_key(a.get("name"))
+            k = _pack_key(a.get("name"))
             p = (a.get("proxy") or "").strip()
-            if fk and p:
-                by_folder.setdefault(fk, p)
+            if k and p:
+                by_pack.setdefault(k, p)
         acc_by_name = {a["name"]: a for a in accs}
         names = [n.strip() for n in body.names if n and n.strip()] or list(acc_by_name)
         for n in names:
@@ -500,12 +504,12 @@ def api_proxy_autofill(body: NamesBody, u: dict = Depends(require("admin", "issu
                 if not a:
                     nofound.append(n)
                 continue
-            src = by_folder.get(_folder_key(n) or "")
+            src = by_pack.get(_pack_key(n))
             if not src:
                 nofound.append(n)
                 continue
-            db.set_proxy(conn, n, src)
-            db.log_event(conn, n, "proxy", f"прокси из пачки (папка {_folder_key(n)})")
+            db.set_proxy(conn, n, src, guess=True)         # догадка → флаг «проверить»
+            db.log_event(conn, n, "proxy", "прокси из пачки (другой A.C) — проверить")
             try:
                 pid = undetectable.resolve_profile_id(n)
                 undetectable.update_profile(pid, {"proxy": f"{ptype}://{src}"})

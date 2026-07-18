@@ -270,12 +270,13 @@ def test_set_proxy_saves_to_db(client, monkeypatch):
                     headers=_hdr({"id": 777}))
     assert r.status_code == 200 and r.json()["done"] == ["vk-p"]
     with db.connect() as c:
-        assert db.get_account(c, "vk-p")["proxy"] == "1.2.3.4:8000:u:p"
+        row = db.get_account(c, "vk-p")
+    assert row["proxy"] == "1.2.3.4:8000:u:p" and row["proxy_guess"] == 0   # ручной = подтверждён
 
 
-def test_proxy_autofill_from_folder_sibling(client, monkeypatch):
-    """Автозаполнение прокси: аккаунт без прокси берёт его у соседа с той же второй
-    цифрой (папкой)."""
+def test_proxy_autofill_from_same_number_other_pack(client, monkeypatch):
+    """Автозаполнение прокси: тот же A и C (номер+подаккаунт), другая пачка B —
+    1.1.2 берёт прокси у 1.5.2 и помечается флагом «проверить»."""
     import undetectable
 
     def _no_api(*a, **k):
@@ -283,17 +284,18 @@ def test_proxy_autofill_from_folder_sibling(client, monkeypatch):
     monkeypatch.setattr(undetectable, "resolve_profile_id", _no_api)
     with db.connect() as c:
         db.set_role(c, "777", "issuer")
-        c.execute("INSERT INTO accounts(name, proxy) VALUES('11.6.1 Антон','1.2.3.4:8000:u:p')")
-        c.execute("INSERT INTO accounts(name) VALUES('5.6.2 Михаил')")   # папка 6, без прокси
-    r = client.post("/api/proxy_autofill", json={"names": ["5.6.2 Михаил"]},
+        c.execute("INSERT INTO accounts(name, proxy) VALUES('1.5.2 Иван','1.2.3.4:8000:u:p')")
+        c.execute("INSERT INTO accounts(name) VALUES('1.1.2 Пётр')")   # тот же A=1,C=2, B другой
+    r = client.post("/api/proxy_autofill", json={"names": ["1.1.2 Пётр"]},
                     headers=_hdr({"id": 777}))
-    assert r.status_code == 200 and r.json()["filled"] == ["5.6.2 Михаил"]
+    assert r.status_code == 200 and r.json()["filled"] == ["1.1.2 Пётр"]
     with db.connect() as c:
-        assert db.get_account(c, "5.6.2 Михаил")["proxy"] == "1.2.3.4:8000:u:p"
+        row = db.get_account(c, "1.1.2 Пётр")
+    assert row["proxy"] == "1.2.3.4:8000:u:p" and row["proxy_guess"] == 1   # флаг «проверить»
 
 
-def test_proxy_autofill_nofound_other_folder(client, monkeypatch):
-    """Если в папке нет соседа с прокси — nofound, чужие папки не берём."""
+def test_proxy_autofill_nofound_other_number(client, monkeypatch):
+    """Другой номер аккаунта (A) — не совпадает по (A,C), берём только своих."""
     import undetectable
 
     def _no_api(*a, **k):
@@ -301,11 +303,11 @@ def test_proxy_autofill_nofound_other_folder(client, monkeypatch):
     monkeypatch.setattr(undetectable, "resolve_profile_id", _no_api)
     with db.connect() as c:
         db.set_role(c, "777", "issuer")
-        c.execute("INSERT INTO accounts(name, proxy) VALUES('11.6.1 Антон','1.2.3.4:8000:u:p')")
-        c.execute("INSERT INTO accounts(name) VALUES('1.1.2 Виктор')")   # папка 1 — соседа нет
-    r = client.post("/api/proxy_autofill", json={"names": ["1.1.2 Виктор"]},
+        c.execute("INSERT INTO accounts(name, proxy) VALUES('3.1.2 Иван','1.2.3.4:8000:u:p')")
+        c.execute("INSERT INTO accounts(name) VALUES('1.1.2 Пётр')")   # A=1 vs 3 — не совпало
+    r = client.post("/api/proxy_autofill", json={"names": ["1.1.2 Пётр"]},
                     headers=_hdr({"id": 777}))
-    assert r.json()["nofound"] == ["1.1.2 Виктор"]
+    assert r.json()["nofound"] == ["1.1.2 Пётр"]
 
 
 def test_replace_batch_without_prior_request(client):

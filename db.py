@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS accounts (
     requested_by TEXT,   -- кто запросил замену (username для отображения)
     requested_chat TEXT, -- chat_id заявителя (для финального уведомления)
     attempts     INTEGER DEFAULT 0,  -- число попыток входа (для авто-ретрая с бэк-оффом)
+    proxy_guess  INTEGER DEFAULT 0,  -- 1 = прокси взят из пачки (догадка), надо перепроверить
     updated_at   TEXT
 );
 CREATE TABLE IF NOT EXISTS boards (
@@ -95,6 +96,7 @@ _LATER_COLUMNS = (
     ("requested_by", "TEXT"),
     ("requested_chat", "TEXT"),
     ("attempts", "INTEGER DEFAULT 0"),
+    ("proxy_guess", "INTEGER DEFAULT 0"),
 )
 
 # Статусы «профиль пересоздан/создан, но ещё не залогинен» (кандидаты на вход).
@@ -219,13 +221,14 @@ def set_cloud_id(conn, name: str, cloud_id: str, now: str | None = None) -> None
     _set_field(conn, name, "cloud_id", cloud_id, now)
 
 
-def set_proxy(conn, name: str, proxy: str, now: str | None = None) -> None:
-    """Сохраняет прокси аккаунта (строка host:port:login:pass) — применяется к
-    профилю и при последующих пересозданиях. Прямой UPDATE: proxy — пользовательское
-    поле, не системное (_set_field его не пускает)."""
+def set_proxy(conn, name: str, proxy: str, guess: bool = False,
+              now: str | None = None) -> None:
+    """Сохраняет прокси аккаунта (host:port:login:pass). guess=True — прокси взят из
+    пачки по догадке (ставим флаг proxy_guess=1, чтобы подсветить «проверь»); ручная
+    установка сбрасывает флаг (0 = подтверждён человеком)."""
     conn.execute(
-        "UPDATE accounts SET proxy = ?, updated_at = ? WHERE name = ?",
-        ((proxy or "").strip(), now or _now(), name),
+        "UPDATE accounts SET proxy = ?, proxy_guess = ?, updated_at = ? WHERE name = ?",
+        ((proxy or "").strip(), 1 if guess else 0, now or _now(), name),
     )
 
 

@@ -552,7 +552,7 @@ function drawAcc(){
     const accent=a.status==="requested"?"#e9a13b":(a.cls==="problem"?"#e35555":"transparent");
     return '<div style="'+headStyle+';border-top:1px solid var(--line2);box-shadow:inset 3px 0 0 '+accent+'">'+
       '<div><input type="checkbox" data-sel="'+esc(a.name)+'" '+(on?"checked":"")+' style="width:16px;height:16px;accent-color:var(--accent);cursor:pointer"></div>'+
-      '<div class="lnk" data-log="'+esc(a.name)+'" title="Открыть лог аккаунта" style="font-size:14px;font-weight:600;color:var(--text);word-break:break-all;cursor:pointer">'+esc(a.name)+'</div>'+
+      '<div style="min-width:0"><span class="lnk" data-log="'+esc(a.name)+'" title="Открыть лог аккаунта" style="font-size:14px;font-weight:600;color:var(--text);word-break:break-all;cursor:pointer">'+esc(a.name)+'</span>'+(a.proxy_guess?'<div style="font-size:11px;color:#a86a12;margin-top:2px" title="Прокси взят из другой пачки по догадке — перепроверь">⚠ проверить прокси</div>':'')+'</div>'+
       '<div>'+stChip(a,true)+'</div>'+
       '<div>'+(a.requested_by?'<span class="lnk" data-emp="'+esc(a.requested_chat)+'" style="font-size:13.5px;font-weight:600">'+esc(a.requested_by)+'</span>':'<span class="muted">—</span>')+'</div>'+
       '<div style="font-size:13px;color:var(--muted)">'+esc(ago(a.updated_at))+'</div>'+
