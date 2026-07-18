@@ -255,6 +255,21 @@ def api_replace(body: FulfillBody, u: dict = Depends(require("admin", "issuer"))
     return {"done": done, "bad": bad}
 
 
+@app.post("/api/draft")
+def api_draft(body: FulfillBody, u: dict = Depends(require("admin", "issuer"))):
+    """Авто-сохранение ЧЕРНОВИКА кредов под пендинг-заявки (без запуска выдачи).
+    Чтобы введённое одним выдающим видели все и оно не терялось при закрытии
+    вкладки. Пишет только в заявки (db.save_draft фильтрует request='requested')."""
+    saved = []
+    with db.connect() as conn:
+        for it in body.items:
+            name = (it.name or "").strip()
+            if name and db.save_draft(conn, name, (it.login or "").strip(),
+                                      (it.password or "").strip()):
+                saved.append(name)
+    return {"saved": saved}
+
+
 @app.get("/api/status")
 def api_status(u: dict = Depends(require("admin", "issuer"))):
     """Сводка: счётчики по статусам, выдано за сегодня/неделю, проблемы по типам,

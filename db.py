@@ -435,6 +435,20 @@ def queue_replacement(conn, name: str, vk_login: str, vk_password: str,
     return True
 
 
+def save_draft(conn, name: str, login: str, password: str) -> int:
+    """Черновик кредов для ПЕНДИНГ-заявки (request='requested'): пишет vk_login/
+    vk_password, НЕ запуская выдачу (action не трогаем, updated_at не меняем —
+    чтобы не шуметь). Нужно, чтобы введённое одним выдающим видели все и оно не
+    терялось при закрытии вкладки. Возвращает 1, если заявка была (и обновлена).
+
+    Ограничение request='requested' — защита: черновик не перезапишет креды у
+    аккаунтов вне заявки (выданных/в работе)."""
+    return conn.execute(
+        "UPDATE accounts SET vk_login=?, vk_password=? WHERE name=? AND request='requested'",
+        (login or None, password or None, name),
+    ).rowcount
+
+
 # --- журнал замен (одна запись на замену) ------------------------------------
 
 def _repl_open(conn, name: str):

@@ -199,6 +199,39 @@ def test_issuer_orders_and_fulfills_own(client):
     assert acc["action"] == "replace" and acc["status"] == "fulfilled"
 
 
+def test_draft_saves_creds_without_issuing(client):
+    """Черновик кредов под заявку: пишется в аккаунт (виден всем выдающим), но
+    выдачу НЕ запускает — статус остаётся requested, action не ставится."""
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+    h = _hdr({"id": 777, "username": "iss"})
+    client.post("/api/request", json={"names": "vk-d"}, headers=h)
+    r = client.post("/api/draft",
+                    json={"items": [{"name": "vk-d", "login": "79990000000", "password": "pw"}]},
+                    headers=h)
+    assert r.status_code == 200 and r.json()["saved"] == ["vk-d"]
+    accs = client.get("/api/accounts", headers=h).json()["items"]
+    row = next(i for i in accs if i["name"] == "vk-d")
+    assert row["login"] == "79990000000" and row["password"] == "pw"   # подтянется у всех
+    with db.connect() as c:
+        acc = db.get_account(c, "vk-d")
+    assert acc["status"] == "requested" and not (acc["action"] or "")   # выдача не запущена
+
+
+def test_draft_ignored_for_non_request(client):
+    """Черновик не перезаписывает креды аккаунта вне заявки (request != 'requested')."""
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        db.queue_replacement(c, "vk-live", "orig_login", "orig_pw")   # выдан, request=NULL
+    r = client.post("/api/draft",
+                    json={"items": [{"name": "vk-live", "login": "hack", "password": "hack"}]},
+                    headers=_hdr({"id": 777}))
+    assert r.json()["saved"] == []
+    with db.connect() as c:
+        acc = db.get_account(c, "vk-live")
+    assert acc["vk_login"] == "orig_login"   # не тронуто
+
+
 def test_replace_batch_without_prior_request(client):
     with db.connect() as c:
         db.set_role(c, "777", "issuer")
