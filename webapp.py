@@ -128,6 +128,15 @@ class FolderBody(BaseModel):
     group: str = ""                 # облачная папка (cloud_group)
 
 
+class ProxyItem(BaseModel):
+    name: str
+    proxy: str                      # host:port:login:pass
+
+
+class ProxyBody(BaseModel):
+    items: list[ProxyItem]
+
+
 class NickBody(BaseModel):
     chat: str = ""                  # chat_id сотрудника
     nick: str = ""                  # его ник в антике (пусто = сбросить к @username)
@@ -458,6 +467,31 @@ def api_assign_folder(body: FolderBody, u: dict = Depends(require("admin", "issu
         except Exception:
             failed.append(n)
     return {"assigned": assigned, "failed": failed, "group": group}
+
+
+@app.post("/api/profiles/set_proxy")
+def api_set_proxy(body: ProxyBody, u: dict = Depends(require("admin", "issuer"))):
+    """Назначает прокси профилям пачкой: применяет к профилю Undetectable И пишет в
+    БД (применится и при пересоздании). Если профиль не нашли — прокси всё равно
+    сохраняем в БД. proxy — строка host:port:login:pass."""
+    ptype = os.environ.get("VK_PROXY_TYPE", "http")
+    done, failed = [], []
+    with db.connect() as conn:
+        for it in body.items:
+            name = (it.name or "").strip()
+            proxy = (it.proxy or "").strip()
+            if not (name and proxy):
+                failed.append(name or "(без имени)")
+                continue
+            db.set_proxy(conn, name, proxy)                 # в БД — всегда
+            db.log_event(conn, name, "proxy", "назначен прокси")
+            try:                                            # и к живому профилю
+                pid = undetectable.resolve_profile_id(name)
+                undetectable.update_profile(pid, {"proxy": f"{ptype}://{proxy}"})
+            except Exception:
+                pass                                        # профиля нет — применится при пересоздании
+            done.append(name)
+    return {"done": done, "failed": failed}
 
 
 @app.post("/api/handoff")

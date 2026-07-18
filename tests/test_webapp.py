@@ -255,6 +255,24 @@ def test_account_log_records_events(client):
     assert st.get("label")            # человекочитаемый ярлык статуса
 
 
+def test_set_proxy_saves_to_db(client, monkeypatch):
+    """Назначение прокси пачкой пишет прокси в БД (даже если профиля в Undetectable нет)."""
+    import undetectable
+
+    def _no_api(*a, **k):
+        raise RuntimeError("no undetectable in tests")
+    monkeypatch.setattr(undetectable, "resolve_profile_id", _no_api)
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        c.execute("INSERT INTO accounts(name) VALUES('vk-p')")
+    r = client.post("/api/profiles/set_proxy",
+                    json={"items": [{"name": "vk-p", "proxy": "1.2.3.4:8000:u:p"}]},
+                    headers=_hdr({"id": 777}))
+    assert r.status_code == 200 and r.json()["done"] == ["vk-p"]
+    with db.connect() as c:
+        assert db.get_account(c, "vk-p")["proxy"] == "1.2.3.4:8000:u:p"
+
+
 def test_replace_batch_without_prior_request(client):
     with db.connect() as c:
         db.set_role(c, "777", "issuer")

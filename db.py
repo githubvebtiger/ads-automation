@@ -219,6 +219,16 @@ def set_cloud_id(conn, name: str, cloud_id: str, now: str | None = None) -> None
     _set_field(conn, name, "cloud_id", cloud_id, now)
 
 
+def set_proxy(conn, name: str, proxy: str, now: str | None = None) -> None:
+    """Сохраняет прокси аккаунта (строка host:port:login:pass) — применяется к
+    профилю и при последующих пересозданиях. Прямой UPDATE: proxy — пользовательское
+    поле, не системное (_set_field его не пускает)."""
+    conn.execute(
+        "UPDATE accounts SET proxy = ?, updated_at = ? WHERE name = ?",
+        ((proxy or "").strip(), now or _now(), name),
+    )
+
+
 def set_profile_id(conn, name: str, profile_id: str, now: str | None = None) -> None:
     _set_field(conn, name, "profile_id", profile_id, now)
 
