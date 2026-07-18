@@ -545,7 +545,7 @@ function drawAcc(){
   const f=defs.find(d=>d[0]===ACCTAB)||defs[0]; const q=ACCQ.trim().toLowerCase();
   let rows=ACC.filter(f[2]).filter(a=>!q||(a.name||"").toLowerCase().includes(q)||(a.requested_by||"").toLowerCase().includes(q));
   rows.sort((a,b)=>natCmp(a.name,b.name));
-  const bulk=ASEL.size?'<div style="display:flex;align-items:center;justify-content:space-between;padding:12px 18px;background:var(--accent-bg);border:1px solid var(--accent-line);border-radius:10px"><span style="font-size:13.5px;font-weight:600">Выбрано: '+ASEL.size+'</span><div style="display:flex;gap:8px"><button class="btn sm" id="aClear">Снять</button><button class="btn sm" id="aFolder">В папку…</button><button class="btn sm" id="aProxy" title="Назначить прокси пачкой (по строке на аккаунт)">Прокси…</button><button class="btn sm" id="aHandoff" title="Записать логин:пароль в профиль для ручного входа">Передать человеку</button><button class="btn sm" id="aRetry">Повторить</button><button class="btn sm dgr" id="aCancel">Отменить</button></div></div>':"";
+  const bulk=ASEL.size?'<div style="display:flex;align-items:center;justify-content:space-between;padding:12px 18px;background:var(--accent-bg);border:1px solid var(--accent-line);border-radius:10px"><span style="font-size:13.5px;font-weight:600">Выбрано: '+ASEL.size+'</span><div style="display:flex;gap:8px"><button class="btn sm" id="aClear">Снять</button><button class="btn sm" id="aFolder">В папку…</button><button class="btn sm" id="aProxy" title="Назначить прокси пачкой (по строке на аккаунт)">Прокси…</button><button class="btn sm" id="aProxyPack" title="Взять прокси у соседа по папке (та же вторая цифра)">Прокси из пачки</button><button class="btn sm" id="aHandoff" title="Записать логин:пароль в профиль для ручного входа">Передать человеку</button><button class="btn sm" id="aRetry">Повторить</button><button class="btn sm dgr" id="aCancel">Отменить</button></div></div>':"";
   const headStyle="display:grid;grid-template-columns:44px 2.2fr 1.1fr 1fr 0.8fr 1fr;gap:16px;align-items:center;padding:13px 22px";
   const allSel=rows.length&&rows.every(a=>ASEL.has(a.name));
   let body=rows.map(a=>{ const on=ASEL.has(a.name);
@@ -571,6 +571,9 @@ function drawAcc(){
   const bc=box.querySelector("#aClear"); if(bc) bc.onclick=()=>{ ASEL.clear(); drawAcc(); };
   const bf=box.querySelector("#aFolder"); if(bf) bf.onclick=()=>openFolderPicker([...ASEL]);
   const bp=box.querySelector("#aProxy"); if(bp) bp.onclick=()=>openProxyPaste([...ASEL]);
+  const bpp=box.querySelector("#aProxyPack"); if(bpp) bpp.onclick=async()=>{ bpp.disabled=true;
+    try{ const r=await api("/api/proxy_autofill",{method:"POST",body:JSON.stringify({names:[...ASEL]})});
+      toast("Прокси из пачки: "+(r.filled||[]).length+((r.nofound||[]).length?", не найдено: "+r.nofound.length:"")); ASEL.clear(); refresh(); }catch(e){ toast(e.message); bpp.disabled=false; } };
   const bh=box.querySelector("#aHandoff"); if(bh) bh.onclick=()=>bulkAcc("/api/handoff","done","Креды записаны в профиль");
   const br=box.querySelector("#aRetry"); if(br) br.onclick=()=>bulkAcc("/api/retry","retried","Повтор запущен");
   const bx=box.querySelector("#aCancel"); if(bx) bx.onclick=()=>{ if(confirm("Отменить заявки: "+ASEL.size+"?")) bulkAcc("/api/cancel","cancelled","Отменено"); };

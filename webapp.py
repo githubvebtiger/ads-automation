@@ -469,6 +469,52 @@ def api_assign_folder(body: FolderBody, u: dict = Depends(require("admin", "issu
     return {"assigned": assigned, "failed": failed, "group": group}
 
 
+def _folder_key(name: str) -> str | None:
+    """Номер папки из имени вида A.B.C — это ВТОРАЯ цифра (B). Прокси общий по папке:
+    у всех аккаунтов с одинаковой второй цифрой один прокси (напр. все *.6.* — папка 6).
+    Возвращает B как строку или None, если имя не в этом формате."""
+    tok = (name or "").strip().split()[0] if (name or "").strip() else ""
+    parts = tok.split(".")
+    return parts[1].strip() if len(parts) >= 2 and parts[1].strip() else None
+
+
+@app.post("/api/proxy_autofill")
+def api_proxy_autofill(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
+    """Заполняет прокси у аккаунтов БЕЗ прокси, беря его у соседа по пачке (та же
+    вторая цифра = папка), у кого прокси есть. Применяет к профилю + пишет в БД."""
+    ptype = os.environ.get("VK_PROXY_TYPE", "http")
+    filled, nofound = [], []
+    with db.connect() as conn:
+        accs = db.list_accounts(conn)
+        by_folder: dict = {}                       # папка → прокси (от первого, у кого есть)
+        for a in accs:
+            fk = _folder_key(a.get("name"))
+            p = (a.get("proxy") or "").strip()
+            if fk and p:
+                by_folder.setdefault(fk, p)
+        acc_by_name = {a["name"]: a for a in accs}
+        names = [n.strip() for n in body.names if n and n.strip()] or list(acc_by_name)
+        for n in names:
+            a = acc_by_name.get(n)
+            if not a or (a.get("proxy") or "").strip():   # нет такого / уже есть прокси
+                if not a:
+                    nofound.append(n)
+                continue
+            src = by_folder.get(_folder_key(n) or "")
+            if not src:
+                nofound.append(n)
+                continue
+            db.set_proxy(conn, n, src)
+            db.log_event(conn, n, "proxy", f"прокси из пачки (папка {_folder_key(n)})")
+            try:
+                pid = undetectable.resolve_profile_id(n)
+                undetectable.update_profile(pid, {"proxy": f"{ptype}://{src}"})
+            except Exception:
+                pass
+            filled.append(n)
+    return {"filled": filled, "nofound": nofound}
+
+
 @app.post("/api/profiles/set_proxy")
 def api_set_proxy(body: ProxyBody, u: dict = Depends(require("admin", "issuer"))):
     """Назначает прокси профилям пачкой: применяет к профилю Undetectable И пишет в

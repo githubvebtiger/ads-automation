@@ -273,6 +273,41 @@ def test_set_proxy_saves_to_db(client, monkeypatch):
         assert db.get_account(c, "vk-p")["proxy"] == "1.2.3.4:8000:u:p"
 
 
+def test_proxy_autofill_from_folder_sibling(client, monkeypatch):
+    """Автозаполнение прокси: аккаунт без прокси берёт его у соседа с той же второй
+    цифрой (папкой)."""
+    import undetectable
+
+    def _no_api(*a, **k):
+        raise RuntimeError("no api")
+    monkeypatch.setattr(undetectable, "resolve_profile_id", _no_api)
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        c.execute("INSERT INTO accounts(name, proxy) VALUES('11.6.1 Антон','1.2.3.4:8000:u:p')")
+        c.execute("INSERT INTO accounts(name) VALUES('5.6.2 Михаил')")   # папка 6, без прокси
+    r = client.post("/api/proxy_autofill", json={"names": ["5.6.2 Михаил"]},
+                    headers=_hdr({"id": 777}))
+    assert r.status_code == 200 and r.json()["filled"] == ["5.6.2 Михаил"]
+    with db.connect() as c:
+        assert db.get_account(c, "5.6.2 Михаил")["proxy"] == "1.2.3.4:8000:u:p"
+
+
+def test_proxy_autofill_nofound_other_folder(client, monkeypatch):
+    """Если в папке нет соседа с прокси — nofound, чужие папки не берём."""
+    import undetectable
+
+    def _no_api(*a, **k):
+        raise RuntimeError("no api")
+    monkeypatch.setattr(undetectable, "resolve_profile_id", _no_api)
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        c.execute("INSERT INTO accounts(name, proxy) VALUES('11.6.1 Антон','1.2.3.4:8000:u:p')")
+        c.execute("INSERT INTO accounts(name) VALUES('1.1.2 Виктор')")   # папка 1 — соседа нет
+    r = client.post("/api/proxy_autofill", json={"names": ["1.1.2 Виктор"]},
+                    headers=_hdr({"id": 777}))
+    assert r.json()["nofound"] == ["1.1.2 Виктор"]
+
+
 def test_replace_batch_without_prior_request(client):
     with db.connect() as c:
         db.set_role(c, "777", "issuer")
