@@ -121,6 +121,24 @@ def test_delete_request_by_status_cancels_when_profile(conn):
     assert got is not None and got["status"] == "cancelled"
 
 
+def test_remove_from_board_unlinks_real_profile_any_status(conn):
+    # реальный профиль в НЕ-пендинг статусе (failed) на доске — «Удалить заявку»
+    # снимает с доски, но аккаунт и профиль остаются
+    db.request_replacement(conn, "vk-r", requested_by="@e", requested_chat="900", now="T1")
+    conn.execute("UPDATE accounts SET cloud_id='cid', status='failed', request=NULL WHERE name='vk-r'")
+    assert db.remove_from_board(conn, "vk-r") == "unlinked"
+    a = db.get_account(conn, "vk-r")
+    assert a is not None                       # аккаунт остался
+    assert a["requested_chat"] is None         # снят с доски заявок
+    assert a["status"] == "failed"             # статус не тронут
+
+
+def test_remove_from_board_deletes_junk(conn):
+    conn.execute("INSERT INTO accounts(name, status, requested_chat) VALUES('vk-junk','requested','900')")
+    assert db.remove_from_board(conn, "vk-junk") == "deleted"   # нет профиля → удалили
+    assert db.get_account(conn, "vk-junk") is None
+
+
 def test_fulfill_request_sets_creds_and_queues_replace(conn):
     db.request_replacement(conn, "vk-1", requested_by="emp42", now="T1")
     n = db.fulfill_request(conn, "vk-1", "+79990000000", "newpass", now="T2")

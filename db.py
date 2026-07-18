@@ -305,6 +305,36 @@ def delete_request(conn, name: str, now: str | None = None) -> str | None:
     return "cancelled"
 
 
+def remove_from_board(conn, name: str, now: str | None = None) -> str | None:
+    """«Удалить заявку» из панели при ЛЮБОМ статусе (не только пендинг):
+      * нет реального профиля (мусорная строка) → удаляем строку и журнал целиком;
+      * реальный профиль → снимаем привязку к заявителю (request/requested_by/
+        requested_chat=NULL), закрываем открытую запись журнала; аккаунт, креды и
+        профиль остаются (видны на «Аккаунтах»). Статус 'requested' сбрасываем,
+        прочие (ok/failed/…) не трогаем.
+    Возвращает 'deleted' | 'unlinked' | None (если аккаунта нет)."""
+    name = (name or "").strip()
+    if not name:
+        return None
+    row = conn.execute(
+        "SELECT cloud_id, profile_id FROM accounts WHERE name=?", (name,)).fetchone()
+    if not row:
+        return None
+    now = now or _now()
+    if not (row["cloud_id"] or row["profile_id"]):
+        conn.execute("DELETE FROM replacements WHERE name=?", (name,))
+        conn.execute("DELETE FROM accounts WHERE name=?", (name,))
+        log_event(conn, name, "deleted", "снята заявка", now)
+        return "deleted"
+    conn.execute(
+        "UPDATE accounts SET request=NULL, requested_by=NULL, requested_chat=NULL, "
+        "status=CASE WHEN status='requested' THEN NULL ELSE status END, updated_at=? "
+        "WHERE name=?", (now, name))
+    repl_finish(conn, name, "removed", now)
+    log_event(conn, name, "unlinked", "снят с доски заявок", now)
+    return "unlinked"
+
+
 def pending_requests(conn) -> list[dict]:
     """Заявки на замену, ожидающие выдачи кредов (request='requested').
     Пустые имена не показываем (мусорные строки)."""

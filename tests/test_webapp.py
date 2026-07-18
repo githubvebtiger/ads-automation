@@ -113,8 +113,9 @@ def test_request_keeps_names_with_spaces(client):
     assert board == {"1.1.1 Виктор Антонович", "1.1.2 Виктор Дмитриевич"}
 
 
-def test_delete_request_removes_junk_and_cancels_real(client):
-    """Удаление заявки: мусорная (без профиля) — целиком, на реальный профиль — отмена."""
+def test_delete_request_removes_junk_and_unlinks_real(client):
+    """Удаление заявки: мусорная (без профиля) — целиком, на реальный профиль —
+    снятие с доски (аккаунт и профиль остаются, привязка к заявителю убирается)."""
     with db.connect() as c:
         db.set_role(c, "777", "issuer")
         db.request_replacement(c, "1.1.1 Виктор Антонович", requested_by="@x", requested_chat="555")
@@ -129,7 +130,9 @@ def test_delete_request_removes_junk_and_cancels_real(client):
     with db.connect() as c:
         assert db.get_account(c, "1.1.1 Виктор Антонович") is None    # мусор удалён целиком
         real = db.get_account(c, "vk-real")
-    assert real is not None and real["request"] is None and real["status"] == "cancelled"
+    # аккаунт+профиль остались, но снят с доски (нет привязки к заявителю)
+    assert real is not None and real["request"] is None and real["requested_chat"] is None
+    assert real["cloud_id"] == "cloud-123"
 
 
 def test_name_from_tg_shown_instead_of_username(client):

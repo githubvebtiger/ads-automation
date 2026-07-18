@@ -373,15 +373,15 @@ def api_retry(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
 
 @app.post("/api/request/delete")
 def api_request_delete(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
-    """Удалить заявки: мусорные (созданы самой заявкой, без профиля) — целиком,
-    заявки на реальные профили — отменить (профиль остаётся)."""
+    """Удалить заявку с доски при ЛЮБОМ статусе: мусорные (без профиля) — целиком,
+    реальные — снять с доски (аккаунт и профиль остаются, видны на «Аккаунтах»)."""
     deleted, cancelled = [], []
     with db.connect() as conn:
         for n in body.names:
-            r = db.delete_request(conn, n)
+            r = db.remove_from_board(conn, n)
             if r == "deleted":
                 deleted.append(n)
-            elif r == "cancelled":
+            elif r == "unlinked":
                 cancelled.append(n)
     return {"deleted": deleted, "cancelled": cancelled}
 
