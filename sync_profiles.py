@@ -131,11 +131,15 @@ def process_actions(conn, *, apply: bool = False, now=None,
                 proxy_override = None
                 # желаемая папка (выбрана оператором) важнее папки старого профиля
                 group = (acc.get("folder") or "").strip() or cloud_group
+                has_db_proxy = bool((acc.get("proxy") or "").strip())
                 if matches:
                     info = get_info(str(matches[0].get("id"))) or {}
-                    proxy_override = info.get("proxy") or None
                     group = ((acc.get("folder") or "").strip()
                              or info.get("cloud_group") or cloud_group)
+                    # прокси из панели (БД) — источник истины; прокси старого профиля
+                    # берём ТОЛЬКО если в БД его нет (чтобы не потерять рабочий прокси)
+                    if not has_db_proxy:
+                        proxy_override = info.get("proxy") or None
                 _do_delete(acc, find_by_name, stop_profile, delete_by_name,
                            ignore_missing=True)
                 pid, cid = _do_create(

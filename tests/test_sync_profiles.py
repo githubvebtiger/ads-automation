@@ -222,8 +222,9 @@ def test_delete_not_started_skips_stop(conn):
 
 # --- replace ------------------------------------------------------------------
 
-def test_replace_reuses_old_profile_proxy(conn):
-    db.upsert_account(conn, acc("vk-1", action="replace"), now="T1")
+def test_replace_reuses_old_profile_proxy_when_db_empty(conn):
+    """В БД прокси нет → сохраняем прокси старого профиля (не теряем рабочий)."""
+    db.upsert_account(conn, acc("vk-1", action="replace", proxy=""), now="T1")
     seq = []
     created = {}
     res = sp.process_actions(
@@ -241,6 +242,23 @@ def test_replace_reuses_old_profile_proxy(conn):
     assert res[0]["result"] == "replaced"
     assert created["proxy"] == "http://9.9.9.9:11223:pu:pp"   # прокси сохранён со старого
     assert db.get_account(conn, "vk-1")["cloud_id"] == "CID-2"
+
+
+def test_replace_prefers_db_proxy_over_old_profile(conn):
+    """Оператор задал прокси в панели (в БД) → он важнее прокси старого профиля."""
+    db.upsert_account(conn, acc("vk-1", action="replace", proxy="5.5.5.5:11223:nu:np"), now="T1")
+    created = {}
+    sp.process_actions(
+        conn, apply=True, now="T2",
+        find_by_name=lambda name: [{"id": "OLD", "status": "Available"}],
+        get_info=lambda pid: {"proxy": "http://9.9.9.9:11223:pu:pp", "cloud_group": "G"},
+        stop_profile=lambda pid: None,
+        delete_by_name=lambda name, confirm=False: None,
+        create_profile=lambda cfg: created.update(cfg) or "PID",
+        to_cloud=lambda ids, group=None: None,
+        get_profile=lambda pid: {"cloud_id": "CID"},
+    )
+    assert created["proxy"] == "http://5.5.5.5:11223:nu:np"   # из БД, а не 9.9.9.9 со старого
 
 
 def test_replace_survives_tocloud_failure(conn):
