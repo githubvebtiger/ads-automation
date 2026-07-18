@@ -162,6 +162,29 @@ def _screenshot(page, name: str) -> None:
         pass  # скриншот — вспомогательный, не должен ронять логин
 
 
+def _dump_page(page, name: str) -> None:
+    """Диагностика (для отладки нераспознанной капчи): список фреймов, их URL и
+    первые символы текста + виден ли маркер 'not a robot'. Пишет в logs/<name>.txt,
+    чтобы понять, в каком фрейме капча и достаём ли мы её текст. best-effort."""
+    try:
+        LOGS_DIR.mkdir(exist_ok=True)
+        lines = []
+        for i, fr in enumerate(getattr(page, "frames", []) or []):
+            try:
+                url = fr.url
+            except Exception:
+                url = "?"
+            try:
+                t = (fr.inner_text("body") or "")
+            except Exception as e:
+                t = "<нет доступа: " + e.__class__.__name__ + ">"
+            robot = ("not a robot" in t.lower()) or ("не робот" in t.lower())
+            lines.append(f"frame[{i}] robot={robot} url={url}\n{t[:500]}\n---")
+        (LOGS_DIR / f"{name}.txt").write_text("\n".join(lines), encoding="utf-8")
+    except Exception:
+        pass
+
+
 def _has_auth_cookie(context) -> bool:
     """remixsid выставляется VK только для авторизованной сессии."""
     for c in context.cookies():
@@ -445,7 +468,9 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = 
     vk_password = vk_password or ""
 
     def shot(name: str) -> None:
-        _screenshot(page, f"{tag}_{name}" if tag else name)
+        base = f"{tag}_{name}" if tag else name
+        _screenshot(page, base)
+        _dump_page(page, base + "_dom")     # структура фреймов + текст (диагностика капчи)
 
     # Бортовой предел на любые ожидания Playwright: при оверлеях/спиннерах
     # действие падает за 10с, а не висит дефолтные 30с × ретраи.
