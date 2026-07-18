@@ -171,10 +171,28 @@ def _has_auth_cookie(context) -> bool:
 
 
 def _body_text(page) -> str:
+    """Текст страницы, ВКЛЮЧАЯ iframes: капча/подтверждения VK ID часто рендерятся
+    в дочернем фрейме, и текст главного фрейма их не видит (капча уходила в 'error'
+    вместо 'captcha'). Собираем текст со всех фреймов."""
+    frames = None
     try:
-        return (page.inner_text("body") or "").lower()
+        frames = list(page.frames)
     except Exception:
-        return ""
+        frames = None
+    if not frames:                                  # фейк-страница в тестах / нет frames
+        try:
+            return (page.inner_text("body") or "").lower()
+        except Exception:
+            return ""
+    parts = []
+    for fr in frames:
+        try:
+            t = fr.inner_text("body")
+            if t:
+                parts.append(t)
+        except Exception:
+            pass
+    return " ".join(parts).lower()
 
 
 def _first_visible(page, selectors: list[str]):
@@ -396,6 +414,28 @@ def _goto_home(page) -> None:
             page.wait_for_timeout(random.randint(1500, 3000))   # подождать и повторить
 
 
+def _focus_window(context, page) -> None:
+    """Разворачивает и фокусирует окно профиля. Свёрнутое/фоновое окно Chromium
+    троттлит рендер — стартовая VK ID висит, пока окно не развернёшь вручную.
+    Делаем это программно (bring_to_front + CDP setWindowBounds), чтобы скрипт не
+    залипал на пустой странице. Всё best-effort — не поддержано → тихо пропускаем."""
+    try:
+        page.bring_to_front()
+    except Exception:
+        pass
+    try:
+        cdp = context.new_cdp_session(page)
+        wid = cdp.send("Browser.getWindowForTarget").get("windowId")
+        if wid is not None:
+            # из свёрнутого сперва в normal, затем maximized — иначе иногда игнорит
+            cdp.send("Browser.setWindowBounds",
+                     {"windowId": wid, "bounds": {"windowState": "normal"}})
+            cdp.send("Browser.setWindowBounds",
+                     {"windowId": wid, "bounds": {"windowState": "maximized"}})
+    except Exception:
+        pass
+
+
 def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = "") -> str:
     """Гарантирует вход в VK. Возвращает один из VkLoginResult.*
 
@@ -414,6 +454,7 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = 
     except Exception:
         pass
 
+    _focus_window(context, page)   # развернуть окно, иначе фоновый рендер троттлит
     _goto_home(page)          # с повторами, если страница не загрузилась
     _pause(page, 1800, 3000)
 

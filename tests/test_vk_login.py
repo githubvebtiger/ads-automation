@@ -89,6 +89,22 @@ def test_has_auth_cookie_absent_false():
 
 # --- _login_field_visible / _fill_first ---------------------------------------
 
+def test_body_text_reads_iframes():
+    # капча VK ID часто в iframe — _body_text должен собрать текст со всех фреймов
+    class Frame:
+        def __init__(self, t): self._t = t
+        def inner_text(self, sel): return self._t
+    class MultiFramePage:
+        def __init__(self): self.frames = [Frame(""), Frame("Confirm you're not a robot")]
+    txt = v._body_text(MultiFramePage())
+    assert "not a robot" in txt
+
+
+def test_body_text_fallback_no_frames():
+    # фейк-страница без .frames — падаем на inner_text(body), как раньше
+    assert "flood" in v._body_text(FakePage(body="Flood control"))
+
+
 def test_login_field_visible():
     assert v._login_field_visible(FakePage(visible={'input[name="login"]'})) is True
     assert v._login_field_visible(FakePage(visible=set())) is False
