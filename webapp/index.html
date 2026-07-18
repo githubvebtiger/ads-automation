@@ -282,7 +282,7 @@ function drawDetBody(p,tickets){
   const waitN=items.filter(a=>a.status==="requested"||a.cls==="problem").length;
   const toolbar='<div style="flex:none;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 24px;border-bottom:1px solid var(--line);background:#fff;flex-wrap:wrap">'+
     '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">'+tabs+searchField("iq",IQ,"поиск аккаунта","","width:200px;padding:8px 12px 8px 31px")+'</div>'+
-    '<div style="display:flex;align-items:center;gap:8px"><button class="btn" id="paste" style="border-color:var(--accent-line)">Вставить пачку</button><button class="btn pri" id="giveAll">Выдать всё · '+waitN+'</button></div></div>';
+    '<div style="display:flex;align-items:center;gap:8px">'+(ME.role==="admin"?'<button class="btn sm dgr" id="delTicket" title="Удалить всю заявку целиком">Удалить заявку</button>':'')+'<button class="btn" id="paste" style="border-color:var(--accent-line)">Вставить пачку</button><button class="btn pri" id="giveAll">Выдать всё · '+waitN+'</button></div></div>';
   const iq=IQ.trim().toLowerCase();
   let vis=items.filter(a=>{ const okT= ITAB==="waiting"?a.status==="requested" : ITAB==="problem"?a.cls==="problem" : ITAB==="ready"?a.cls==="ok" : true;
     return okT && (!iq || (a.name||"").toLowerCase().includes(iq)); });
@@ -298,6 +298,8 @@ function drawDetBody(p,tickets){
   const iqi=box.querySelector("#iq"); iqi.oninput=()=>{ IQ=iqi.value; const s=iqi.selectionStart; drawDetBody(p,tickets); const ni=document.getElementById("iq"); if(ni){ ni.focus(); ni.setSelectionRange(s,s); } };
   box.querySelector("#paste").onclick=()=>openPaste(box);
   box.querySelector("#giveAll").onclick=()=>{ const its=gatherCreds(box); if(!its.length) return toast("Заполните логин:пароль хотя бы у одного"); issueItems(its); };
+  const dt=box.querySelector("#delTicket"); if(dt) dt.onclick=async()=>{ if(!confirm("Удалить всю заявку целиком ("+items.length+" акк.)?")) return; dt.disabled=true;
+    try{ const r=await api("/api/request/delete",{method:"POST",body:JSON.stringify({names:items.map(a=>a.name)})}); toast("Удалено/отменено: "+(r.deleted.length+r.cancelled.length)); SELTICKET=""; refresh(); }catch(e){ toast(e.message); dt.disabled=false; } };
   wireDetRows(box);
   wireDrafts(box);
   loadDetStatus(vis.map(a=>a.name), box);
@@ -380,17 +382,26 @@ function openPaste(box){
   document.body.appendChild(o); ta.focus();
 }
 
-// модалка «Запросить замену» — создать заявку(и) на выбранного сотрудника
+// модалка «Запросить замену» — по умолчанию НА СЕБЯ, с выбором другого заявителя
 function openRequest(person){
+  const ppl=people();
+  // «Себя» (value="" → бэкенд оформит на текущего пользователя) + все заявители.
+  // По умолчанию выбран текущий пользователь, если он в списке, иначе «Себя».
+  const opts='<option value="">Себя — '+esc(meLabel())+'</option>'+
+    ppl.map(p=>{ const nick=rosterNick(p.chat);
+      return '<option value="'+esc(p.chat)+'">'+esc(p.name)+(nick?" (@"+esc(nick)+")":"")+'</option>'; }).join("");
   const o=document.createElement("div"); o.className="over";
   o.innerHTML='<div class="modal">'+
-    '<div style="padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:800;letter-spacing:-.01em">Запросить замену</div><div style="font-size:12.5px;color:var(--muted);margin-top:3px">Для <b style="color:var(--sub)">'+esc(person.name)+'</b>. Каждая строка — один аккаунт.</div></div>'+
-    '<div style="padding:18px 22px"><textarea id="rta" placeholder="vk-79990000000&#10;11.1.1 Виктор Антонович&#10;…" style="width:100%;height:130px;resize:vertical;padding:12px 14px;border:1px solid #e4e4e9;border-radius:10px;font-family:var(--mono);font-size:12.5px;line-height:1.6;background:var(--soft)"></textarea></div>'+
+    '<div style="padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:800;letter-spacing:-.01em">Запросить замену</div><div style="font-size:12.5px;color:var(--muted);margin-top:3px">Каждая строка — один аккаунт. Заявка оформится на выбранного заявителя.</div></div>'+
+    '<div style="padding:18px 22px"><div style="font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin-bottom:6px">Для кого</div>'+
+      '<select class="f" id="rtarget" style="width:100%;padding:10px 12px;border-color:#e4e4e9;cursor:pointer;margin-bottom:12px">'+opts+'</select>'+
+      '<textarea id="rta" placeholder="vk-79990000000&#10;11.1.1 Виктор Антонович&#10;…" style="width:100%;height:130px;resize:vertical;padding:12px 14px;border:1px solid #e4e4e9;border-radius:10px;font-family:var(--mono);font-size:12.5px;line-height:1.6;background:var(--soft)"></textarea></div>'+
     '<div style="padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:10px"><button class="btn" id="rcancel" style="color:var(--sub);font-weight:600">Отмена</button><button class="btn pri" id="rapply">Запросить</button></div></div>';
   o.onclick=e=>{ if(e.target===o) o.remove(); };
   o.querySelector("#rcancel").onclick=()=>o.remove();
-  o.querySelector("#rapply").onclick=async ev=>{ const names=o.querySelector("#rta").value; if(!names.trim()) return toast("Впишите имена аккаунтов"); ev.target.disabled=true;
-    try{ const r=await api("/api/request",{method:"POST",body:JSON.stringify({names,target:String(person.chat||"")})}); toast("Заявок создано: "+r.created); o.remove(); refresh(); }catch(e){ toast(e.message); ev.target.disabled=false; } };
+  o.querySelector("#rapply").onclick=async ev=>{ const names=o.querySelector("#rta").value, target=o.querySelector("#rtarget").value;
+    if(!names.trim()) return toast("Впишите имена аккаунтов"); ev.target.disabled=true;
+    try{ const r=await api("/api/request",{method:"POST",body:JSON.stringify({names,target})}); toast("Заявок создано: "+r.created); o.remove(); refresh(); }catch(e){ toast(e.message); ev.target.disabled=false; } };
   document.body.appendChild(o); o.querySelector("#rta").focus();
 }
 
