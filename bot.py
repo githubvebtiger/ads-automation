@@ -399,6 +399,7 @@ STATUS_LABELS = {
     "bad_proxy": "🔌 прокси не работает",
     "flood_control": "⏳ лимит VK, ждёт",
     "failed": "❌ не вышло",
+    "paused": "⏸ остановлен",
     "deleted": "🗑 удалён",
     "cancelled": "🚫 заявка отменена",
 }
@@ -416,9 +417,9 @@ def _status_class(status: str | None) -> str:
     s = status or ""
     if s in ("logged_in", "already_logged_in"):
         return "ok"
-    if (s in ("failed", "captcha", "needs_2fa", "no_account", "bad_proxy")
+    if (s in ("failed", "captcha", "needs_2fa", "no_account", "bad_proxy", "paused")
             or s.startswith("error")):
-        return "problem"        # needs_2fa/captcha ждут ручного действия — это «проблема», не «ждёт»
+        return "problem"        # needs_2fa/captcha/paused ждут ручного действия — это «проблема», не «ждёт»
     if s in ("deleted", "cancelled"):
         return "deleted"        # не считаем в сводках готово/ждёт/проблема
     return "wait"

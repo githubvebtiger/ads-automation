@@ -185,6 +185,20 @@ def test_accounts_needing_login(conn):
     assert names == {"vk-created", "vk-replaced"}           # done и queued исключены
 
 
+def test_pause_account(conn):
+    db.upsert_account(conn, acc("vk-1", action="replace"), now="T1")
+    db.set_status(conn, "vk-1", "flood_control", now="T1")
+    assert db.pause_account(conn, "vk-1", now="T2") is True
+    a = db.get_account(conn, "vk-1")
+    assert a["status"] == "paused" and (a["action"] or "") == ""   # снят с очереди
+    assert db.pause_account(conn, "vk-1", now="T3") is False        # уже paused
+    # завершённые не паузим
+    db.upsert_account(conn, acc("vk-done"), now="T1")
+    db.set_status(conn, "vk-done", "logged_in", now="T1")
+    assert db.pause_account(conn, "vk-done", now="T2") is False
+    assert db.pause_account(conn, "нет-такого", now="T2") is False
+
+
 def test_migration_adds_columns_to_old_db(tmp_path):
     import sqlite3
     p = tmp_path / "old.db"

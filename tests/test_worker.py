@@ -211,6 +211,23 @@ def test_requeue_due_retries_bad_proxy(conn):
     assert db.get_account(conn, "bp")["status"] == "created"
 
 
+def test_requeue_due_skips_paused(conn):
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    old = (now - timedelta(minutes=60)).isoformat(timespec="seconds")
+    _ready(conn, "p", status="failed")
+    db.set_status(conn, "p", "failed", old)
+    db.pause_account(conn, "p", old)                         # оператор нажал «Стоп»
+    assert worker.requeue_due(conn, now_dt=now) == []        # авто-ретрай не трогает paused
+    assert db.get_account(conn, "p")["status"] == "paused"
+
+
+def test_paused_not_a_login_candidate(conn):
+    _ready(conn, "p", status="replaced")
+    db.pause_account(conn, "p")
+    assert [a["name"] for a in db.accounts_needing_login(conn)] == []  # воркер не логинит paused
+
+
 def test_requeue_due_skips_rows_with_pending_action(conn):
     from datetime import datetime, timedelta, timezone
     now = datetime.now(timezone.utc)

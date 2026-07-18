@@ -234,6 +234,27 @@ def set_proxy(conn, name: str, proxy: str, guess: bool = False,
     )
 
 
+def pause_account(conn, name: str, now: str | None = None) -> bool:
+    """«Стоп»: снимает аккаунт с автоматики — ставит status='paused' и очищает
+    очередь действий (action=NULL). Логин-воркер и авто-ретрай его больше не берут
+    (paused нет ни в NEEDS_LOGIN_STATUSES, ни в RETRY_COOLDOWN_MIN). Не трогаем
+    уже завершённые/удалённые — там останавливать нечего. Возвращает True, если
+    статус сменился."""
+    row = conn.execute("SELECT status FROM accounts WHERE name=?", (name,)).fetchone()
+    if not row:
+        return False
+    st = row["status"] or ""
+    if st in ("logged_in", "already_logged_in", "deleted", "cancelled", "paused"):
+        return False
+    now = now or _now()
+    conn.execute(
+        "UPDATE accounts SET status='paused', action=NULL, updated_at=? WHERE name=?",
+        (now, name),
+    )
+    log_event(conn, name, "status", "paused", now)
+    return True
+
+
 def set_folder(conn, name: str, folder: str, now: str | None = None) -> None:
     """Желаемая облачная папка аккаунта — куда положить профиль при (пере)создании.
     Пустая строка сбрасывает выбор (тогда берётся папка старого профиля / дефолт)."""

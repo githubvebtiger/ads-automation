@@ -400,6 +400,39 @@ def api_retry(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
     return {"retried": retried, "skipped": skipped}
 
 
+@app.post("/api/pause")
+def api_pause(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
+    """«Стоп»: остановить попытки входа/пересоздания по аккаунту (status='paused',
+    очередь действий очищается). paused — терминал для автоматики, пока не «Продолжить»."""
+    paused, skipped = [], []
+    with db.connect() as conn:
+        for n in body.names:
+            n = (n or "").strip()
+            if n and db.pause_account(conn, n):
+                paused.append(n)
+            elif n:
+                skipped.append(n)
+    return {"paused": paused, "skipped": skipped}
+
+
+@app.post("/api/resume")
+def api_resume(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
+    """«Продолжить»: снять паузу и вернуть аккаунт в очередь на вход (status='created',
+    попытки обнуляются). Только из paused."""
+    resumed, skipped = [], []
+    with db.connect() as conn:
+        for n in body.names:
+            n = (n or "").strip()
+            acc = db.get_account(conn, n) if n else None
+            if acc and (acc.get("status") == "paused"):
+                db.set_status(conn, n, "created")
+                db.reset_attempts(conn, n)
+                resumed.append(n)
+            elif n:
+                skipped.append(n)
+    return {"resumed": resumed, "skipped": skipped}
+
+
 @app.post("/api/request/delete")
 def api_request_delete(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
     """Удалить заявку с доски при ЛЮБОМ статусе: мусорные (без профиля) — целиком,

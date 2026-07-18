@@ -402,6 +402,34 @@ def test_retry_only_problem_status(client):
     assert acc["status"] == "created" and (acc["attempts"] or 0) == 0
 
 
+def test_pause_and_resume(client):
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        db.request_replacement(c, "vk-work")
+        db.set_status(c, "vk-work", "flood_control")
+    r = client.post("/api/pause", json={"names": ["vk-work"]}, headers=_hdr({"id": 777}))
+    assert r.json()["paused"] == ["vk-work"]
+    with db.connect() as c:
+        assert db.get_account(c, "vk-work")["status"] == "paused"
+    # продолжить → снова в очереди на вход
+    r = client.post("/api/resume", json={"names": ["vk-work"]}, headers=_hdr({"id": 777}))
+    assert r.json()["resumed"] == ["vk-work"]
+    with db.connect() as c:
+        a = db.get_account(c, "vk-work")
+    assert a["status"] == "created" and (a["attempts"] or 0) == 0
+    # resume не из paused → skipped
+    r = client.post("/api/resume", json={"names": ["vk-work"]}, headers=_hdr({"id": 777}))
+    assert "vk-work" in r.json()["skipped"]
+
+
+def test_pause_requires_role(client):
+    with db.connect() as c:
+        db.set_role(c, "888", "user")
+        db.request_replacement(c, "vk-x")
+    assert client.post("/api/pause", json={"names": ["vk-x"]},
+                       headers=_hdr({"id": 888})).status_code == 403
+
+
 def test_cancel_request(client):
     with db.connect() as c:
         db.set_role(c, "777", "issuer")
