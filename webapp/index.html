@@ -302,7 +302,7 @@ function drawDetBody(p,tickets){
   let vis=items.filter(a=>{ const okT= ITAB==="waiting"?a.status==="requested" : ITAB==="problem"?a.cls==="problem" : ITAB==="ready"?a.cls==="ok" : true;
     return okT && (!iq || (a.name||"").toLowerCase().includes(iq)); });
   vis.sort((a,b)=>GORDER[bucket(a)]-GORDER[bucket(b)] || natCmp(a.name,b.name));
-  const headRow='<div style="display:grid;grid-template-columns:1.3fr 0.75fr 2.2fr 184px;gap:14px;padding:11px 24px;background:#fafafb;border-bottom:1px solid var(--line);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);position:sticky;top:0;z-index:2"><div>аккаунт</div><div>статус</div><div>логин : пароль&nbsp;&nbsp;·&nbsp;&nbsp;прокси</div><div></div></div>';
+  const headRow='<div style="display:grid;grid-template-columns:1.2fr 0.7fr 2.0fr 230px;gap:14px;padding:11px 24px;background:#fafafb;border-bottom:1px solid var(--line);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);position:sticky;top:0;z-index:2"><div>аккаунт</div><div>статус</div><div>логин : пароль&nbsp;&nbsp;·&nbsp;&nbsp;прокси</div><div></div></div>';
   let body="", lastG=null;
   vis.forEach(a=>{ const g=bucket(a);
     if(g!==lastG){ body+='<div style="padding:8px 24px;background:var(--soft);font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:#9b9797;border-bottom:1px solid var(--accent-bg)">'+GRP[g]+'</div>'; lastG=g; }
@@ -343,7 +343,7 @@ function detRow(a){
   else if(b==="progress") act='<button class="btn sm" data-give="'+esc(a.name)+'">Заменить</button> '+stopBtn;
   else if(b==="ready") act='<a class="lnk" data-copy="'+esc((a.login||"")+":"+(a.password||""))+'" style="font-size:12px;color:var(--muted)">копир.</a>';
   const fldtxt=a.folder?('папка: '+esc(a.folder)):'';
-  return '<div class="drow" style="display:grid;grid-template-columns:1.3fr 0.75fr 2.2fr 184px;gap:14px;align-items:start;padding:10px 24px;border-bottom:1px solid var(--line2)">'+
+  return '<div class="drow" style="display:grid;grid-template-columns:1.2fr 0.7fr 2.0fr 230px;gap:14px;align-items:start;padding:10px 24px;border-bottom:1px solid var(--line2)">'+
     '<div style="min-width:0"><div class="lnk" data-log="'+esc(a.name)+'" title="Открыть лог аккаунта" style="font-size:13px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer">'+esc(a.name)+'</div>'+
       '<div data-fld="'+esc(a.name)+'" style="font-size:11px;margin-top:2px;display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span class="fldtxt" style="color:var(--faint)">'+fldtxt+'</span><span class="lnk fassign" data-assign="'+esc(a.name)+'" style="font-size:11px">'+(a.folder?'сменить':'в папку…')+'</span></div></div>'+
     '<div>'+stChip(a)+(b==="progress"&&a.updated_at?'<div style="font-size:11px;color:var(--faint);margin-top:3px">'+esc(ago(a.updated_at))+' в работе</div>':"")+'</div>'+
