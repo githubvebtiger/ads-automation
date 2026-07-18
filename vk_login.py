@@ -16,6 +16,7 @@
 
 import os
 import random
+import re
 from pathlib import Path
 
 LOGS_DIR = Path(__file__).parent / "logs"
@@ -204,7 +205,7 @@ def _body_text(page) -> str:
         frames = None
     if not frames:                                  # фейк-страница в тестах / нет frames
         try:
-            return (page.inner_text("body") or "").lower()
+            return re.sub(r"\s+", " ", page.inner_text("body") or "").lower()
         except Exception:
             return ""
     parts = []
@@ -215,7 +216,9 @@ def _body_text(page) -> str:
                 parts.append(t)
         except Exception:
             pass
-    return " ".join(parts).lower()
+    # Нормализуем пробелы: VK ставит НЕРАЗРЫВНЫЙ пробел (U+00A0) — «not a robot»,
+    # и маркер с обычным пробелом не совпадал (капча уходила в error/failed).
+    return re.sub(r"\s+", " ", " ".join(parts)).lower()
 
 
 def _first_visible(page, selectors: list[str]):

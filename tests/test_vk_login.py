@@ -100,6 +100,18 @@ def test_body_text_reads_iframes():
     assert "not a robot" in txt
 
 
+def test_body_text_normalizes_nbsp():
+    # VK ставит неразрывный пробел U+00A0: "not a robot" — маркер с обычным
+    # пробелом должен ловиться после нормализации
+    class Frame:
+        def inner_text(self, sel): return "Confirm you're not a" + chr(0x00A0) + "robot"
+    class P:
+        def __init__(self): self.frames = [Frame()]
+    txt = v._body_text(P())
+    assert "not a robot" in txt
+    assert any(m in txt for m in v.CAPTCHA_MARKERS)
+
+
 def test_body_text_fallback_no_frames():
     # фейк-страница без .frames — падаем на inner_text(body), как раньше
     assert "flood" in v._body_text(FakePage(body="Flood control"))
