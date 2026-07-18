@@ -50,6 +50,17 @@ def recreate_pending(conn, **kw):
     return sync_profiles.process_actions(conn, apply=True, **kw)
 
 
+# Ошибки браузера, ОДНОЗНАЧНО означающие отказ прокси-туннеля. Их помечаем
+# bad_proxy сразу, без доп. пинга: прокси может отвечать на health-check, но не
+# пропускать реальный CONNECT браузера (заблокирован/лимит/битые креды).
+PROXY_ERROR_MARKERS = (
+    "ERR_TUNNEL_CONNECTION_FAILED",
+    "ERR_PROXY_CONNECTION_FAILED",
+    "ERR_SOCKS_CONNECTION_FAILED",
+    "ERR_NO_SUPPORTED_PROXIES",
+)
+
+
 def _classify_proxy(acc: dict, result: str, proxy_alive=None) -> str:
     """Если вход упал (failed/error) — пингуем прокси аккаунта: мёртвый → 'bad_proxy'.
     Так сразу видно, причина в прокси или в чём-то ещё. proxy_alive инъектируется
@@ -58,6 +69,8 @@ def _classify_proxy(acc: dict, result: str, proxy_alive=None) -> str:
         return result
     if not (result == "failed" or result.startswith("error")):
         return result                       # captcha/2fa/no_account/flood — причина ясна
+    if any(m in result for m in PROXY_ERROR_MARKERS):
+        return "bad_proxy"                  # браузер не смог пройти через прокси — точно прокси
     proxy = acc.get("proxy")
     if not proxy:
         return result

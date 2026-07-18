@@ -124,6 +124,18 @@ def test_login_batch_error_checks_proxy(conn):
     assert res[0]["result"] == "bad_proxy"
 
 
+def test_login_batch_tunnel_error_is_bad_proxy_even_if_ping_ok(conn):
+    # ERR_TUNNEL — браузер не прошёл через прокси; помечаем bad_proxy даже если
+    # health-пинг прокси говорит «жив» (частый ложный положительный результат)
+    _ready_proxy(conn, "vk-1", "1.2.3.4:8000:u:p")
+
+    def boom(a):
+        raise RuntimeError("Page.goto: net::ERR_TUNNEL_CONNECTION_FAILED")
+
+    res = worker.login_batch(conn, login_fn=boom, now="T2", proxy_alive=lambda p: True)
+    assert res[0]["result"] == "bad_proxy"
+
+
 def test_login_batch_counts_attempts(conn):
     _ready(conn, "vk-1", status="created", chat="1")
     worker.login_batch(conn, login_fn=lambda a: "failed", now="T2")
