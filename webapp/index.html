@@ -362,8 +362,26 @@ function wireDetRows(box){
 async function loadDetStatus(names,box){
   let data; try{ data=await api("/api/profiles/status",{method:"POST",body:JSON.stringify({names})}); }catch(e){ return; }
   const items=data.items||{};
-  box.querySelectorAll("[data-fld]").forEach(el=>{ const st=items[el.dataset.fld]; if(!st) return;
-    el.textContent = st.exists===false?"нет профиля" : (st.folder?("облако · "+st.folder):"локальный профиль"); });
+  box.querySelectorAll("[data-fld]").forEach(el=>{ const st=items[el.dataset.fld]; if(!st) return; const nm=el.dataset.fld;
+    if(st.exists===false) el.innerHTML='<span style="color:#c23b3b">⚠ нет профиля</span>';
+    else if(st.folder) el.textContent="облако · "+st.folder;
+    else el.innerHTML='<span style="color:#a86a12">⚠ локальный профиль</span> <span class="lnk fassign" data-assign="'+esc(nm)+'" style="font-size:11px">в папку…</span>'; });
+  box.querySelectorAll(".fassign").forEach(e=>e.onclick=ev=>{ ev.stopPropagation(); openFolderPicker(e.dataset.assign); });
+}
+// выбор облачной папки для локального профиля (to_cloud)
+async function openFolderPicker(name){
+  let folders={}; try{ folders=(await api("/api/folders")).folders||{}; }catch(e){ return toast(e.message); }
+  const list=Object.keys(folders).filter(f=>f);
+  const rows=list.length?list.map(f=>'<div class="fpick" data-f="'+esc(f)+'" style="display:flex;justify-content:space-between;align-items:center;padding:11px 22px;border-top:1px solid var(--line2);cursor:pointer;font-size:14px;font-weight:600" title="Назначить эту папку"><span>'+esc(f)+'</span><span style="color:var(--muted);font-size:12px;font-weight:400">'+folders[f]+'</span></div>').join(""):'<div class="empty">Папок нет — создай папку в Undetectable.</div>';
+  const o=document.createElement("div"); o.className="over";
+  o.innerHTML='<div class="modal" style="width:420px"><div style="padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:800">В какую папку?</div><div style="font-size:12.5px;color:var(--muted);margin-top:3px">Профиль <b style="color:var(--sub)">'+esc(name)+'</b> уйдёт в облачную папку.</div></div><div style="max-height:60vh;overflow-y:auto">'+rows+'</div><div style="padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:flex-end"><button class="btn" id="fpclose">Отмена</button></div></div>';
+  o.onclick=e=>{ if(e.target===o) o.remove(); };
+  o.querySelector("#fpclose").onclick=()=>o.remove();
+  o.querySelectorAll(".fpick").forEach(el=>{ el.onmouseenter=()=>el.style.background="var(--soft)"; el.onmouseleave=()=>el.style.background="";
+    el.onclick=async()=>{ const g=el.dataset.f; el.style.opacity=".5";
+      try{ const r=await api("/api/profiles/assign_folder",{method:"POST",body:JSON.stringify({names:[name],group:g})});
+        toast(r.assigned&&r.assigned.length?("В папку: "+g):"Не удалось назначить"); o.remove(); refresh(); }catch(e){ toast(e.message); el.style.opacity="1"; } }; });
+  document.body.appendChild(o);
 }
 function parseCred(s){ s=(s||"").trim(); if(!s) return null; let login,password;
   if(s.includes(":")){ const i=s.indexOf(":"); login=s.slice(0,i).trim(); password=s.slice(i+1).trim(); }
