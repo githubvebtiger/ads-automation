@@ -301,7 +301,7 @@ function drawDetBody(p,tickets){
   let vis=items.filter(a=>{ const okT= ITAB==="waiting"?a.status==="requested" : ITAB==="problem"?a.cls==="problem" : ITAB==="ready"?a.cls==="ok" : true;
     return okT && (!iq || (a.name||"").toLowerCase().includes(iq)); });
   vis.sort((a,b)=>GORDER[bucket(a)]-GORDER[bucket(b)] || natCmp(a.name,b.name));
-  const headRow='<div style="display:grid;grid-template-columns:1.6fr 0.9fr 1.8fr 116px;gap:14px;padding:11px 24px;background:#fafafb;border-bottom:1px solid var(--line);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);position:sticky;top:0;z-index:2"><div>аккаунт</div><div>статус</div><div>логин : пароль</div><div></div></div>';
+  const headRow='<div style="display:grid;grid-template-columns:1.4fr 0.8fr 2.4fr 116px;gap:14px;padding:11px 24px;background:#fafafb;border-bottom:1px solid var(--line);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);position:sticky;top:0;z-index:2"><div>аккаунт</div><div>статус</div><div>логин : пароль&nbsp;&nbsp;·&nbsp;&nbsp;прокси</div><div></div></div>';
   let body="", lastG=null;
   vis.forEach(a=>{ const g=bucket(a);
     if(g!==lastG){ body+='<div style="padding:8px 24px;background:var(--soft);font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:#9b9797;border-bottom:1px solid var(--accent-bg)">'+GRP[g]+'</div>'; lastG=g; }
@@ -323,15 +323,15 @@ function detRow(a){
   const b=bucket(a), editable=(b==="waiting"||b==="problem"||b==="progress");
   let cred;
   if(editable){ const pre=esc((a.login||"")+((a.login||a.password)?":":"")+(a.password||""));
-    cred='<input class="f cr'+(b==="waiting"?" draftcr":"")+'" data-name="'+esc(a.name)+'" value="'+pre+'" placeholder="логин : пароль" style="width:100%;max-width:360px;padding:8px 11px;font-family:var(--mono);font-size:12px;border-color:#e4e4e9">'; }
+    cred='<input class="f cr'+(b==="waiting"?" draftcr":"")+'" data-name="'+esc(a.name)+'" value="'+pre+'" placeholder="логин : пароль" style="width:100%;padding:8px 11px;font-family:var(--mono);font-size:12px;border-color:#e4e4e9">'; }
   else if(b==="cancelled") cred='<span style="color:#c3c3cb">—</span>';
   else cred=(a.login||a.password)?'<span class="mono" style="font-size:12px;color:#8a8a94;word-break:break-all">'+esc(a.login||"")+':'+esc(a.password||"")+'</span>':'<span style="color:#c3c3cb">—</span>';
   // прокси — под логином:паролем; редактируемо, если аккаунт ещё не выдан/в работе
   const guessHint=a.proxy_guess?' <span style="color:#a86a12" title="Прокси взят из другой пачки — перепроверь">⚠ проверить</span>':'';
   let px;
-  if(editable) px='<input class="f px" data-name="'+esc(a.name)+'" value="'+esc(a.proxy||"")+'" placeholder="прокси — host:port:логин:пароль" style="width:100%;max-width:360px;padding:6px 11px;font-family:var(--mono);font-size:11.5px;border-color:'+(a.proxy_guess?"#e6c17a":"#ececf1")+'">'+(a.proxy_guess?'<div style="font-size:10.5px;color:#a86a12;margin-top:2px">⚠ прокси из пачки — проверь</div>':'');
+  if(editable) px='<input class="f px" data-name="'+esc(a.name)+'" value="'+esc(a.proxy||"")+'" placeholder="прокси — host:port:логин:пароль" style="width:100%;padding:8px 11px;font-family:var(--mono);font-size:11.5px;border-color:'+(a.proxy_guess?"#e6c17a":"#ececf1")+'">'+(a.proxy_guess?'<div style="font-size:10.5px;color:#a86a12;margin-top:2px">⚠ прокси из пачки — проверь</div>':'');
   else px=a.proxy?'<span class="mono" style="font-size:11px;color:#a0a0aa;word-break:break-all">'+esc(a.proxy)+'</span>'+guessHint:'<span style="font-size:11px;color:#c9c9d0">прокси не задан</span>';
-  const credCell='<div style="min-width:0">'+cred+'<div style="margin-top:5px">'+px+'</div></div>';
+  const credCell='<div style="min-width:0;display:flex;gap:10px;align-items:flex-start;flex-wrap:wrap"><div style="flex:1;min-width:150px">'+cred+'</div><div style="flex:1;min-width:150px">'+px+'</div></div>';
   let act="";
   if(b==="waiting") act='<button class="btn sm pri" data-give="'+esc(a.name)+'" style="padding:7px 15px">Выдать</button> <button class="btn sm ghost" data-del="'+esc(a.name)+'" title="Удалить заявку" style="width:30px;height:30px;padding:0;border:1px solid var(--line);color:var(--faint)">×</button>';
   else if(b==="problem") act='<button class="btn sm pri" data-give="'+esc(a.name)+'">Заменить</button> <button class="btn sm" data-retry="'+esc(a.name)+'">Повтор</button>';
