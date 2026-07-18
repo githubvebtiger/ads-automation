@@ -368,21 +368,26 @@ async function loadDetStatus(names,box){
     else el.innerHTML='<span style="color:#a86a12">⚠ локальный профиль</span> <span class="lnk fassign" data-assign="'+esc(nm)+'" style="font-size:11px">в папку…</span>'; });
   box.querySelectorAll(".fassign").forEach(e=>e.onclick=ev=>{ ev.stopPropagation(); openFolderPicker(e.dataset.assign); });
 }
-// выбор облачной папки для локального профиля (to_cloud)
-async function openFolderPicker(name){
+// выбор облачной папки (to_cloud) — для одного профиля ИЛИ пачки выбранных
+async function openFolderPicker(names){
+  const targets=(Array.isArray(names)?names:[names]).filter(Boolean);
+  if(!targets.length) return toast("Ничего не выбрано");
   let raw; try{ raw=(await api("/api/folders")).folders; }catch(e){ return toast(e.message); }
   // ответ может быть списком имён или словарём {имя:число} — берём только имена
   let list=Array.isArray(raw)?raw.slice():Object.keys(raw||{});
   list=list.filter(f=>f&&String(f).trim());
+  const who=targets.length===1?('Профиль <b style="color:var(--sub)">'+esc(targets[0])+'</b>')
+    :('<b style="color:var(--sub)">'+targets.length+'</b> профил'+plural(targets.length,"ь","я","ей"));
   const rows=list.length?list.map(f=>'<div class="fpick" data-f="'+esc(f)+'" style="padding:11px 22px;border-top:1px solid var(--line2);cursor:pointer;font-size:14px;font-weight:600" title="Назначить эту папку">'+esc(f)+'</div>').join(""):'<div class="empty">Папок нет — создай папку в Undetectable.</div>';
   const o=document.createElement("div"); o.className="over";
-  o.innerHTML='<div class="modal" style="width:420px"><div style="padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:800">В какую папку?</div><div style="font-size:12.5px;color:var(--muted);margin-top:3px">Профиль <b style="color:var(--sub)">'+esc(name)+'</b> уйдёт в облачную папку.</div></div><div style="max-height:60vh;overflow-y:auto">'+rows+'</div><div style="padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:flex-end"><button class="btn" id="fpclose">Отмена</button></div></div>';
+  o.innerHTML='<div class="modal" style="width:420px"><div style="padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:800">В какую папку?</div><div style="font-size:12.5px;color:var(--muted);margin-top:3px">'+who+' → одна облачная папка.</div></div><div style="max-height:60vh;overflow-y:auto">'+rows+'</div><div style="padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:flex-end"><button class="btn" id="fpclose">Отмена</button></div></div>';
   o.onclick=e=>{ if(e.target===o) o.remove(); };
   o.querySelector("#fpclose").onclick=()=>o.remove();
   o.querySelectorAll(".fpick").forEach(el=>{ el.onmouseenter=()=>el.style.background="var(--soft)"; el.onmouseleave=()=>el.style.background="";
     el.onclick=async()=>{ const g=el.dataset.f; el.style.opacity=".5";
-      try{ const r=await api("/api/profiles/assign_folder",{method:"POST",body:JSON.stringify({names:[name],group:g})});
-        toast(r.assigned&&r.assigned.length?("В папку: "+g):"Не удалось назначить"); o.remove(); refresh(); }catch(e){ toast(e.message); el.style.opacity="1"; } }; });
+      try{ const r=await api("/api/profiles/assign_folder",{method:"POST",body:JSON.stringify({names:targets,group:g})});
+        const ok=(r.assigned||[]).length, bad=(r.failed||[]).length;
+        toast(ok?("В папку «"+g+"»: "+ok+(bad?", не удалось: "+bad:"")):"Не удалось назначить"); o.remove(); ASEL.clear(); refresh(); }catch(e){ toast(e.message); el.style.opacity="1"; } }; });
   document.body.appendChild(o);
 }
 function parseCred(s){ s=(s||"").trim(); if(!s) return null; let login,password;
@@ -511,7 +516,7 @@ function drawAcc(){
   const f=defs.find(d=>d[0]===ACCTAB)||defs[0]; const q=ACCQ.trim().toLowerCase();
   let rows=ACC.filter(f[2]).filter(a=>!q||(a.name||"").toLowerCase().includes(q)||(a.requested_by||"").toLowerCase().includes(q));
   rows.sort((a,b)=>natCmp(a.name,b.name));
-  const bulk=ASEL.size?'<div style="display:flex;align-items:center;justify-content:space-between;padding:12px 18px;background:var(--accent-bg);border:1px solid var(--accent-line);border-radius:10px"><span style="font-size:13.5px;font-weight:600">Выбрано: '+ASEL.size+'</span><div style="display:flex;gap:8px"><button class="btn sm" id="aClear">Снять</button><button class="btn sm" id="aRetry">Повторить</button><button class="btn sm dgr" id="aCancel">Отменить</button></div></div>':"";
+  const bulk=ASEL.size?'<div style="display:flex;align-items:center;justify-content:space-between;padding:12px 18px;background:var(--accent-bg);border:1px solid var(--accent-line);border-radius:10px"><span style="font-size:13.5px;font-weight:600">Выбрано: '+ASEL.size+'</span><div style="display:flex;gap:8px"><button class="btn sm" id="aClear">Снять</button><button class="btn sm" id="aFolder">В папку…</button><button class="btn sm" id="aRetry">Повторить</button><button class="btn sm dgr" id="aCancel">Отменить</button></div></div>':"";
   const headStyle="display:grid;grid-template-columns:44px 2.2fr 1.1fr 1fr 0.8fr 1fr;gap:16px;align-items:center;padding:13px 22px";
   const allSel=rows.length&&rows.every(a=>ASEL.has(a.name));
   let body=rows.map(a=>{ const on=ASEL.has(a.name);
@@ -535,6 +540,7 @@ function drawAcc(){
   box.querySelectorAll("[data-emp]").forEach(e=>e.onclick=()=>{ SECTION="employees"; PERSON=e.dataset.emp; go(); });
   box.querySelectorAll("[data-log]").forEach(e=>e.onclick=()=>openAccountLog(e.dataset.log));
   const bc=box.querySelector("#aClear"); if(bc) bc.onclick=()=>{ ASEL.clear(); drawAcc(); };
+  const bf=box.querySelector("#aFolder"); if(bf) bf.onclick=()=>openFolderPicker([...ASEL]);
   const br=box.querySelector("#aRetry"); if(br) br.onclick=()=>bulkAcc("/api/retry","retried","Повтор запущен");
   const bx=box.querySelector("#aCancel"); if(bx) bx.onclick=()=>{ if(confirm("Отменить заявки: "+ASEL.size+"?")) bulkAcc("/api/cancel","cancelled","Отменено"); };
 }
