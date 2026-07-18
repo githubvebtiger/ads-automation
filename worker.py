@@ -89,6 +89,28 @@ def _classify_proxy(acc: dict, result: str, proxy_alive=None) -> str:
     return result
 
 
+def _handoff_to_human(acc: dict, resolve=None, save=None) -> bool:
+    """Кладёт креды аккаунта в его профиль Undetectable (сохранённые пароли), чтобы
+    человек открыл профиль и вошёл вручную — после капчи/2fa. best-effort.
+    resolve/save инъектируются для тестов. Возвращает True, если записали."""
+    login, pwd = acc.get("vk_login"), acc.get("vk_password")
+    if not (login and pwd):
+        return False
+    try:
+        if resolve is None or save is None:
+            import main
+            import undetectable
+            resolve = resolve or main.resolve_account_profile_id
+            save = save or undetectable.set_saved_password
+        pid = resolve(acc)
+        if not pid:
+            return False
+        save(pid, login, pwd)
+        return True
+    except Exception:
+        return False
+
+
 def _notify_for(acc: dict, result: str):
     """Уведомление заявителю по итогу входа (или None). Шлём только если заявку
     делал человек (есть requested_chat) и итог финальный (есть в NOTIFY_MESSAGES)."""
@@ -128,6 +150,10 @@ def login_batch(conn, login_fn, concurrency: int = 1, now=None,
     results = []
     for acc, result, seconds in pairs:
         db.set_status(conn, acc["name"], result, now)
+        if result in ("captcha", "needs_2fa"):   # нужен человек — кладём креды в профиль
+            if _handoff_to_human(acc):
+                db.log_event(conn, acc["name"], "handoff",
+                             "креды сохранены в профиль — вход вручную", now)
         if result in LOGIN_SUCCESS:
             db.reset_attempts(conn, acc["name"], now)      # успех — счётчик обнуляем
         else:

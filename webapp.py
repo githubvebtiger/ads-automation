@@ -460,6 +460,29 @@ def api_assign_folder(body: FolderBody, u: dict = Depends(require("admin", "issu
     return {"assigned": assigned, "failed": failed, "group": group}
 
 
+@app.post("/api/handoff")
+def api_handoff(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
+    """Записать креды аккаунтов в их профили (сохранённые пароли) — чтобы человек
+    открыл профиль и вошёл вручную (после капчи/2fa). done — записали, bad — нет
+    кредов/профиля."""
+    done, bad = [], []
+    with db.connect() as conn:
+        for n in body.names:
+            n = (n or "").strip()
+            acc = db.get_account(conn, n) if n else None
+            if not acc or not (acc.get("vk_login") and acc.get("vk_password")):
+                bad.append(n or "(без имени)")
+                continue
+            try:
+                pid = undetectable.resolve_profile_id(n)
+                undetectable.set_saved_password(pid, acc["vk_login"], acc["vk_password"])
+                db.log_event(conn, n, "handoff", "креды сохранены в профиль — вход вручную")
+                done.append(n)
+            except Exception:
+                bad.append(n)
+    return {"done": done, "bad": bad}
+
+
 @app.post("/api/employee_folders")
 def api_employee_folders(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
     """«Папки сотрудника» — уникальные облачные папки, в которых уже лежат его

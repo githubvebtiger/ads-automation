@@ -219,6 +219,17 @@ def update_profile(profile_id: str, config: dict) -> dict:
     return _post(f"/profile/update/{profile_id}", config).get("data", {})
 
 
+def set_saved_password(profile_id: str, username: str, password: str,
+                       website: str = "https://vk.ru/") -> dict:
+    """Записывает сохранённый логин/пароль в профиль (поле `accounts`) — при РУЧНОМ
+    открытии профиля браузер автозаполнит их. Нужно для передачи человеку, когда
+    автоматический вход упёрся в капчу/2fa: человек открывает профиль, креды уже
+    подставлены, остаётся пройти проверку и войти."""
+    return update_profile(profile_id, {
+        "accounts": [{"website": website, "username": username, "password": password}]
+    })
+
+
 def to_cloud(profile_ids: list[str], group: str | None = None) -> dict:
     """Переносит профили в облако (видны другим операторам).
 

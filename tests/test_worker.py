@@ -136,6 +136,20 @@ def test_login_batch_tunnel_error_is_bad_proxy_even_if_ping_ok(conn):
     assert res[0]["result"] == "bad_proxy"
 
 
+def test_handoff_writes_creds_to_profile():
+    saved = {}
+    ok = worker._handoff_to_human(
+        {"name": "vk-1", "vk_login": "L", "vk_password": "P"},
+        resolve=lambda a: "pid-1",
+        save=lambda pid, u, p: saved.update({"pid": pid, "u": u, "p": p}))
+    assert ok is True and saved == {"pid": "pid-1", "u": "L", "p": "P"}
+
+
+def test_handoff_skips_without_creds():
+    assert worker._handoff_to_human({"name": "vk-1"},
+                                    resolve=lambda a: "pid", save=lambda *a: None) is False
+
+
 def test_login_batch_counts_attempts(conn):
     _ready(conn, "vk-1", status="created", chat="1")
     worker.login_batch(conn, login_fn=lambda a: "failed", now="T2")
