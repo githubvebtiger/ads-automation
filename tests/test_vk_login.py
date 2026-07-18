@@ -224,6 +224,14 @@ def test_registration_beats_password_field():
     assert v._wait_for_next_step(page, ctx_anon()) == "registration"
 
 
+def test_registration_detected_by_structure_no_text():
+    # вёрстка/текст сменились, маркеров нет — но есть поле «повтор пароля»:
+    # структурно это форма создания аккаунта, пароль туда вписывать нельзя
+    page = FakePage(visible={'input[name="password"]', 'input[name="repeat_password"]'},
+                    body="")
+    assert v._wait_for_next_step(page, ctx_anon()) == "registration"
+
+
 def test_ensure_registration_is_no_account(monkeypatch):
     monkeypatch.setattr(v, "_wait_for_next_step", lambda p, c: "registration")
     page = FakePage(visible={'input[name="login"]', 'button[type="submit"]'})

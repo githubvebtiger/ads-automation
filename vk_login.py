@@ -89,6 +89,16 @@ REGISTRATION_MARKERS = (
     "создание профиля",
     "register a new",
 )
+# Поля, которые бывают ТОЛЬКО на форме создания аккаунта (у входа их нет).
+# Структурный признак надёжнее текста: вёрстка/формулировки VK дрейфуют, а
+# «имя/фамилия/повтор пароля» на форме входа не появляются никогда.
+REGISTRATION_FIELD_SELECTORS = [
+    'input[name="first_name"]',
+    'input[name="last_name"]',
+    'input[name="repeat_password"]',
+    'input[name="password_confirm"]',
+    'input[name="password2"]',
+]
 FLOOD_MARKERS = (
     "flood control",
     "too many requests",
@@ -233,6 +243,24 @@ def _login_field_visible(page) -> bool:
     return _first_visible(page, LOGIN_SELECTORS) is not None
 
 
+def _looks_like_registration(page) -> bool:
+    """Структурные признаки формы СОЗДАНИЯ аккаунта, не зависящие от текста:
+    именное поле (имя/фамилия/повтор пароля) ИЛИ два видимых поля пароля.
+    У формы входа таких признаков нет — ложных срабатываний быть не может.
+
+    Нужно, чтобы не принять «Придумайте пароль» на форме регистрации за поле
+    входа и не вписать туда пароль (тогда вход уходит вглубь регистрации)."""
+    if _first_visible(page, REGISTRATION_FIELD_SELECTORS):
+        return True
+    try:                       # у входа одно поле пароля, у регистрации — два (+повтор)
+        pw = [e for e in page.query_selector_all('input[type="password"]') if e.is_visible()]
+        if len(pw) >= 2:
+            return True
+    except Exception:
+        pass                   # нет query_selector_all (напр. в тестах) — просто пропускаем
+    return False
+
+
 def _poll(page, context, attempts: int, interval_ms: int, check_password: bool,
           check_registration: bool = True) -> str:
     """Общий цикл ожидания экрана VK ID (медленный прокси = долгий спиннер).
@@ -249,7 +277,8 @@ def _poll(page, context, attempts: int, interval_ms: int, check_password: bool,
         # тоже есть поле пароля («придумайте пароль»), иначе туда впишется пароль.
         # После ввода пароля (check_registration=False) НЕ проверяем — те же фразы
         # бывают на пост-парольных экранах и дают ложный no_account.
-        if check_registration and any(w in body for w in REGISTRATION_MARKERS):
+        if check_registration and (_looks_like_registration(page)
+                                   or any(w in body for w in REGISTRATION_MARKERS)):
             return "registration"
         if check_password and _first_visible(page, PASSWORD_SELECTORS):
             return "password"
