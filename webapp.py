@@ -316,6 +316,18 @@ def api_accounts(u: dict = Depends(require("admin", "issuer"))):
     return {"items": [_acc_view(a, names, req) for a in accs]}
 
 
+@app.get("/api/account_log")
+def api_account_log(name: str = "", u: dict = Depends(require("admin", "issuer"))):
+    """Пошаговый лог событий аккаунта (для дровера «что происходило с аккаунтом»)."""
+    name = (name or "").strip()
+    with db.connect() as conn:
+        items = db.account_log(conn, name)
+    for it in items:                      # человекочитаемый ярлык для смен статуса
+        if it.get("kind") == "status":
+            it["label"] = bot.status_label(it.get("detail"))
+    return {"name": name, "items": items}
+
+
 @app.get("/api/replacements")
 def api_replacements(name: str = "", u: dict = Depends(require("admin", "issuer"))):
     """История замен профиля — по одной записи на замену (для карточки аккаунта)."""

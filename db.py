@@ -79,6 +79,14 @@ CREATE TABLE IF NOT EXISTS replacements (
     updated_at     TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_repl_name ON replacements(name);
+CREATE TABLE IF NOT EXISTS account_log (
+    id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    name   TEXT,            -- аккаунт
+    ts     TEXT,            -- когда
+    kind   TEXT,            -- status | request | fulfilled | cancelled | deleted | note
+    detail TEXT             -- значение (для status — сам статус)
+);
+CREATE INDEX IF NOT EXISTS idx_log_name ON account_log(name);
 """
 
 # Колонки, добавленные позже (имя, тип) — для миграции старых БД.
@@ -181,8 +189,28 @@ def _set_field(conn, name: str, field: str, value, now: str | None = None) -> No
     )
 
 
+def log_event(conn, name: str, kind: str, detail: str = "", now: str | None = None) -> None:
+    """Пишет событие в per-account лог (для дровера «что происходило с аккаунтом»)."""
+    name = (name or "").strip()
+    if not name:
+        return
+    conn.execute("INSERT INTO account_log(name, ts, kind, detail) VALUES(?,?,?,?)",
+                 (name, now or _now(), kind, detail or ""))
+
+
+def account_log(conn, name: str, limit: int = 200) -> list[dict]:
+    """Лог событий аккаунта, новые сверху."""
+    rows = conn.execute(
+        "SELECT ts, kind, detail FROM account_log WHERE name=? ORDER BY id DESC LIMIT ?",
+        ((name or "").strip(), limit)).fetchall()
+    return [dict(r) for r in rows]
+
+
 def set_status(conn, name: str, status: str, now: str | None = None) -> None:
+    prev = conn.execute("SELECT status FROM accounts WHERE name=?", (name,)).fetchone()
     _set_field(conn, name, "status", status, now)
+    if not prev or (prev["status"] or "") != (status or ""):   # логируем только смену
+        log_event(conn, name, "status", status or "", now)
     if status in ("logged_in", "already_logged_in"):     # успешный вход завершает замену
         repl_finish(conn, name, status, now)
 
@@ -230,6 +258,7 @@ def request_replacement(conn, name: str, requested_by: str | None = None,
         (requested_by, requested_chat, now, name),
     )
     repl_start(conn, name, requested_by, requested_chat, now)
+    log_event(conn, name, "request", requested_by or "", now)
     return True
 
 
@@ -243,6 +272,7 @@ def cancel_request(conn, name: str, now: str | None = None) -> int:
     )
     if cur.rowcount:
         repl_finish(conn, name, "cancelled", now)
+        log_event(conn, name, "cancelled", "", now)
     return cur.rowcount
 
 
@@ -269,6 +299,7 @@ def delete_request(conn, name: str, now: str | None = None) -> str | None:
         # чистая заявка без профиля — удаляем строку и её незавершённый журнал
         conn.execute("DELETE FROM replacements WHERE name=? AND finished_at IS NULL", (name,))
         conn.execute("DELETE FROM accounts WHERE name=?", (name,))
+        log_event(conn, name, "deleted", "", now)
         return "deleted"
     cancel_request(conn, name, now)
     return "cancelled"
@@ -414,6 +445,7 @@ def fulfill_request(conn, name: str, vk_login: str, vk_password: str,
     )
     if cur.rowcount:
         repl_fulfilled(conn, name, now)
+        log_event(conn, name, "fulfilled", "креды выданы", now)
     return cur.rowcount
 
 
@@ -435,6 +467,7 @@ def queue_replacement(conn, name: str, vk_login: str, vk_password: str,
         (vk_login, vk_password, now, name),
     )
     repl_fulfilled(conn, name, now)
+    log_event(conn, name, "fulfilled", "пакетная замена", now)
     return True
 
 

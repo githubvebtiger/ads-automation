@@ -232,6 +232,26 @@ def test_draft_ignored_for_non_request(client):
     assert acc["vk_login"] == "orig_login"   # не тронуто
 
 
+def test_account_log_records_events(client):
+    """Per-account лог пишет заявку, выдачу и смены статуса; у статуса есть label."""
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+    h = _hdr({"id": 777})
+    client.post("/api/request", json={"names": "vk-log"}, headers=h)
+    client.post("/api/fulfill",
+                json={"items": [{"name": "vk-log", "login": "79990000000", "password": "p"}]},
+                headers=h)
+    with db.connect() as c:
+        db.set_status(c, "vk-log", "flood_control")
+    r = client.get("/api/account_log?name=vk-log", headers=h)
+    assert r.status_code == 200
+    items = r.json()["items"]
+    kinds = {it["kind"] for it in items}
+    assert {"request", "fulfilled", "status"} <= kinds
+    st = next(it for it in items if it["kind"] == "status")
+    assert st.get("label")            # человекочитаемый ярлык статуса
+
+
 def test_replace_batch_without_prior_request(client):
     with db.connect() as c:
         db.set_role(c, "777", "issuer")

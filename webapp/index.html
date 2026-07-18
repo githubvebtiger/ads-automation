@@ -112,8 +112,20 @@ function bucket(a){
   if(a.cls==="ok") return "ready";
   if(a.cls==="deleted"||a.status==="cancelled") return "cancelled";
   return "progress"; }
-function stChip(a,lg){ const k=bucket(a), c=STCOL[k], live=k==="progress"?" live":"";
-  return '<span class="chip'+(lg?" lg":"")+'" style="background:'+c.bg+';color:'+c.fg+'"><span class="dot'+live+'" style="background:'+c.dot+'"></span>'+esc(a.label||GRP[k])+'</span>'; }
+// цвет на КАЖДЫЙ конкретный статус (а не только на грубую группу) — чтобы флуд/
+// капча/нет-аккаунта/прокси/не-вышло различались с одного взгляда
+const STATUS_STYLE={
+  requested:{bg:"#fdf3e3",fg:"#a86a12",dot:"#e9a13b"},
+  fulfilled:{bg:"#f0edff",fg:"#4535c9",dot:"#5b4be0"}, created:{bg:"#f0edff",fg:"#4535c9",dot:"#5b4be0"},
+  replaced:{bg:"#f0edff",fg:"#4535c9",dot:"#5b4be0"}, created_no_cloud_id:{bg:"#f0edff",fg:"#4535c9",dot:"#5b4be0"}, replaced_no_cloud_id:{bg:"#f0edff",fg:"#4535c9",dot:"#5b4be0"},
+  logged_in:{bg:"#eaf6ee",fg:"#2f7d4d",dot:"#4cae6e"}, already_logged_in:{bg:"#eaf6ee",fg:"#2f7d4d",dot:"#4cae6e"},
+  flood_control:{bg:"#fdf3e3",fg:"#a86a12",dot:"#e9a13b"},
+  captcha:{bg:"#fdf0e6",fg:"#b7671a",dot:"#ef8f3c"}, needs_2fa:{bg:"#fdf0e6",fg:"#b7671a",dot:"#ef8f3c"},
+  no_account:{bg:"#fdecec",fg:"#c23b3b",dot:"#e35555"}, bad_proxy:{bg:"#fdecec",fg:"#c23b3b",dot:"#e35555"}, failed:{bg:"#fdecec",fg:"#c23b3b",dot:"#e35555"},
+  cancelled:{bg:"#f1f1f4",fg:"#8a8a94",dot:"#babac2"}, deleted:{bg:"#f1f1f4",fg:"#8a8a94",dot:"#babac2"} };
+function stStyle(a){ const s=a.status||""; if(STATUS_STYLE[s]) return STATUS_STYLE[s]; if(s.indexOf("error")===0) return STATUS_STYLE.failed; return STCOL[bucket(a)]; }
+function stChip(a,lg){ const c=stStyle(a), live=bucket(a)==="progress"?" live":"";
+  return '<span class="chip'+(lg?" lg":"")+'" style="background:'+c.bg+';color:'+c.fg+'"><span class="dot'+live+'" style="background:'+c.dot+'"></span>'+esc(a.label||GRP[bucket(a)])+'</span>'; }
 
 // --- данные ------------------------------------------------------------------
 async function loadAccounts(force){ if(force||!CACHE.accounts){ CACHE.accounts=(await api("/api/accounts")).items; CACHE.at=Date.now(); } ACC=CACHE.accounts; return ACC; }
@@ -282,7 +294,7 @@ function drawDetBody(p,tickets){
   const waitN=items.filter(a=>a.status==="requested"||a.cls==="problem").length;
   const toolbar='<div style="flex:none;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 24px;border-bottom:1px solid var(--line);background:#fff;flex-wrap:wrap">'+
     '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">'+tabs+searchField("iq",IQ,"поиск аккаунта","","width:200px;padding:8px 12px 8px 31px")+'</div>'+
-    '<div style="display:flex;align-items:center;gap:8px">'+(ME.role==="admin"?'<button class="btn sm dgr" id="delTicket" title="Удалить всю заявку целиком">Удалить заявку</button>':'')+'<button class="btn" id="paste" style="border-color:var(--accent-line)">Вставить пачку</button><button class="btn pri" id="giveAll">Выдать всё · '+waitN+'</button></div></div>';
+    '<div style="display:flex;align-items:center;gap:8px"><span class="lnk" id="legendBtn2" style="font-size:12.5px;color:var(--muted);margin-right:2px">легенда</span>'+(ME.role==="admin"?'<button class="btn sm dgr" id="delTicket" title="Удалить всю заявку целиком">Удалить заявку</button>':'')+'<button class="btn" id="paste" style="border-color:var(--accent-line)">Вставить пачку</button><button class="btn pri" id="giveAll">Выдать всё · '+waitN+'</button></div></div>';
   const iq=IQ.trim().toLowerCase();
   let vis=items.filter(a=>{ const okT= ITAB==="waiting"?a.status==="requested" : ITAB==="problem"?a.cls==="problem" : ITAB==="ready"?a.cls==="ok" : true;
     return okT && (!iq || (a.name||"").toLowerCase().includes(iq)); });
@@ -296,6 +308,7 @@ function drawDetBody(p,tickets){
   box.querySelectorAll("[data-tk]").forEach(e=>e.onclick=()=>{ SELTICKET=e.dataset.tk; ITAB="all"; IQ=""; drawDetBody(p,tickets); });
   box.querySelectorAll("[data-itab]").forEach(e=>e.onclick=()=>{ ITAB=e.dataset.itab; drawDetBody(p,tickets); });
   const iqi=box.querySelector("#iq"); iqi.oninput=()=>{ IQ=iqi.value; const s=iqi.selectionStart; drawDetBody(p,tickets); const ni=document.getElementById("iq"); if(ni){ ni.focus(); ni.setSelectionRange(s,s); } };
+  const lg2=box.querySelector("#legendBtn2"); if(lg2) lg2.onclick=openLegend;
   box.querySelector("#paste").onclick=()=>openPaste(box);
   box.querySelector("#giveAll").onclick=()=>{ const its=gatherCreds(box); if(!its.length) return toast("Заполните логин:пароль хотя бы у одного"); issueItems(its); };
   const dt=box.querySelector("#delTicket"); if(dt) dt.onclick=async()=>{ if(!confirm("Удалить всю заявку целиком ("+items.length+" акк.)?")) return; dt.disabled=true;
@@ -317,7 +330,7 @@ function detRow(a){
   else if(b==="progress") act='<button class="btn sm" data-give="'+esc(a.name)+'">Заменить</button>';
   else if(b==="ready") act='<a class="lnk" data-copy="'+esc((a.login||"")+":"+(a.password||""))+'" style="font-size:12px;color:var(--muted)">копир.</a>';
   return '<div class="drow" style="display:grid;grid-template-columns:1.6fr 0.9fr 1.8fr 116px;gap:14px;align-items:center;padding:10px 24px;border-bottom:1px solid var(--line2)">'+
-    '<div style="min-width:0"><div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(a.name)+'</div>'+
+    '<div style="min-width:0"><div class="lnk" data-log="'+esc(a.name)+'" title="Открыть лог аккаунта" style="font-size:13px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer">'+esc(a.name)+'</div>'+
       '<div data-fld="'+esc(a.name)+'" style="font-size:11px;color:var(--faint);margin-top:1px">'+esc(a.folder||"")+'</div></div>'+
     '<div>'+stChip(a)+(b==="progress"&&a.updated_at?'<div style="font-size:11px;color:var(--faint);margin-top:3px">'+esc(ago(a.updated_at))+' в работе</div>':"")+'</div>'+
     '<div style="min-width:0">'+cred+'</div>'+
@@ -341,6 +354,7 @@ function wireDetRows(box){
   box.querySelectorAll("[data-retry]").forEach(b=>b.onclick=async()=>{ b.disabled=true; try{ const r=await api("/api/retry",{method:"POST",body:JSON.stringify({names:[b.dataset.retry]})}); toast(r.retried.length?"Повтор запущен":"Нечего повторять"); refresh(); }catch(e){ toast(e.message); b.disabled=false; } });
   box.querySelectorAll("[data-del]").forEach(b=>b.onclick=async()=>{ if(!confirm("Удалить заявку «"+b.dataset.del+"»?")) return; b.disabled=true; try{ const r=await api("/api/request/delete",{method:"POST",body:JSON.stringify({names:[b.dataset.del]})}); toast((r.deleted.length+r.cancelled.length)?"Заявка удалена":"Не удалось"); refresh(); }catch(e){ toast(e.message); b.disabled=false; } });
   box.querySelectorAll("[data-copy]").forEach(b=>b.onclick=()=>{ try{ navigator.clipboard.writeText(b.dataset.copy); }catch(e){} toast("Скопировано"); });
+  box.querySelectorAll("[data-log]").forEach(b=>b.onclick=()=>openAccountLog(b.dataset.log));
 }
 // подпись под именем: локальный профиль / облако · папка / нет профиля
 async function loadDetStatus(names,box){
@@ -405,12 +419,67 @@ function openRequest(person){
   document.body.appendChild(o); o.querySelector("#rta").focus();
 }
 
+function fmtTs(iso){ const t=Date.parse(iso); if(isNaN(t)) return iso||""; const d=new Date(t);
+  const p=n=>String(n).padStart(2,"0"); return p(d.getDate())+"."+p(d.getMonth()+1)+" "+p(d.getHours())+":"+p(d.getMinutes()); }
+// дровер «лог аккаунта» — по клику на имя, видно что и когда происходило
+function openAccountLog(name){
+  const o=document.createElement("div"); o.className="over"; o.style.justifyContent="flex-end"; o.style.padding="0";
+  o.innerHTML='<div style="width:440px;max-width:100%;height:100%;background:#fff;display:flex;flex-direction:column;box-shadow:-8px 0 30px rgba(0,0,0,.14)">'+
+    '<div style="padding:18px 22px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:12px">'+
+      '<div style="min-width:0"><div style="font-size:15px;font-weight:800">Лог аккаунта</div><div class="mono" style="font-size:12px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(name)+'</div></div>'+
+      '<button class="btn sm" id="lclose">Закрыть</button></div>'+
+    '<div id="logbody" style="flex:1;overflow-y:auto;padding:6px 0"><div class="empty">Загрузка…</div></div></div>';
+  o.onclick=e=>{ if(e.target===o) o.remove(); };
+  o.querySelector("#lclose").onclick=()=>o.remove();
+  document.body.appendChild(o);
+  api("/api/account_log?name="+encodeURIComponent(name)).then(d=>{
+    const items=d.items||[], body=o.querySelector("#logbody");
+    body.innerHTML = items.length ? items.map(logRow).join("") : '<div class="empty">Событий пока нет.</div>';
+  }).catch(e=>{ const b=o.querySelector("#logbody"); if(b) b.innerHTML='<div class="empty">'+esc(e.message)+'</div>'; });
+}
+function logRow(e){
+  const st=e.detail||"";
+  const dot=e.kind==="status" ? (STATUS_STYLE[st]?STATUS_STYLE[st].dot:(st.indexOf("error")===0?"#e35555":"#9b9ba6")) : "#9b9ba6";
+  const text=e.kind==="status" ? (e.label||st)
+    : e.kind==="request" ? ("заявка создана"+(e.detail?" ("+e.detail+")":""))
+    : e.kind==="fulfilled" ? ("выданы креды"+(e.detail?" · "+e.detail:""))
+    : e.kind==="cancelled" ? "заявка отменена"
+    : e.kind==="deleted" ? "заявка удалена"
+    : (e.detail||e.kind);
+  return '<div style="display:flex;gap:12px;padding:10px 22px;border-bottom:1px solid var(--line2)">'+
+    '<span style="width:8px;height:8px;border-radius:50%;background:'+dot+';flex:none;margin-top:5px"></span>'+
+    '<div style="min-width:0"><div style="font-size:13px;font-weight:600">'+esc(text)+'</div>'+
+    '<div style="font-size:11.5px;color:var(--muted);margin-top:1px">'+esc(fmtTs(e.ts))+'</div></div></div>';
+}
+// легенда статусов
+const LEGEND=[
+  ["requested","ждёт выдачи — впишите логин:пароль"],
+  ["fulfilled","в очереди на вход — креды выданы, воркер логинит"],
+  ["logged_in","готов — вошёл в VK"],
+  ["flood_control","лимит VK — частые входы, ждёт ~25 мин и повтор"],
+  ["failed","не вышло — вход не прошёл, будет повтор"],
+  ["no_account","аккаунт не найден — VK не знает логин (проверьте креды)"],
+  ["bad_proxy","прокси не работает — нужно заменить прокси"],
+  ["captcha","капча — нужен ручной вход"],
+  ["needs_2fa","нужен код из SMS — ручное подтверждение"],
+  ["cancelled","заявка отменена / удалена"] ];
+function openLegend(){
+  const o=document.createElement("div"); o.className="over";
+  const rows=LEGEND.map(x=>{ const c=STATUS_STYLE[x[0]]||{dot:"#9b9ba6"};
+    return '<div style="display:flex;align-items:flex-start;gap:10px;padding:9px 22px;border-top:1px solid var(--line2)"><span style="width:9px;height:9px;border-radius:50%;background:'+c.dot+';flex:none;margin-top:4px"></span><div style="font-size:13px;color:var(--text)">'+esc(x[1])+'</div></div>'; }).join("");
+  o.innerHTML='<div class="modal" style="width:460px"><div style="padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:800">Статусы — что означают</div></div><div style="max-height:70vh;overflow-y:auto">'+rows+'</div><div style="padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:flex-end"><button class="btn" id="lgclose">Закрыть</button></div></div>';
+  o.onclick=e=>{ if(e.target===o) o.remove(); };
+  o.querySelector("#lgclose").onclick=()=>o.remove();
+  document.body.appendChild(o);
+}
+
 // --- ЭКРАН: Аккаунты ---------------------------------------------------------
 async function renderAccounts(){
-  shell('<header style="flex:none;display:flex;align-items:center;justify-content:space-between;gap:20px;padding:20px 32px;border-bottom:1px solid var(--line);background:var(--bg)"><div style="display:flex;align-items:center;gap:18px;flex:1"><h1 style="margin:0;font-size:21px;font-weight:800;letter-spacing:-.02em">Аккаунты</h1>'+searchField("accq",ACCQ,"поиск по профилю","flex:1;max-width:380px","width:100%;padding:10px 14px 10px 34px;background:#fff")+'</div><div style="display:flex;align-items:center;gap:16px"><span style="font-size:13px;color:var(--muted)">обновлено '+esc(ago(new Date(CACHE.at||Date.now()).toISOString())||"только что")+'</span><button class="btn pri" id="bulkRepl" style="padding:11px 18px;font-size:14px"><span style="font-size:16px;line-height:1">+</span> Заменить пачкой</button></div></header><div id="accbody" style="flex:1;overflow-y:auto;padding:22px 32px 40px"></div>');
+  shell('<header style="flex:none;display:flex;align-items:center;justify-content:space-between;gap:20px;padding:20px 32px;border-bottom:1px solid var(--line);background:var(--bg)"><div style="display:flex;align-items:center;gap:18px;flex:1"><h1 style="margin:0;font-size:21px;font-weight:800;letter-spacing:-.02em">Аккаунты</h1>'+searchField("accq",ACCQ,"поиск по профилю","flex:1;max-width:380px","width:100%;padding:10px 14px 10px 34px;background:#fff")+'</div><div style="display:flex;align-items:center;gap:16px"><span class="lnk" id="legendBtn" style="font-size:13px;color:var(--muted)">легенда статусов</span><span style="font-size:13px;color:var(--muted)">обновлено '+esc(ago(new Date(CACHE.at||Date.now()).toISOString())||"только что")+'</span><button class="btn pri" id="bulkRepl" style="padding:11px 18px;font-size:14px"><span style="font-size:16px;line-height:1">+</span> Заменить пачкой</button></div></header><div id="accbody" style="flex:1;overflow-y:auto;padding:22px 32px 40px"></div>');
   try{ await loadAccounts(); }catch(e){ document.getElementById("accbody").innerHTML='<div class="empty">'+esc(e.message)+'</div>'; return; }
   const q=document.getElementById("accq"); q.oninput=()=>{ ACCQ=q.value; const s=q.selectionStart; drawAcc(); const ni=document.getElementById("accq"); if(ni){ ni.focus(); ni.setSelectionRange(s,s); } };
   document.getElementById("bulkRepl").onclick=openBulkReplace;
+  const lg=document.getElementById("legendBtn"); if(lg) lg.onclick=openLegend;
   drawAcc();
 }
 function drawAcc(){
@@ -427,7 +496,7 @@ function drawAcc(){
     const accent=a.status==="requested"?"#e9a13b":(a.cls==="problem"?"#e35555":"transparent");
     return '<div style="'+headStyle+';border-top:1px solid var(--line2);box-shadow:inset 3px 0 0 '+accent+'">'+
       '<div><input type="checkbox" data-sel="'+esc(a.name)+'" '+(on?"checked":"")+' style="width:16px;height:16px;accent-color:var(--accent);cursor:pointer"></div>'+
-      '<div style="font-size:14px;font-weight:600;word-break:break-all">'+esc(a.name)+'</div>'+
+      '<div class="lnk" data-log="'+esc(a.name)+'" title="Открыть лог аккаунта" style="font-size:14px;font-weight:600;color:var(--text);word-break:break-all;cursor:pointer">'+esc(a.name)+'</div>'+
       '<div>'+stChip(a,true)+'</div>'+
       '<div>'+(a.requested_by?'<span class="lnk" data-emp="'+esc(a.requested_chat)+'" style="font-size:13.5px;font-weight:600">'+esc(a.requested_by)+'</span>':'<span class="muted">—</span>')+'</div>'+
       '<div style="font-size:13px;color:var(--muted)">'+esc(ago(a.updated_at))+'</div>'+
@@ -442,6 +511,7 @@ function drawAcc(){
   const aa=box.querySelector("#accAll"); if(aa) aa.onclick=()=>{ if(allSel) rows.forEach(a=>ASEL.delete(a.name)); else rows.forEach(a=>ASEL.add(a.name)); drawAcc(); };
   box.querySelectorAll("[data-retry1]").forEach(e=>e.onclick=async()=>{ e.disabled=true; try{ const r=await api("/api/retry",{method:"POST",body:JSON.stringify({names:[e.dataset.retry1]})}); toast(r.retried.length?"Повтор запущен":"Нечего повторять"); refresh(); }catch(x){ toast(x.message); e.disabled=false; } });
   box.querySelectorAll("[data-emp]").forEach(e=>e.onclick=()=>{ SECTION="employees"; PERSON=e.dataset.emp; go(); });
+  box.querySelectorAll("[data-log]").forEach(e=>e.onclick=()=>openAccountLog(e.dataset.log));
   const bc=box.querySelector("#aClear"); if(bc) bc.onclick=()=>{ ASEL.clear(); drawAcc(); };
   const br=box.querySelector("#aRetry"); if(br) br.onclick=()=>bulkAcc("/api/retry","retried","Повтор запущен");
   const bx=box.querySelector("#aCancel"); if(bx) bx.onclick=()=>{ if(confirm("Отменить заявки: "+ASEL.size+"?")) bulkAcc("/api/cancel","cancelled","Отменено"); };
