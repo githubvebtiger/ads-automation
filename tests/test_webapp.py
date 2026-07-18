@@ -567,6 +567,39 @@ def test_assign_folder(client, monkeypatch):
                        headers=_hdr({"id": 555})).status_code == 400
 
 
+def test_folder_autofill_by_pack(client, monkeypatch):
+    """Папка угадывается по средней цифре B: сосед 1.1.1 лежит в «Папка A» (B=1),
+    значит новый 3.1.5 (тоже B=1) без папки → «Папка A» с флагом folder_guess."""
+    _fake_undetectable(monkeypatch)
+    with db.connect() as c:
+        db.set_role(c, "555", "issuer")
+        db.upsert_account(c, {"name": "3.1.5 Новый Аккаунт"})     # B=1, папки нет
+        db.upsert_account(c, {"name": "7.9.9 Без Соседей"})       # B=9, соседей нет
+    r = client.post("/api/folder_autofill",
+                    json={"names": ["3.1.5 Новый Аккаунт", "7.9.9 Без Соседей"]},
+                    headers=_hdr({"id": 555}))
+    body = r.json()
+    assert body["filled"] == ["3.1.5 Новый Аккаунт"]
+    assert "7.9.9 Без Соседей" in body["nofound"]
+    with db.connect() as c:
+        a = db.get_account(c, "3.1.5 Новый Аккаунт")
+    assert a["folder"] == "Папка A" and a["folder_guess"] == 1
+
+
+def test_folder_autofill_skips_account_with_folder(client, monkeypatch):
+    _fake_undetectable(monkeypatch)
+    with db.connect() as c:
+        db.set_role(c, "555", "issuer")
+        db.upsert_account(c, {"name": "3.1.5 Уже С Папкой"})
+        db.set_folder(c, "3.1.5 Уже С Папкой", "Папка B")        # выбрана вручную
+    r = client.post("/api/folder_autofill", json={"names": ["3.1.5 Уже С Папкой"]},
+                    headers=_hdr({"id": 555}))
+    assert r.json()["filled"] == []                              # не трогаем — папка есть
+    with db.connect() as c:
+        a = db.get_account(c, "3.1.5 Уже С Папкой")
+    assert a["folder"] == "Папка B" and a["folder_guess"] == 0
+
+
 def test_assign_folder_no_profile_still_records(client, monkeypatch):
     """У аккаунта нет живого профиля — to_cloud падает, но папка ложится в БД
     (применится при создании профиля)."""

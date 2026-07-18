@@ -162,6 +162,7 @@ def _acc_view(a: dict, names: dict | None = None, req: dict | None = None) -> di
         "proxy": a.get("proxy") or "",
         "proxy_guess": bool(a.get("proxy_guess")),              # прокси из пачки — надо проверить
         "folder": a.get("folder") or "",                        # желаемая папка (для создания профиля)
+        "folder_guess": bool(a.get("folder_guess")),            # папка угадана по пачке — проверить
         "requested_at": (req or {}).get(a.get("name")) or "",   # для группировки в тикеты
     }
 
@@ -536,6 +537,65 @@ def _pack_key(name: str):
     if len(parts) >= 3 and parts[0].strip() and parts[2].strip():
         return (parts[0].strip(), parts[2].strip())
     return None
+
+
+def _folder_key(name: str):
+    """Номер папки = СРЕДНЯЯ цифра B в имени A.B.C (аккаунты с одинаковым B лежат в
+    одной облачной папке). Возвращает B или None, если имя не в этом формате."""
+    tok = (name or "").strip().split()[0] if (name or "").strip() else ""
+    parts = tok.split(".")
+    if len(parts) >= 2 and parts[1].strip():
+        return parts[1].strip()
+    return None
+
+
+@app.post("/api/folder_autofill")
+def api_folder_autofill(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
+    """Угадывает папку у аккаунтов БЕЗ папки, беря её у «соседей» по пачке — тех, у
+    кого та же средняя цифра B и уже известна облачная папка (из живых профилей или
+    из ранее заданной папки в БД). Ставит флаг folder_guess (проверить). Пишет в БД
+    и, если профиль живой, переносит его в эту папку (best-effort)."""
+    try:
+        profiles = undetectable.list_profiles()
+    except Exception:
+        profiles = []
+    by_b: dict = {}                                # B → папка (от первого, у кого есть)
+    for p in profiles:
+        if not isinstance(p, dict):
+            continue
+        b = _folder_key(str(p.get("name")))
+        f = undetectable._folder_of(p)
+        if b and f:
+            by_b.setdefault(b, f)
+    filled, nofound = [], []
+    with db.connect() as conn:
+        accs = db.list_accounts(conn)
+        for a in accs:                            # уже заданные папки в БД — тоже источник
+            b = _folder_key(a.get("name"))
+            f = (a.get("folder") or "").strip()
+            if b and f:
+                by_b.setdefault(b, f)
+        acc_by_name = {a["name"]: a for a in accs}
+        names = [n.strip() for n in body.names if n and n.strip()] or list(acc_by_name)
+        for n in names:
+            a = acc_by_name.get(n)
+            if not a or (a.get("folder") or "").strip():   # нет такого / папка уже есть
+                if not a:
+                    nofound.append(n)
+                continue
+            src = by_b.get(_folder_key(n))
+            if not src:
+                nofound.append(n)
+                continue
+            db.set_folder(conn, n, src, guess=True)         # догадка → флаг «проверить»
+            db.log_event(conn, n, "folder", "папка из пачки (B) — проверить")
+            try:                                            # живой профиль — сразу в облако
+                pid = undetectable.resolve_profile_id(n)
+                undetectable.to_cloud([pid], group=src)
+            except Exception:
+                pass                                        # профиля нет — применится при создании
+            filled.append(n)
+    return {"filled": filled, "nofound": nofound}
 
 
 @app.post("/api/proxy_autofill")

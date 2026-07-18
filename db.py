@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS accounts (
     vk_password  TEXT,
     proxy        TEXT,
     folder       TEXT,   -- желаемая облачная папка (куда класть профиль при создании)
+    folder_guess INTEGER DEFAULT 0,  -- 1 = папка угадана по пачке (средняя цифра B), проверить
     cloud_id     TEXT,
     profile_id   TEXT,
     status       TEXT,
@@ -99,6 +100,7 @@ _LATER_COLUMNS = (
     ("attempts", "INTEGER DEFAULT 0"),
     ("proxy_guess", "INTEGER DEFAULT 0"),
     ("folder", "TEXT"),
+    ("folder_guess", "INTEGER DEFAULT 0"),
 )
 
 # Статусы «профиль пересоздан/создан, но ещё не залогинен» (кандидаты на вход).
@@ -255,12 +257,15 @@ def pause_account(conn, name: str, now: str | None = None) -> bool:
     return True
 
 
-def set_folder(conn, name: str, folder: str, now: str | None = None) -> None:
+def set_folder(conn, name: str, folder: str, guess: bool = False,
+               now: str | None = None) -> None:
     """Желаемая облачная папка аккаунта — куда положить профиль при (пере)создании.
-    Пустая строка сбрасывает выбор (тогда берётся папка старого профиля / дефолт)."""
+    Пустая строка сбрасывает выбор (тогда берётся папка старого профиля / дефолт).
+    guess=True — папка угадана по пачке (ставим folder_guess=1, чтобы подсветить
+    «проверь»); ручной выбор сбрасывает флаг (0 = подтверждён человеком)."""
     conn.execute(
-        "UPDATE accounts SET folder = ?, updated_at = ? WHERE name = ?",
-        ((folder or "").strip(), now or _now(), name),
+        "UPDATE accounts SET folder = ?, folder_guess = ?, updated_at = ? WHERE name = ?",
+        ((folder or "").strip(), 1 if guess else 0, now or _now(), name),
     )
 
 

@@ -342,7 +342,7 @@ function detRow(a){
   else if(b==="problem") act='<button class="btn sm pri" data-give="'+esc(a.name)+'">Заменить</button> <button class="btn sm" data-retry="'+esc(a.name)+'">Повтор</button> '+stopBtn;
   else if(b==="progress") act='<button class="btn sm" data-give="'+esc(a.name)+'">Заменить</button> '+stopBtn;
   else if(b==="ready") act='<a class="lnk" data-copy="'+esc((a.login||"")+":"+(a.password||""))+'" style="font-size:12px;color:var(--muted)">копир.</a>';
-  const fldtxt=a.folder?('папка: '+esc(a.folder)):'';
+  const fldtxt=a.folder?('<span style="color:'+(a.folder_guess?"#a86a12":"var(--faint)")+'">папка: '+esc(a.folder)+(a.folder_guess?' ⚠ проверить':'')+'</span>'):'';
   return '<div class="drow" style="display:grid;grid-template-columns:1.2fr 0.7fr 2.0fr 230px;gap:14px;align-items:start;padding:10px 24px;border-bottom:1px solid var(--line2)">'+
     '<div style="min-width:0"><div class="lnk" data-log="'+esc(a.name)+'" title="Открыть лог аккаунта" style="font-size:13px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer">'+esc(a.name)+'</div>'+
       '<div data-fld="'+esc(a.name)+'" style="font-size:11px;margin-top:2px;display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span class="fldtxt" style="color:var(--faint)">'+fldtxt+'</span><span class="lnk fassign" data-assign="'+esc(a.name)+'" style="font-size:11px">'+(a.folder?'сменить':'в папку…')+'</span></div></div>'+
@@ -386,16 +386,16 @@ function wireDetRows(box){
 // rows — массив аккаунтов (нужны name + folder — желаемая папка из БД). Ссылка «в папку…»
 // присутствует всегда (её вешает wireDetRows), тут обновляем только текст статуса.
 async function loadDetStatus(rows,box){
-  const names=rows.map(a=>a.name), fmap={}; rows.forEach(a=>fmap[a.name]=a.folder||"");
+  const names=rows.map(a=>a.name), fmap={}, gmap={}; rows.forEach(a=>{ fmap[a.name]=a.folder||""; gmap[a.name]=!!a.folder_guess; });
   let data; try{ data=await api("/api/profiles/status",{method:"POST",body:JSON.stringify({names})}); }catch(e){ return; }
   const items=data.items||{};
-  box.querySelectorAll("[data-fld]").forEach(el=>{ const nm=el.dataset.fld, st=items[nm], tgt=fmap[nm]||"";
+  box.querySelectorAll("[data-fld]").forEach(el=>{ const nm=el.dataset.fld, st=items[nm], tgt=fmap[nm]||"", gg=gmap[nm]?' ⚠ проверить':"";
     const txt=el.querySelector(".fldtxt"), link=el.querySelector(".fassign"); if(!txt) return;
     let s="";
-    if(!st) s=tgt?("папка: "+esc(tgt)):"";
-    else if(st.exists===false) s=tgt?('<span style="color:#a86a12">папка: '+esc(tgt)+'</span> <span style="color:#c23b3b">· профиль создастся тут</span>'):'<span style="color:#c23b3b">⚠ нет профиля</span>';
+    if(!st) s=tgt?('<span style="color:'+(gg?"#a86a12":"var(--faint)")+'">папка: '+esc(tgt)+gg+'</span>'):"";
+    else if(st.exists===false) s=tgt?('<span style="color:#a86a12">папка: '+esc(tgt)+gg+'</span> <span style="color:#c23b3b">· профиль создастся тут</span>'):'<span style="color:#c23b3b">⚠ нет профиля</span>';
     else if(st.folder) s="облако · "+esc(st.folder);
-    else s='<span style="color:#a86a12">⚠ локальный профиль</span>'+(tgt?' → '+esc(tgt):"");
+    else s='<span style="color:#a86a12">⚠ локальный профиль</span>'+(tgt?' → '+esc(tgt)+gg:"");
     txt.innerHTML=s;
     if(link) link.textContent=(tgt||(st&&st.folder))?"сменить":"в папку…"; });
 }
@@ -577,14 +577,14 @@ function drawAcc(){
   const f=defs.find(d=>d[0]===ACCTAB)||defs[0]; const q=ACCQ.trim().toLowerCase();
   let rows=ACC.filter(f[2]).filter(a=>!q||(a.name||"").toLowerCase().includes(q)||(a.requested_by||"").toLowerCase().includes(q));
   rows.sort((a,b)=>natCmp(a.name,b.name));
-  const bulk=ASEL.size?'<div style="display:flex;align-items:center;justify-content:space-between;padding:12px 18px;background:var(--accent-bg);border:1px solid var(--accent-line);border-radius:10px"><span style="font-size:13.5px;font-weight:600">Выбрано: '+ASEL.size+'</span><div style="display:flex;gap:8px"><button class="btn sm" id="aClear">Снять</button><button class="btn sm" id="aFolder">В папку…</button><button class="btn sm" id="aProxy" title="Назначить прокси пачкой (по строке на аккаунт)">Прокси…</button><button class="btn sm" id="aProxyPack" title="Взять прокси у соседа по папке (та же вторая цифра)">Прокси из пачки</button><button class="btn sm" id="aHandoff" title="Записать логин:пароль в профиль для ручного входа">Передать человеку</button><button class="btn sm" id="aRetry">Повторить</button><button class="btn sm dgr" id="aCancel">Отменить</button></div></div>':"";
+  const bulk=ASEL.size?'<div style="display:flex;align-items:center;justify-content:space-between;padding:12px 18px;background:var(--accent-bg);border:1px solid var(--accent-line);border-radius:10px"><span style="font-size:13.5px;font-weight:600">Выбрано: '+ASEL.size+'</span><div style="display:flex;gap:8px"><button class="btn sm" id="aClear">Снять</button><button class="btn sm" id="aFolder">В папку…</button><button class="btn sm" id="aFolderPack" title="Угадать папку по пачке — где лежат аккаунты с той же средней цифрой">Папка по пачке</button><button class="btn sm" id="aProxy" title="Назначить прокси пачкой (по строке на аккаунт)">Прокси…</button><button class="btn sm" id="aProxyPack" title="Взять прокси у соседа по папке (та же вторая цифра)">Прокси из пачки</button><button class="btn sm" id="aHandoff" title="Записать логин:пароль в профиль для ручного входа">Передать человеку</button><button class="btn sm" id="aRetry">Повторить</button><button class="btn sm dgr" id="aCancel">Отменить</button></div></div>':"";
   const headStyle="display:grid;grid-template-columns:44px 2.2fr 1.1fr 1fr 0.8fr 1fr;gap:16px;align-items:center;padding:13px 22px";
   const allSel=rows.length&&rows.every(a=>ASEL.has(a.name));
   let body=rows.map(a=>{ const on=ASEL.has(a.name);
     const accent=a.status==="requested"?"#e9a13b":(a.cls==="problem"?"#e35555":"transparent");
     return '<div style="'+headStyle+';border-top:1px solid var(--line2);box-shadow:inset 3px 0 0 '+accent+'">'+
       '<div><input type="checkbox" data-sel="'+esc(a.name)+'" '+(on?"checked":"")+' style="width:16px;height:16px;accent-color:var(--accent);cursor:pointer"></div>'+
-      '<div style="min-width:0"><span class="lnk" data-log="'+esc(a.name)+'" title="Открыть лог аккаунта" style="font-size:14px;font-weight:600;color:var(--text);word-break:break-all;cursor:pointer">'+esc(a.name)+'</span>'+(a.proxy_guess?'<div style="font-size:11px;color:#a86a12;margin-top:2px" title="Прокси взят из другой пачки по догадке — перепроверь">⚠ проверить прокси</div>':'')+'</div>'+
+      '<div style="min-width:0"><span class="lnk" data-log="'+esc(a.name)+'" title="Открыть лог аккаунта" style="font-size:14px;font-weight:600;color:var(--text);word-break:break-all;cursor:pointer">'+esc(a.name)+'</span>'+(a.proxy_guess?'<div style="font-size:11px;color:#a86a12;margin-top:2px" title="Прокси взят из другой пачки по догадке — перепроверь">⚠ проверить прокси</div>':'')+(a.folder_guess?'<div style="font-size:11px;color:#a86a12;margin-top:2px" title="Папка угадана по пачке (средняя цифра B) — перепроверь">⚠ проверить папку'+(a.folder?': '+esc(a.folder):'')+'</div>':'')+'</div>'+
       '<div>'+stChip(a,true)+'</div>'+
       '<div>'+(a.requested_by?'<span class="lnk" data-emp="'+esc(a.requested_chat)+'" style="font-size:13.5px;font-weight:600">'+esc(a.requested_by)+'</span>':'<span class="muted">—</span>')+'</div>'+
       '<div style="font-size:13px;color:var(--muted)">'+esc(ago(a.updated_at))+'</div>'+
@@ -602,6 +602,9 @@ function drawAcc(){
   box.querySelectorAll("[data-log]").forEach(e=>e.onclick=()=>openAccountLog(e.dataset.log));
   const bc=box.querySelector("#aClear"); if(bc) bc.onclick=()=>{ ASEL.clear(); drawAcc(); };
   const bf=box.querySelector("#aFolder"); if(bf) bf.onclick=()=>openFolderPicker([...ASEL]);
+  const bfp=box.querySelector("#aFolderPack"); if(bfp) bfp.onclick=async()=>{ bfp.disabled=true;
+    try{ const r=await api("/api/folder_autofill",{method:"POST",body:JSON.stringify({names:[...ASEL]})});
+      toast("Папка по пачке: "+(r.filled||[]).length+((r.nofound||[]).length?", не найдено: "+r.nofound.length:"")); ASEL.clear(); refresh(); }catch(e){ toast(e.message); bfp.disabled=false; } };
   const bp=box.querySelector("#aProxy"); if(bp) bp.onclick=()=>openProxyPaste([...ASEL]);
   const bpp=box.querySelector("#aProxyPack"); if(bpp) bpp.onclick=async()=>{ bpp.disabled=true;
     try{ const r=await api("/api/proxy_autofill",{method:"POST",body:JSON.stringify({names:[...ASEL]})});
