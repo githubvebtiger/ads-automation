@@ -106,6 +106,21 @@ def test_request_replacement_creates_and_marks(conn):
     assert [a["name"] for a in db.pending_requests(conn)] == ["vk-1"]
 
 
+def test_delete_request_by_status_only_deletes(conn):
+    # аккаунт со status='requested' БЕЗ request (импорт/сид) — панель зовёт его
+    # «ждёт выдачи»; удаление должно сработать по status, а не только по request
+    conn.execute("INSERT INTO accounts(name, status) VALUES('vk-imp', 'requested')")
+    assert db.delete_request(conn, "vk-imp") == "deleted"   # нет профиля → строку удалили
+    assert db.get_account(conn, "vk-imp") is None
+
+
+def test_delete_request_by_status_cancels_when_profile(conn):
+    conn.execute("INSERT INTO accounts(name, status, cloud_id) VALUES('vk-imp2','requested','cid')")
+    assert db.delete_request(conn, "vk-imp2") == "cancelled"   # есть профиль → отменили
+    got = db.get_account(conn, "vk-imp2")
+    assert got is not None and got["status"] == "cancelled"
+
+
 def test_fulfill_request_sets_creds_and_queues_replace(conn):
     db.request_replacement(conn, "vk-1", requested_by="emp42", now="T1")
     n = db.fulfill_request(conn, "vk-1", "+79990000000", "newpass", now="T2")

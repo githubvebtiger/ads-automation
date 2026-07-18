@@ -238,7 +238,7 @@ def cancel_request(conn, name: str, now: str | None = None) -> int:
     Аккаунт и его профиль не трогает. Возвращает 1, если заявка была, иначе 0."""
     cur = conn.execute(
         "UPDATE accounts SET request=NULL, status='cancelled', updated_at=? "
-        "WHERE name=? AND request='requested'",
+        "WHERE name=? AND (request='requested' OR status='requested')",
         (now or _now(), name),
     )
     if cur.rowcount:
@@ -249,7 +249,9 @@ def cancel_request(conn, name: str, now: str | None = None) -> int:
 def delete_request(conn, name: str, now: str | None = None) -> str | None:
     """«Удалить заявку» (для ошибочных/мусорных заявок, напр. из-за опечатки).
 
-    Работает только с пендинг-заявкой (request='requested'):
+    Срабатывает на пендинг-заявке — по request='requested' ИЛИ status='requested'
+    (панель показывает «ждёт выдачи» по status; бывают аккаунты со status без
+    request — импорт/сид — их тоже надо уметь удалять):
       * если за именем НЕТ реального профиля (нет cloud_id/profile_id) — строку
         удаляем целиком вместе с её открытой записью журнала (чистим мусор);
       * если профиль реальный — заявку только ОТМЕНЯЕМ (профиль не трогаем).
@@ -258,7 +260,8 @@ def delete_request(conn, name: str, now: str | None = None) -> str | None:
     if not name:
         return None
     row = conn.execute(
-        "SELECT cloud_id, profile_id FROM accounts WHERE name=? AND request='requested'",
+        "SELECT cloud_id, profile_id FROM accounts "
+        "WHERE name=? AND (request='requested' OR status='requested')",
         (name,)).fetchone()
     if not row:
         return None
