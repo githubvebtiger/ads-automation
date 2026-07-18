@@ -140,7 +140,8 @@ function startPoll(){
   POLL=setInterval(async()=>{
     if(SECTION!=="employees"){ stopPoll(); return; }
     if(document.querySelector(".over")) return;                                   // открыта модалка
-    if([...document.querySelectorAll(".cr")].some(i=>i===document.activeElement)) return; // выдающий печатает (в фокусе)
+    const ae=document.activeElement;                                              // печатает в любом поле —
+    if(ae&&(ae.tagName==="INPUT"||ae.tagName==="TEXTAREA")) return;                // не перерисовываем (креды/прокси/поиск/ник)
     let before; try{ before=sig(); await loadAccounts(true); }catch(e){ return; }
     const list=people(); window._openTotal=list.reduce((x,p)=>x+p.c.req+p.c.prob,0);
     if(before!==sig()){ drawEmpList(list); drawEmpDetail(list); }
@@ -324,7 +325,7 @@ function detRow(a){
   const b=bucket(a), editable=(b==="waiting"||b==="problem"||b==="progress");
   let cred;
   if(editable){ const pre=esc((a.login||"")+((a.login||a.password)?":":"")+(a.password||""));
-    cred='<input class="f cr'+(b==="waiting"?" draftcr":"")+'" data-name="'+esc(a.name)+'" value="'+pre+'" placeholder="логин : пароль" style="width:100%;padding:8px 11px;font-family:var(--mono);font-size:12px;border-color:#e4e4e9">'; }
+    cred='<input class="f cr'+(b==="waiting"?" draftcr":"")+'"'+(b==="progress"?' data-prog="1"':'')+' data-name="'+esc(a.name)+'" value="'+pre+'" placeholder="логин : пароль" style="width:100%;padding:8px 11px;font-family:var(--mono);font-size:12px;border-color:#e4e4e9">'; }
   else if(b==="cancelled") cred='<span style="color:#c3c3cb">—</span>';
   else cred=(a.login||a.password)?'<span class="mono" style="font-size:12px;color:#8a8a94;word-break:break-all">'+esc(a.login||"")+':'+esc(a.password||"")+'</span>':'<span style="color:#c3c3cb">—</span>';
   // прокси — под логином:паролем; редактируемо, если аккаунт ещё не выдан/в работе
@@ -350,7 +351,9 @@ function detRow(a){
     credCell+
     '<div style="display:flex;justify-content:flex-end;gap:6px;align-items:center">'+act+'</div></div>';
 }
-function gatherCreds(box){ const its=[]; box.querySelectorAll(".cr").forEach(inp=>{ const cr=parseCred(inp.value); if(cr) its.push({name:inp.dataset.name,login:cr.login,password:cr.password}); }); return its; }
+// «Выдать всё» — только строки, ждущие выдачи/проблемные; строки «в работе» (data-prog)
+// не трогаем, чтобы массовая выдача не перезапускала уже идущие замены.
+function gatherCreds(box){ const its=[]; box.querySelectorAll(".cr:not([data-prog])").forEach(inp=>{ const cr=parseCred(inp.value); if(cr) its.push({name:inp.dataset.name,login:cr.login,password:cr.password}); }); return its; }
 // --- черновики кредов (автосохранение, видны всем выдающим) ---
 function splitDraft(s){ s=(s||"").trim(); const i=s.indexOf(":"); if(i<0) return {login:s,password:""}; return {login:s.slice(0,i).trim(),password:s.slice(i+1).trim()}; }
 function saveDraft(name,login,password){ api("/api/draft",{method:"POST",body:JSON.stringify({items:[{name,login,password}]})}).catch(()=>{}); }
@@ -364,7 +367,7 @@ async function issueItems(items){ try{ const res=await api("/api/replace",{metho
 function cssq(s){ return String(s).replace(/["\\]/g,"\\$&"); }
 function wireDetRows(box){
   box.querySelectorAll("[data-give]").forEach(b=>b.onclick=async()=>{ const inp=document.querySelector('.cr[data-name="'+cssq(b.dataset.give)+'"]');
-    const cr=inp&&parseCred(inp.value); if(!cr) return toast("Впишите логин:пароль"); b.disabled=true; await issueItems([{name:b.dataset.give,login:cr.login,password:cr.password}]); });
+    const cr=inp&&parseCred(inp.value); if(!cr) return toast("Впишите логин:пароль"); b.disabled=true; try{ await issueItems([{name:b.dataset.give,login:cr.login,password:cr.password}]); } finally { b.disabled=false; } });
   box.querySelectorAll("[data-retry]").forEach(b=>b.onclick=async()=>{ b.disabled=true; try{ const r=await api("/api/retry",{method:"POST",body:JSON.stringify({names:[b.dataset.retry]})}); toast(r.retried.length?"Повтор запущен":"Нечего повторять"); refresh(); }catch(e){ toast(e.message); b.disabled=false; } });
   box.querySelectorAll("[data-del]").forEach(b=>b.onclick=async()=>{ if(!confirm("Удалить заявку «"+b.dataset.del+"»?")) return; b.disabled=true; try{ const r=await api("/api/request/delete",{method:"POST",body:JSON.stringify({names:[b.dataset.del]})}); toast((r.deleted.length+r.cancelled.length)?"Заявка удалена":"Не удалось"); refresh(); }catch(e){ toast(e.message); b.disabled=false; } });
   box.querySelectorAll("[data-copy]").forEach(b=>b.onclick=()=>{ try{ navigator.clipboard.writeText(b.dataset.copy); }catch(e){} toast("Скопировано"); });

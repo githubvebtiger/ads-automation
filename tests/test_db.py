@@ -199,6 +199,17 @@ def test_pause_account(conn):
     assert db.pause_account(conn, "нет-такого", now="T2") is False
 
 
+def test_save_draft_does_not_wipe_with_empty(conn):
+    db.request_replacement(conn, "vk-1")
+    db.save_draft(conn, "vk-1", "+79990001122", "secret")
+    db.save_draft(conn, "vk-1", "+79990001122", "")     # только логин — пароль не терять
+    a = db.get_account(conn, "vk-1")
+    assert a["vk_login"] == "+79990001122" and a["vk_password"] == "secret"
+    db.save_draft(conn, "vk-1", "", "newpass")          # только пароль — логин не терять
+    a = db.get_account(conn, "vk-1")
+    assert a["vk_login"] == "+79990001122" and a["vk_password"] == "newpass"
+
+
 def test_migration_adds_columns_to_old_db(tmp_path):
     import sqlite3
     p = tmp_path / "old.db"

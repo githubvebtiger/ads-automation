@@ -82,16 +82,24 @@ def _do_create(acc, create_profile, to_cloud, get_profile, proxy_type,
         return pid, None
 
 
-def _do_delete(acc, find_by_name, stop_profile, delete_by_name, ignore_missing=False) -> bool:
-    """Удаляет профиль по имени; запущенные дубли — сначала останавливает.
-    ignore_missing=True (для replace): нет профиля — не ошибка, просто пропускаем."""
+def _do_delete(acc, find_by_name, stop_profile, delete_by_name,
+               ignore_missing=False, delete_by_id=None) -> bool:
+    """Удаляет профиль(и) по имени; запущенные — сначала останавливает. Идемпотентно:
+    нет профиля — не ошибка (уже удалён). Дубли одного имени (>1) удаляем ПО ID, а не
+    по имени — иначе delete_by_name кидает «имя не уникально» и аккаунт застревает в
+    error навсегда. ignore_missing оставлен для совместимости (поведение и так «нет —
+    ок»)."""
     matches = find_by_name(acc["name"])
-    if not matches and ignore_missing:
-        return False
+    if not matches:
+        return False                        # нечего удалять — считаем удалённым
     for m in matches:                       # гасим ВСЕ запущенные (на случай дублей)
         if str(m.get("status")).lower() == "started":
             stop_profile(str(m.get("id")))
-    delete_by_name(acc["name"], confirm=True)
+    if len(matches) > 1 and delete_by_id:   # дубли имени — только по ID (безопасно)
+        for m in matches:
+            delete_by_id(str(m.get("id")))
+    else:
+        delete_by_name(acc["name"], confirm=True)
     return True
 
 
@@ -103,6 +111,7 @@ def process_actions(conn, *, apply: bool = False, now=None,
                     find_by_name=undetectable.find_profiles_by_name,
                     stop_profile=undetectable.stop_profile,
                     get_info=undetectable.get_profile_info,
+                    delete_by_id=undetectable.delete_profile,
                     proxy_type=PROXY_TYPE, cloud_group=CLOUD_GROUP) -> list[dict]:
     """Обрабатывает очередь action из БД. apply=False — только показать (dry-run).
 
@@ -119,7 +128,8 @@ def process_actions(conn, *, apply: bool = False, now=None,
 
         try:
             if action == "delete":
-                _do_delete(acc, find_by_name, stop_profile, delete_by_name)
+                _do_delete(acc, find_by_name, stop_profile, delete_by_name,
+                           delete_by_id=delete_by_id)
                 db.set_status(conn, name, "deleted", now)
                 db.clear_action(conn, name, now)
                 res = "deleted"
@@ -141,7 +151,7 @@ def process_actions(conn, *, apply: bool = False, now=None,
                     if not has_db_proxy:
                         proxy_override = info.get("proxy") or None
                 _do_delete(acc, find_by_name, stop_profile, delete_by_name,
-                           ignore_missing=True)
+                           ignore_missing=True, delete_by_id=delete_by_id)
                 pid, cid = _do_create(
                     acc, create_profile, to_cloud, get_profile, proxy_type,
                     proxy_override=proxy_override, cloud_group=group,

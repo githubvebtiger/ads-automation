@@ -558,10 +558,18 @@ def save_draft(conn, name: str, login: str, password: str) -> int:
     терялось при закрытии вкладки. Возвращает 1, если заявка была (и обновлена).
 
     Ограничение request='requested' — защита: черновик не перезапишет креды у
-    аккаунтов вне заявки (выданных/в работе)."""
+    аккаунтов вне заявки (выданных/в работе).
+
+    Пустое поле НЕ затирает уже сохранённое (COALESCE): если пришёл только логин
+    (мид-тайпинг без ':'), ранее введённый пароль не потеряется."""
+    login = (login or "").strip()
+    password = (password or "").strip()
     return conn.execute(
-        "UPDATE accounts SET vk_login=?, vk_password=? WHERE name=? AND request='requested'",
-        (login or None, password or None, name),
+        "UPDATE accounts SET "
+        "vk_login    = CASE WHEN ?='' THEN vk_login    ELSE ? END, "
+        "vk_password = CASE WHEN ?='' THEN vk_password ELSE ? END "
+        "WHERE name=? AND request='requested'",
+        (login, login, password, password, name),
     ).rowcount
 
 

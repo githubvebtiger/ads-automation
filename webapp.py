@@ -259,11 +259,16 @@ def api_fulfill(body: FulfillBody, u: dict = Depends(require("admin", "issuer"))
     done, missing = [], []
     with db.connect() as conn:
         for it in body.items:
-            login = bot._vk_login_form(it.login.strip())
-            if db.fulfill_request(conn, it.name.strip(), login, it.password.strip()):
-                done.append(it.name)
+            name = (it.name or "").strip()
+            pwd = (it.password or "").strip()
+            login = bot._vk_login_form((it.login or "").strip())
+            if not (name and login and pwd):     # без полных кредов — не ставим replace
+                missing.append(name or "(без имени)")
+                continue
+            if db.fulfill_request(conn, name, login, pwd):
+                done.append(name)
             else:
-                missing.append(it.name)
+                missing.append(name)
     return {"done": done, "missing": missing}
 
 
@@ -570,7 +575,9 @@ def api_folder_autofill(body: NamesBody, u: dict = Depends(require("admin", "iss
     filled, nofound = [], []
     with db.connect() as conn:
         accs = db.list_accounts(conn)
-        for a in accs:                            # уже заданные папки в БД — тоже источник
+        for a in accs:                            # подтверждённые папки в БД — тоже источник
+            if a.get("folder_guess"):             # догадку источником НЕ берём (не плодим ошибку)
+                continue
             b = _folder_key(a.get("name"))
             f = (a.get("folder") or "").strip()
             if b and f:
@@ -609,6 +616,8 @@ def api_proxy_autofill(body: NamesBody, u: dict = Depends(require("admin", "issu
         accs = db.list_accounts(conn)
         by_pack: dict = {}                         # (A,C) → прокси (от первого, у кого есть)
         for a in accs:
+            if a.get("proxy_guess"):               # догадку источником НЕ берём
+                continue
             k = _pack_key(a.get("name"))
             p = (a.get("proxy") or "").strip()
             if k and p:

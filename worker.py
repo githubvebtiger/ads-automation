@@ -149,6 +149,15 @@ def login_batch(conn, login_fn, concurrency: int = 1, now=None,
 
     results = []
     for acc, result, seconds in pairs:
+        # Пока шёл вход (30-60с), оператор мог нажать «Стоп» → не перетираем паузу
+        # результатом входа (иначе остановленный аккаунт снова уйдёт в logged_in/цикл).
+        cur = db.get_account(conn, acc["name"])
+        if cur and cur.get("status") == "paused":
+            db.log_event(conn, acc["name"], "note",
+                         f"вход завершился '{result}', но аккаунт на паузе — статус не меняем", now)
+            results.append({"name": acc["name"], "result": "paused", "notify": None,
+                            "seconds": round(seconds, 1)})
+            continue
         db.set_status(conn, acc["name"], result, now)
         if result in ("captcha", "needs_2fa"):   # нужен человек — кладём креды в профиль
             if _handoff_to_human(acc):

@@ -586,6 +586,34 @@ def test_folder_autofill_by_pack(client, monkeypatch):
     assert a["folder"] == "Папка A" and a["folder_guess"] == 1
 
 
+def test_folder_autofill_ignores_guessed_source(client, monkeypatch):
+    """Догадка (folder_guess=1) не должна быть источником для новых догадок."""
+    monkeypatch.setattr(undetectable, "list_profiles", lambda: [])   # живых профилей нет
+    with db.connect() as c:
+        db.set_role(c, "555", "issuer")
+        db.upsert_account(c, {"name": "1.4.1 Сосед Догадка"})
+        db.set_folder(c, "1.4.1 Сосед Догадка", "Папка X", guess=True)   # сам угадан
+        db.upsert_account(c, {"name": "1.4.2 Новый"})                     # B=4, без папки
+    r = client.post("/api/folder_autofill", json={"names": ["1.4.2 Новый"]},
+                    headers=_hdr({"id": 555}))
+    assert r.json()["filled"] == []                     # источник — догадка → не берём
+    with db.connect() as c:
+        assert (db.get_account(c, "1.4.2 Новый")["folder"] or "") == ""
+
+
+def test_fulfill_rejects_empty_password(client):
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        db.request_replacement(c, "vk-x")
+    r = client.post("/api/fulfill",
+                    json={"items": [{"name": "vk-x", "login": "+79990001122", "password": ""}]},
+                    headers=_hdr({"id": 777}))
+    assert "vk-x" in r.json()["missing"]
+    with db.connect() as c:
+        a = db.get_account(c, "vk-x")
+    assert (a["action"] or "") == "" and a["status"] != "fulfilled"   # replace НЕ поставлен
+
+
 def test_folder_autofill_skips_account_with_folder(client, monkeypatch):
     _fake_undetectable(monkeypatch)
     with db.connect() as c:

@@ -228,6 +228,24 @@ def test_paused_not_a_login_candidate(conn):
     assert [a["name"] for a in db.accounts_needing_login(conn)] == []  # воркер не логинит paused
 
 
+def test_login_batch_respects_pause_set_during_login(tmp_path):
+    """Оператор нажал «Стоп», пока шёл вход → результат входа не перетирает паузу."""
+    import sqlite3
+    c = sqlite3.connect(str(tmp_path / "t.db"), check_same_thread=False)
+    c.row_factory = sqlite3.Row
+    db.init(c)
+    _ready(c, "vk-1", status="created")
+
+    def login_fn(acc):
+        db.pause_account(c, acc["name"]); c.commit()   # «Стоп» во время входа
+        return "logged_in"
+
+    res = worker.login_batch(c, login_fn=login_fn, now="T2")
+    assert db.get_account(c, "vk-1")["status"] == "paused"   # пауза сохранена
+    assert res[0]["result"] == "paused"
+    c.close()
+
+
 def test_requeue_due_skips_rows_with_pending_action(conn):
     from datetime import datetime, timedelta, timezone
     now = datetime.now(timezone.utc)

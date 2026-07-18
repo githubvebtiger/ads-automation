@@ -192,6 +192,44 @@ def test_create_without_group_stays_local(conn):
     assert cloud_calls == []                                  # без группы в облако не шлём
 
 
+def test_delete_absent_profile_is_idempotent(conn):
+    """Профиля уже нет → delete завершается 'deleted', а не 'error' (и не зависает)."""
+    db.upsert_account(conn, acc("vk-1", action="delete"), now="T1")
+    def must_not_call(*a, **k):
+        raise AssertionError("delete_by_name не должен вызываться, если профиля нет")
+    res = sp.process_actions(
+        conn, apply=True, now="T2",
+        find_by_name=lambda name: [],                # профиля нет
+        delete_by_name=must_not_call,
+        stop_profile=lambda pid: None,
+    )
+    assert res[0]["result"] == "deleted"
+    assert db.get_account(conn, "vk-1")["status"] == "deleted"
+    assert db.get_account(conn, "vk-1")["action"] is None
+
+
+def test_replace_deletes_duplicate_names_by_id(conn):
+    """Два профиля с одним именем: удаляем ПО ID (не по имени), иначе застряли бы в error."""
+    db.upsert_account(conn, acc("vk-1", action="replace"), now="T1")
+    deleted_ids = []
+    def by_name_boom(*a, **k):
+        raise AssertionError("дубли имени — только delete_by_id")
+    res = sp.process_actions(
+        conn, apply=True, now="T2",
+        find_by_name=lambda name: [{"id": "A", "status": "Available"},
+                                   {"id": "B", "status": "Started"}],
+        get_info=lambda pid: {},
+        stop_profile=lambda pid: None,
+        delete_by_name=by_name_boom,
+        delete_by_id=lambda pid: deleted_ids.append(pid),
+        create_profile=lambda cfg: "NEW",
+        to_cloud=lambda ids, group=None: None,
+        get_profile=lambda pid: {"cloud_id": "CID"},
+    )
+    assert sorted(deleted_ids) == ["A", "B"]         # оба удалены по ID
+    assert res[0]["result"] == "replaced"
+
+
 # --- delete (со стопом запущенного) -------------------------------------------
 
 def test_delete_stops_started_then_deletes(conn):
