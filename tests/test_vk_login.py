@@ -224,6 +224,13 @@ def test_registration_beats_password_field():
     assert v._wait_for_next_step(page, ctx_anon()) == "registration"
 
 
+def test_registration_create_account_first_step():
+    # первый шаг регистрации VK ID: «Create account», только поле телефона + Continue
+    page = FakePage(visible={'input[type="tel"]'},
+                    body="create account. you'll use your phone number to sign in to your account.")
+    assert v._wait_for_next_step(page, ctx_anon()) == "registration"
+
+
 def test_registration_detected_by_structure_no_text():
     # вёрстка/текст сменились, маркеров нет — но есть поле «повтор пароля»:
     # структурно это форма создания аккаунта, пароль туда вписывать нельзя
