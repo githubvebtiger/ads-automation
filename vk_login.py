@@ -24,6 +24,11 @@ LOGS_DIR = Path(__file__).parent / "logs"
 # ставит remixsid не сразу — короткое окно даёт ложный 'failed'. ~30с по умолчанию.
 WAIT_ATTEMPTS = int(os.environ.get("VK_LOGIN_WAIT_ATTEMPTS", "60"))
 
+# Домашняя страница VK. По умолчанию vk.ru — основной домен VK; vk.com (старый/
+# международный) часть прокси/регионов режет (ERR_TUNNEL). Переопределяется через
+# VK_HOME_URL (напр. обратно на https://vk.com/).
+VK_HOME_URL = os.environ.get("VK_HOME_URL", "https://vk.ru/")
+
 # Кнопка, открывающая ввод логина вместо QR-кода (EN + RU).
 OTHER_OPTIONS_SELECTORS = [
     'button:has-text("Other sign-in options")',
@@ -390,7 +395,7 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = 
     except Exception:
         pass
 
-    page.goto("https://vk.com/", wait_until="domcontentloaded")
+    page.goto(VK_HOME_URL, wait_until="domcontentloaded")
     _pause(page, 1800, 3000)
 
     if _has_auth_cookie(context):

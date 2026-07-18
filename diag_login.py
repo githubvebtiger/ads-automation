@@ -20,7 +20,8 @@ from playwright.sync_api import sync_playwright
 
 import main
 import undetectable
-from vk_login import OTHER_OPTIONS_SELECTORS, LOGIN_SELECTORS, SIGNIN_MARK_SELECTORS
+from vk_login import (OTHER_OPTIONS_SELECTORS, LOGIN_SELECTORS,
+                      SIGNIN_MARK_SELECTORS, VK_HOME_URL)
 
 LOGS = Path(__file__).parent / "logs"
 LOGS.mkdir(exist_ok=True)
@@ -170,7 +171,7 @@ def run(name):
             context = browser.contexts[0] if browser.contexts else browser.new_context()
             page = context.pages[0] if context.pages else context.new_page()
 
-            page.goto("https://vk.com/", wait_until="domcontentloaded")
+            page.goto(VK_HOME_URL, wait_until="domcontentloaded")
             time.sleep(4)
             try:
                 page.screenshot(path=str(LOGS / "diag_01_landing.png"))
