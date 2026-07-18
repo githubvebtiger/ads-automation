@@ -203,11 +203,15 @@ async function drawEmpDetail(list){
       '<span style="font-size:17px;font-weight:800;letter-spacing:-.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(p.name)+'</span>'+
       '<span style="font-size:12.5px;color:var(--muted)" class="lnk" id="nickwrap" title="ник в антике"></span>'+
     '</div>'+
-    '<div style="display:flex;align-items:center;gap:14px;font-size:12.5px;color:var(--muted);flex:none">'+
-      '<span style="display:inline-flex;align-items:center;gap:6px"><span style="width:6px;height:6px;border-radius:50%;background:#e9a13b"></span><b style="color:var(--text)">'+openT+'</b> открыто</span>'+
-      '<span style="display:inline-flex;align-items:center;gap:6px"><span style="width:6px;height:6px;border-radius:50%;background:#4cae6e"></span><b style="color:var(--text)">'+closedT+'</b> закрыто</span>'+
+    '<div style="display:flex;align-items:center;gap:16px;flex:none">'+
+      '<div style="display:flex;align-items:center;gap:14px;font-size:12.5px;color:var(--muted)">'+
+        '<span style="display:inline-flex;align-items:center;gap:6px"><span style="width:6px;height:6px;border-radius:50%;background:#e9a13b"></span><b style="color:var(--text)">'+openT+'</b> открыто</span>'+
+        '<span style="display:inline-flex;align-items:center;gap:6px"><span style="width:6px;height:6px;border-radius:50%;background:#4cae6e"></span><b style="color:var(--text)">'+closedT+'</b> закрыто</span>'+
+      '</div>'+
+      '<button class="btn pri" id="reqBtn" style="padding:9px 15px"><span style="font-size:15px;line-height:1">+</span> Запросить замену</button>'+
     '</div></header>';
   box.innerHTML=header+'<div id="detbody" style="flex:1;display:flex;flex-direction:column;overflow:hidden"></div>';
+  const rq=document.getElementById("reqBtn"); if(rq) rq.onclick=()=>openRequest(p);
   loadNick(p.chat);
   drawDetBody(p,tickets);
 }
@@ -339,6 +343,20 @@ function openPaste(box){
   applyBtn.onclick=()=>{ const lines=linesOf(); let n=0; editable.forEach((inp,i)=>{ if(lines[i]){ inp.value=lines[i]; n++; } });
     o.remove(); toast("Заполнено полей: "+n); };
   document.body.appendChild(o); ta.focus();
+}
+
+// модалка «Запросить замену» — создать заявку(и) на выбранного сотрудника
+function openRequest(person){
+  const o=document.createElement("div"); o.className="over";
+  o.innerHTML='<div class="modal">'+
+    '<div style="padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:800;letter-spacing:-.01em">Запросить замену</div><div style="font-size:12.5px;color:var(--muted);margin-top:3px">Для <b style="color:var(--sub)">'+esc(person.name)+'</b>. Каждая строка — один аккаунт.</div></div>'+
+    '<div style="padding:18px 22px"><textarea id="rta" placeholder="vk-79990000000&#10;11.1.1 Виктор Антонович&#10;…" style="width:100%;height:130px;resize:vertical;padding:12px 14px;border:1px solid #e4e4e9;border-radius:10px;font-family:var(--mono);font-size:12.5px;line-height:1.6;background:var(--soft)"></textarea></div>'+
+    '<div style="padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:10px"><button class="btn" id="rcancel" style="color:var(--sub);font-weight:600">Отмена</button><button class="btn pri" id="rapply">Запросить</button></div></div>';
+  o.onclick=e=>{ if(e.target===o) o.remove(); };
+  o.querySelector("#rcancel").onclick=()=>o.remove();
+  o.querySelector("#rapply").onclick=async ev=>{ const names=o.querySelector("#rta").value; if(!names.trim()) return toast("Впишите имена аккаунтов"); ev.target.disabled=true;
+    try{ const r=await api("/api/request",{method:"POST",body:JSON.stringify({names,target:String(person.chat||"")})}); toast("Заявок создано: "+r.created); o.remove(); refresh(); }catch(e){ toast(e.message); ev.target.disabled=false; } };
+  document.body.appendChild(o); o.querySelector("#rta").focus();
 }
 
 // --- ЭКРАН: Аккаунты ---------------------------------------------------------
