@@ -129,11 +129,13 @@ def process_actions(conn, *, apply: bool = False, now=None,
                 # очистится (следующий прогон до-создаст; само-восстановление).
                 matches = find_by_name(name)
                 proxy_override = None
-                group = cloud_group
+                # желаемая папка (выбрана оператором) важнее папки старого профиля
+                group = (acc.get("folder") or "").strip() or cloud_group
                 if matches:
                     info = get_info(str(matches[0].get("id"))) or {}
                     proxy_override = info.get("proxy") or None
-                    group = info.get("cloud_group") or cloud_group
+                    group = ((acc.get("folder") or "").strip()
+                             or info.get("cloud_group") or cloud_group)
                 _do_delete(acc, find_by_name, stop_profile, delete_by_name,
                            ignore_missing=True)
                 pid, cid = _do_create(
@@ -150,19 +152,20 @@ def process_actions(conn, *, apply: bool = False, now=None,
                 # ВАЖНО: если профиль с таким именем уже есть — НЕ плодим дубль,
                 # переиспользуем существующий (повторное добавление безопасно).
                 existing = find_by_name(name)
+                group = (acc.get("folder") or "").strip() or cloud_group
                 if existing:
                     pid = str(existing[0].get("id"))
                     cid = existing[0].get("cloud_id") or (get_profile(pid) or {}).get("cloud_id")
-                    if not cid and cloud_group:   # локальный, но задана группа → в облако
+                    if not cid and group:   # локальный, но задана группа → в облако
                         try:
-                            to_cloud([pid], group=cloud_group)
+                            to_cloud([pid], group=group)
                         except Exception:
                             pass
                         cid = (get_profile(pid) or {}).get("cloud_id")
                 else:
                     pid, cid = _do_create(
                         acc, create_profile, to_cloud, get_profile, proxy_type,
-                        cloud_group=cloud_group,
+                        cloud_group=group,
                         on_created=lambda p: db.set_profile_id(conn, name, p, now))
                 if pid:
                     db.set_profile_id(conn, name, str(pid), now)

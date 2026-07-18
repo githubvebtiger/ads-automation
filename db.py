@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS accounts (
     vk_login     TEXT,
     vk_password  TEXT,
     proxy        TEXT,
+    folder       TEXT,   -- желаемая облачная папка (куда класть профиль при создании)
     cloud_id     TEXT,
     profile_id   TEXT,
     status       TEXT,
@@ -97,6 +98,7 @@ _LATER_COLUMNS = (
     ("requested_chat", "TEXT"),
     ("attempts", "INTEGER DEFAULT 0"),
     ("proxy_guess", "INTEGER DEFAULT 0"),
+    ("folder", "TEXT"),
 )
 
 # Статусы «профиль пересоздан/создан, но ещё не залогинен» (кандидаты на вход).
@@ -229,6 +231,15 @@ def set_proxy(conn, name: str, proxy: str, guess: bool = False,
     conn.execute(
         "UPDATE accounts SET proxy = ?, proxy_guess = ?, updated_at = ? WHERE name = ?",
         ((proxy or "").strip(), 1 if guess else 0, now or _now(), name),
+    )
+
+
+def set_folder(conn, name: str, folder: str, now: str | None = None) -> None:
+    """Желаемая облачная папка аккаунта — куда положить профиль при (пере)создании.
+    Пустая строка сбрасывает выбор (тогда берётся папка старого профиля / дефолт)."""
+    conn.execute(
+        "UPDATE accounts SET folder = ?, updated_at = ? WHERE name = ?",
+        ((folder or "").strip(), now or _now(), name),
     )
 
 

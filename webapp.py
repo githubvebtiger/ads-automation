@@ -161,6 +161,7 @@ def _acc_view(a: dict, names: dict | None = None, req: dict | None = None) -> di
         "password": a.get("vk_password") or "",
         "proxy": a.get("proxy") or "",
         "proxy_guess": bool(a.get("proxy_guess")),              # прокси из пачки — надо проверить
+        "folder": a.get("folder") or "",                        # желаемая папка (для создания профиля)
         "requested_at": (req or {}).get(a.get("name")) or "",   # для группировки в тикеты
     }
 
@@ -470,21 +471,26 @@ def api_profiles_status(body: NamesBody, u: dict = Depends(require("admin", "iss
 
 @app.post("/api/profiles/assign_folder")
 def api_assign_folder(body: FolderBody, u: dict = Depends(require("admin", "issuer"))):
-    """Назначает профилям облачную папку (to_cloud). Папка должна существовать."""
+    """Назначает аккаунтам облачную папку. Всегда пишем выбор в БД (применится при
+    создании профиля, даже если профиля ещё нет), и, если живой профиль есть, сразу
+    переносим его в эту папку (to_cloud). Так работает и для «нет профиля»."""
     group = (body.group or "").strip()
     if not group:
         raise HTTPException(status_code=400, detail="Не указана папка.")
     assigned, failed = [], []
-    for n in body.names:
-        n = (n or "").strip()
-        if not n:
-            continue
-        try:
-            pid = undetectable.resolve_profile_id(n)
-            undetectable.to_cloud([pid], group=group)
+    with db.connect() as conn:
+        for n in body.names:
+            n = (n or "").strip()
+            if not n:
+                continue
+            db.set_folder(conn, n, group)                  # выбор папки — в БД всегда
+            db.log_event(conn, n, "folder", "папка: " + group)
+            try:                                           # живой профиль — сразу в облако
+                pid = undetectable.resolve_profile_id(n)
+                undetectable.to_cloud([pid], group=group)
+            except Exception:
+                pass                                       # профиля нет — применится при создании
             assigned.append(n)
-        except Exception:
-            failed.append(n)
     return {"assigned": assigned, "failed": failed, "group": group}
 
 

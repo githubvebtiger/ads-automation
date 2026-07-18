@@ -317,7 +317,7 @@ function drawDetBody(p,tickets){
     try{ const r=await api("/api/request/delete",{method:"POST",body:JSON.stringify({names:items.map(a=>a.name)})}); toast("Удалено/отменено: "+(r.deleted.length+r.cancelled.length)); SELTICKET=""; refresh(); }catch(e){ toast(e.message); dt.disabled=false; } };
   wireDetRows(box);
   wireDrafts(box);
-  loadDetStatus(vis.map(a=>a.name), box);
+  loadDetStatus(vis, box);
 }
 function detRow(a){
   const b=bucket(a), editable=(b==="waiting"||b==="problem"||b==="progress");
@@ -326,16 +326,23 @@ function detRow(a){
     cred='<input class="f cr'+(b==="waiting"?" draftcr":"")+'" data-name="'+esc(a.name)+'" value="'+pre+'" placeholder="логин : пароль" style="width:100%;max-width:360px;padding:8px 11px;font-family:var(--mono);font-size:12px;border-color:#e4e4e9">'; }
   else if(b==="cancelled") cred='<span style="color:#c3c3cb">—</span>';
   else cred=(a.login||a.password)?'<span class="mono" style="font-size:12px;color:#8a8a94;word-break:break-all">'+esc(a.login||"")+':'+esc(a.password||"")+'</span>':'<span style="color:#c3c3cb">—</span>';
+  // прокси — под логином:паролем; редактируемо, если аккаунт ещё не выдан/в работе
+  const guessHint=a.proxy_guess?' <span style="color:#a86a12" title="Прокси взят из другой пачки — перепроверь">⚠ проверить</span>':'';
+  let px;
+  if(editable) px='<input class="f px" data-name="'+esc(a.name)+'" value="'+esc(a.proxy||"")+'" placeholder="прокси — host:port:логин:пароль" style="width:100%;max-width:360px;padding:6px 11px;font-family:var(--mono);font-size:11.5px;border-color:'+(a.proxy_guess?"#e6c17a":"#ececf1")+'">'+(a.proxy_guess?'<div style="font-size:10.5px;color:#a86a12;margin-top:2px">⚠ прокси из пачки — проверь</div>':'');
+  else px=a.proxy?'<span class="mono" style="font-size:11px;color:#a0a0aa;word-break:break-all">'+esc(a.proxy)+'</span>'+guessHint:'<span style="font-size:11px;color:#c9c9d0">прокси не задан</span>';
+  const credCell='<div style="min-width:0">'+cred+'<div style="margin-top:5px">'+px+'</div></div>';
   let act="";
   if(b==="waiting") act='<button class="btn sm pri" data-give="'+esc(a.name)+'" style="padding:7px 15px">Выдать</button> <button class="btn sm ghost" data-del="'+esc(a.name)+'" title="Удалить заявку" style="width:30px;height:30px;padding:0;border:1px solid var(--line);color:var(--faint)">×</button>';
   else if(b==="problem") act='<button class="btn sm pri" data-give="'+esc(a.name)+'">Заменить</button> <button class="btn sm" data-retry="'+esc(a.name)+'">Повтор</button>';
   else if(b==="progress") act='<button class="btn sm" data-give="'+esc(a.name)+'">Заменить</button>';
   else if(b==="ready") act='<a class="lnk" data-copy="'+esc((a.login||"")+":"+(a.password||""))+'" style="font-size:12px;color:var(--muted)">копир.</a>';
-  return '<div class="drow" style="display:grid;grid-template-columns:1.6fr 0.9fr 1.8fr 116px;gap:14px;align-items:center;padding:10px 24px;border-bottom:1px solid var(--line2)">'+
+  const fldtxt=a.folder?('папка: '+esc(a.folder)):'';
+  return '<div class="drow" style="display:grid;grid-template-columns:1.6fr 0.9fr 1.8fr 116px;gap:14px;align-items:start;padding:10px 24px;border-bottom:1px solid var(--line2)">'+
     '<div style="min-width:0"><div class="lnk" data-log="'+esc(a.name)+'" title="Открыть лог аккаунта" style="font-size:13px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer">'+esc(a.name)+'</div>'+
-      '<div data-fld="'+esc(a.name)+'" style="font-size:11px;color:var(--faint);margin-top:1px">'+esc(a.folder||"")+'</div></div>'+
+      '<div data-fld="'+esc(a.name)+'" style="font-size:11px;margin-top:2px;display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span class="fldtxt" style="color:var(--faint)">'+fldtxt+'</span><span class="lnk fassign" data-assign="'+esc(a.name)+'" style="font-size:11px">'+(a.folder?'сменить':'в папку…')+'</span></div></div>'+
     '<div>'+stChip(a)+(b==="progress"&&a.updated_at?'<div style="font-size:11px;color:var(--faint);margin-top:3px">'+esc(ago(a.updated_at))+' в работе</div>':"")+'</div>'+
-    '<div style="min-width:0">'+cred+'</div>'+
+    credCell+
     '<div style="display:flex;justify-content:flex-end;gap:6px;align-items:center">'+act+'</div></div>';
 }
 function gatherCreds(box){ const its=[]; box.querySelectorAll(".cr").forEach(inp=>{ const cr=parseCred(inp.value); if(cr) its.push({name:inp.dataset.name,login:cr.login,password:cr.password}); }); return its; }
@@ -357,16 +364,31 @@ function wireDetRows(box){
   box.querySelectorAll("[data-del]").forEach(b=>b.onclick=async()=>{ if(!confirm("Удалить заявку «"+b.dataset.del+"»?")) return; b.disabled=true; try{ const r=await api("/api/request/delete",{method:"POST",body:JSON.stringify({names:[b.dataset.del]})}); toast((r.deleted.length+r.cancelled.length)?"Заявка удалена":"Не удалось"); refresh(); }catch(e){ toast(e.message); b.disabled=false; } });
   box.querySelectorAll("[data-copy]").forEach(b=>b.onclick=()=>{ try{ navigator.clipboard.writeText(b.dataset.copy); }catch(e){} toast("Скопировано"); });
   box.querySelectorAll("[data-log]").forEach(b=>b.onclick=()=>openAccountLog(b.dataset.log));
+  // «в папку…» — всегда доступна (работает и для «нет профиля»: выбор ляжет в БД)
+  box.querySelectorAll(".fassign").forEach(e=>e.onclick=ev=>{ ev.stopPropagation(); openFolderPicker(e.dataset.assign); });
+  // прокси — автосохранение по расфокусу/паузе (в БД + к живому профилю)
+  box.querySelectorAll(".px").forEach(inp=>{ let t, last=inp.value;
+    const push=()=>{ const v=inp.value.trim(); if(v===last.trim()) return; last=inp.value;
+      if(!v) return; api("/api/profiles/set_proxy",{method:"POST",body:JSON.stringify({items:[{name:inp.dataset.name,proxy:v}]})}).then(()=>toast("Прокси сохранён")).catch(err=>toast(err.message)); };
+    inp.addEventListener("input",()=>{ clearTimeout(t); t=setTimeout(push,900); });
+    inp.addEventListener("blur",()=>{ clearTimeout(t); push(); }); });
 }
-// подпись под именем: локальный профиль / облако · папка / нет профиля
-async function loadDetStatus(names,box){
+// подпись под именем: облако · папка / выбранная папка (создастся тут) / нет профиля.
+// rows — массив аккаунтов (нужны name + folder — желаемая папка из БД). Ссылка «в папку…»
+// присутствует всегда (её вешает wireDetRows), тут обновляем только текст статуса.
+async function loadDetStatus(rows,box){
+  const names=rows.map(a=>a.name), fmap={}; rows.forEach(a=>fmap[a.name]=a.folder||"");
   let data; try{ data=await api("/api/profiles/status",{method:"POST",body:JSON.stringify({names})}); }catch(e){ return; }
   const items=data.items||{};
-  box.querySelectorAll("[data-fld]").forEach(el=>{ const st=items[el.dataset.fld]; if(!st) return; const nm=el.dataset.fld;
-    if(st.exists===false) el.innerHTML='<span style="color:#c23b3b">⚠ нет профиля</span>';
-    else if(st.folder) el.textContent="облако · "+st.folder;
-    else el.innerHTML='<span style="color:#a86a12">⚠ локальный профиль</span> <span class="lnk fassign" data-assign="'+esc(nm)+'" style="font-size:11px">в папку…</span>'; });
-  box.querySelectorAll(".fassign").forEach(e=>e.onclick=ev=>{ ev.stopPropagation(); openFolderPicker(e.dataset.assign); });
+  box.querySelectorAll("[data-fld]").forEach(el=>{ const nm=el.dataset.fld, st=items[nm], tgt=fmap[nm]||"";
+    const txt=el.querySelector(".fldtxt"), link=el.querySelector(".fassign"); if(!txt) return;
+    let s="";
+    if(!st) s=tgt?("папка: "+esc(tgt)):"";
+    else if(st.exists===false) s=tgt?('<span style="color:#a86a12">папка: '+esc(tgt)+'</span> <span style="color:#c23b3b">· профиль создастся тут</span>'):'<span style="color:#c23b3b">⚠ нет профиля</span>';
+    else if(st.folder) s="облако · "+esc(st.folder);
+    else s='<span style="color:#a86a12">⚠ локальный профиль</span>'+(tgt?' → '+esc(tgt):"");
+    txt.innerHTML=s;
+    if(link) link.textContent=(tgt||(st&&st.folder))?"сменить":"в папку…"; });
 }
 // выбор облачной папки (to_cloud) — для одного профиля ИЛИ пачки выбранных
 async function openFolderPicker(names){

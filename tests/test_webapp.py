@@ -526,14 +526,34 @@ def test_assign_folder(client, monkeypatch):
     calls = _fake_undetectable(monkeypatch)
     with db.connect() as c:
         db.set_role(c, "555", "issuer")
+        db.upsert_account(c, {"name": "1.1.2 Виктор Дмитриевич"})
     r = client.post("/api/profiles/assign_folder",
                     json={"names": ["1.1.2 Виктор Дмитриевич"], "group": "Папка A"},
                     headers=_hdr({"id": 555}))
     assert r.status_code == 200 and r.json()["assigned"] == ["1.1.2 Виктор Дмитриевич"]
     assert calls == [(["p2"], "Папка A")]                 # to_cloud вызван с id профиля
+    with db.connect() as c:                               # выбор папки записан в БД
+        assert db.get_account(c, "1.1.2 Виктор Дмитриевич")["folder"] == "Папка A"
     # без папки — 400
     assert client.post("/api/profiles/assign_folder", json={"names": ["x"], "group": ""},
                        headers=_hdr({"id": 555})).status_code == 400
+
+
+def test_assign_folder_no_profile_still_records(client, monkeypatch):
+    """У аккаунта нет живого профиля — to_cloud падает, но папка ложится в БД
+    (применится при создании профиля)."""
+    def boom(ref):
+        raise undetectable.UndetectableError("нет профиля")
+    monkeypatch.setattr(undetectable, "resolve_profile_id", boom)
+    with db.connect() as c:
+        db.set_role(c, "555", "issuer")
+        db.upsert_account(c, {"name": "vk-без-профиля"})
+    r = client.post("/api/profiles/assign_folder",
+                    json={"names": ["vk-без-профиля"], "group": "Папка B"},
+                    headers=_hdr({"id": 555}))
+    assert r.status_code == 200 and r.json()["assigned"] == ["vk-без-профиля"]
+    with db.connect() as c:
+        assert db.get_account(c, "vk-без-профиля")["folder"] == "Папка B"
 
 
 def test_profile_endpoints_forbidden_for_user(client, monkeypatch):

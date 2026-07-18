@@ -145,6 +145,40 @@ def test_create_reused_local_goes_to_cloud_when_group_set(conn):
     assert db.get_account(conn, "vk-1")["cloud_id"] == "CID-NEW"
 
 
+def test_create_uses_chosen_folder_over_default(conn):
+    """Оператор выбрал папку у аккаунта (db.set_folder) — новый профиль уходит именно
+    в неё, а не в дефолтную cloud_group."""
+    db.upsert_account(conn, acc("vk-1", action="create"), now="T1")
+    db.set_folder(conn, "vk-1", "Папка Оператора", now="T1")
+    cloud_calls = []
+    sp.process_actions(
+        conn, apply=True, now="T2", cloud_group="Default Group",
+        find_by_name=lambda name: [],                        # профиля нет — создаём
+        create_profile=lambda cfg: "PID",
+        to_cloud=lambda ids, group=None: cloud_calls.append(group),
+        get_profile=lambda pid: {"cloud_id": "CID"},
+    )
+    assert cloud_calls == ["Папка Оператора"]                # выбранная папка важнее дефолта
+
+
+def test_replace_uses_chosen_folder_over_old_profile(conn):
+    """При замене выбранная оператором папка важнее папки старого профиля."""
+    db.upsert_account(conn, acc("vk-1", action="replace"), now="T1")
+    db.set_folder(conn, "vk-1", "Новая Папка", now="T1")
+    cloud_calls = []
+    sp.process_actions(
+        conn, apply=True, now="T2", cloud_group="Default Group",
+        find_by_name=lambda name: [{"id": "OLD"}],
+        get_info=lambda pid: {"proxy": "http://1.2.3.4:8080", "cloud_group": "Старая Папка"},
+        delete_by_name=lambda name, confirm=False: None,
+        stop_profile=lambda pid: None,
+        create_profile=lambda cfg: "NEW",
+        to_cloud=lambda ids, group=None: cloud_calls.append(group),
+        get_profile=lambda pid: {"cloud_id": "CID"},
+    )
+    assert cloud_calls == ["Новая Папка"]                    # не «Старая Папка»
+
+
 def test_create_without_group_stays_local(conn):
     db.upsert_account(conn, acc("vk-1", action="create"), now="T1")
     cloud_calls = []
