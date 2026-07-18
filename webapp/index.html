@@ -209,9 +209,11 @@ function drawEmpList(list){
   if(q) l=list.filter(p=>((p.name||"")+" "+rosterNick(p.chat)).toLowerCase().includes(q));
   col.innerHTML='<div style="padding:20px 18px 12px"><h1 style="margin:0 0 4px;font-size:19px;font-weight:800;letter-spacing:-.02em">Сотрудники</h1>'+
     '<div style="font-size:12px;color:var(--muted);margin-bottom:13px">'+openTotal+' '+plural(openTotal,"открытая заявка","открытые заявки","открытых заявок")+'</div>'+
-    searchField("empq",EMPQ,"поиск сотрудника","","width:100%;padding:9px 13px 9px 33px")+'</div>'+
+    searchField("empq",EMPQ,"поиск сотрудника","","width:100%;padding:9px 13px 9px 33px")+
+    '<button class="btn pri" id="reqAny" style="width:100%;justify-content:center;margin-top:10px"><span style="font-size:15px;line-height:1">+</span> Запросить замену</button></div>'+
     '<div style="flex:1;overflow-y:auto;padding:0 10px 16px;display:flex;flex-direction:column;gap:2px">'+
     (l.length?l.map(empRow).join(""):'<div class="empty" style="padding:24px 14px">Никого не найдено.</div>')+'</div>';
+  const rqa=col.querySelector("#reqAny"); if(rqa) rqa.onclick=()=>openRequest();
   const inp=col.querySelector("#empq"); inp.oninput=()=>{ EMPQ=inp.value; const s=inp.selectionStart; drawEmpList(list); const ni=document.getElementById("empq"); if(ni){ ni.focus(); ni.setSelectionRange(s,s); } };
   col.querySelectorAll("[data-emp]").forEach(e=>e.onclick=()=>{ PERSON=e.dataset.emp; ITAB="all"; IQ=""; SELTICKET=""; drawEmpList(list); drawEmpDetail(list); });
 }
