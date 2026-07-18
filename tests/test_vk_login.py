@@ -224,6 +224,25 @@ def test_registration_beats_password_field():
     assert v._wait_for_next_step(page, ctx_anon()) == "registration"
 
 
+def test_ensure_signin_screen_ok_when_signin_button():
+    # на форме входа есть кнопка «Sign in» → экран пригоден, ничего не делаем
+    page = FakePage(visible={'button:has-text("Sign in")', 'input[type="tel"]'})
+    assert v._ensure_signin_screen(page) is True
+
+
+def test_ensure_signin_screen_false_on_create_account_no_back():
+    # экран «Create account», кнопки «назад» нет → уйти некуда, вернём False
+    page = FakePage(visible=set(),
+                    body="create account. you'll use your phone number to sign in.")
+    assert v._ensure_signin_screen(page) is False
+
+
+def test_ensure_signin_screen_ok_on_plain_form():
+    # обычная форма (не регистрация, без явной кнопки) — считаем пригодной
+    page = FakePage(visible={'input[type="tel"]'}, body="enter your phone")
+    assert v._ensure_signin_screen(page) is True
+
+
 def test_registration_create_account_first_step():
     # первый шаг регистрации VK ID: «Create account», только поле телефона + Continue
     page = FakePage(visible={'input[type="tel"]'},

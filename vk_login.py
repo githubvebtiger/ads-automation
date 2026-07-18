@@ -50,15 +50,29 @@ PASSWORD_SELECTORS = [
     'input[type="password"]',
     'input[data-test-id="password"]',
 ]
+# Порядок важен: сперва ЯВНАЯ кнопка входа, и лишь в конце generic
+# `button[type="submit"]` — иначе на форме входа он может совпасть с «Sign up».
 SUBMIT_SELECTORS = [
-    'button[type="submit"]',
     'button:has-text("Sign in")',
-    'button:has-text("Continue")',
-    'button:has-text("Log in")',
-    'button:has-text("Next")',
-    'button:has-text("Продолжить")',
     'button:has-text("Войти")',
+    'button:has-text("Log in")',
+    'button:has-text("Continue")',
+    'button:has-text("Продолжить")',
+    'button:has-text("Next")',
     'button:has-text("Далее")',
+    'button[type="submit"]',
+]
+# Признак, что мы на ФОРМЕ ВХОДА (а не регистрации) — есть кнопка «Sign in/Войти».
+SIGNIN_MARK_SELECTORS = [
+    'button:has-text("Sign in")',
+    'button:has-text("Войти")',
+]
+# Стрелка «назад» на экране VK ID — чтобы уйти с ошибочного «Create account».
+BACK_SELECTORS = [
+    'button[aria-label*="back" i]',
+    'button[aria-label*="назад" i]',
+    'a[aria-label*="back" i]',
+    'div[role="button"][aria-label*="back" i]',
 ]
 
 # Текстовые маркеры на странице — помогают отличить причину неуспеха.
@@ -248,6 +262,31 @@ def _login_field_visible(page) -> bool:
     return _first_visible(page, LOGIN_SELECTORS) is not None
 
 
+def _ensure_signin_screen(page, attempts: int = 3) -> bool:
+    """VK ID иногда открывает автосессии «Create account» вместо формы входа
+    (у пользователя вручную «Other sign-in options» ведёт на «Sign in to VK»).
+    Если видим регистрацию — жмём «назад» и переоткрываем вход через
+    «Other sign-in options». Возвращаем True, если добрались до формы входа.
+
+    Если вернуться некуда (нет стрелки «назад») — выходим: дальше сработает
+    обычный детект регистрации и вход честно вернёт no_account."""
+    for _ in range(attempts):
+        if _first_visible(page, SIGNIN_MARK_SELECTORS):
+            return True                                    # кнопка «Sign in» → это вход
+        body = _body_text(page)
+        if not _looks_like_registration(page) \
+           and "create account" not in body \
+           and "phone number to sign in" not in body:
+            return True                                    # не регистрация — экран пригоден
+        if not _click_first(page, BACK_SELECTORS):
+            break                                          # некуда возвращаться
+        _pause(page, 500, 1000)
+        if _wait_for_any(page, OTHER_OPTIONS_SELECTORS, timeout_ms=5000):
+            _click_first(page, OTHER_OPTIONS_SELECTORS)
+            _wait_for_any(page, LOGIN_SELECTORS, timeout_ms=8000)
+    return _first_visible(page, SIGNIN_MARK_SELECTORS) is not None
+
+
 def _looks_like_registration(page) -> bool:
     """Структурные признаки формы СОЗДАНИЯ аккаунта, не зависящие от текста:
     именное поле (имя/фамилия/повтор пароля) ИЛИ два видимых поля пароля.
@@ -344,6 +383,7 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = 
         if _wait_for_any(page, OTHER_OPTIONS_SELECTORS, timeout_ms=10000):
             _click_first(page, OTHER_OPTIONS_SELECTORS)
             _wait_for_any(page, LOGIN_SELECTORS, timeout_ms=10000)
+        _ensure_signin_screen(page)   # VK иногда открывает «Create account» — вернуться на вход
         shot("01b_login_form")
 
     # Если логинимся почтой — переключаемся на вкладку Email.
