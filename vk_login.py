@@ -29,6 +29,10 @@ WAIT_ATTEMPTS = int(os.environ.get("VK_LOGIN_WAIT_ATTEMPTS", "60"))
 # VK_HOME_URL (напр. обратно на https://vk.com/).
 VK_HOME_URL = os.environ.get("VK_HOME_URL", "https://vk.ru/")
 
+# Сколько раз пробовать загрузить дом VK, если страница не открылась (сеть/прокси
+# моргают). Один сбой не должен сразу ронять вход — обновляем и пробуем ещё раз.
+GOTO_ATTEMPTS = int(os.environ.get("VK_GOTO_ATTEMPTS", "3"))
+
 # Кнопка, открывающая ввод логина вместо QR-кода (EN + RU).
 OTHER_OPTIONS_SELECTORS = [
     'button:has-text("Other sign-in options")',
@@ -377,6 +381,21 @@ def _wait_for_auth(page, context, attempts: int = WAIT_ATTEMPTS,
                  check_registration=False)
 
 
+def _goto_home(page) -> None:
+    """Грузит дом VK с повторами: сеть/прокси иногда моргают, и один сбой не должен
+    сразу ронять вход — обновляем и пробуем ещё раз. Если ВСЕ попытки упали —
+    пробрасываем последнюю ошибку (её текст важен: ERR_TUNNEL → bad_proxy)."""
+    attempts = max(1, GOTO_ATTEMPTS)
+    for i in range(attempts):
+        try:
+            page.goto(VK_HOME_URL, wait_until="domcontentloaded")
+            return
+        except Exception:
+            if i >= attempts - 1:
+                raise
+            page.wait_for_timeout(random.randint(1500, 3000))   # подождать и повторить
+
+
 def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = "") -> str:
     """Гарантирует вход в VK. Возвращает один из VkLoginResult.*
 
@@ -395,7 +414,7 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = 
     except Exception:
         pass
 
-    page.goto(VK_HOME_URL, wait_until="domcontentloaded")
+    _goto_home(page)          # с повторами, если страница не загрузилась
     _pause(page, 1800, 3000)
 
     if _has_auth_cookie(context):

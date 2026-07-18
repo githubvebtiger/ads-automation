@@ -1,5 +1,7 @@
 """Тесты логики входа в VK — на фейковых page/context, без реального браузера."""
 
+import pytest
+
 import vk_login as v
 
 
@@ -314,6 +316,32 @@ def test_wait_auth_failed():
 
 LOGIN = '+79990000000'
 PWD = 'secret'
+
+
+def test_goto_home_retries_then_succeeds(monkeypatch):
+    monkeypatch.setattr(v, "GOTO_ATTEMPTS", 3)
+
+    class P(FakePage):
+        def __init__(self):
+            super().__init__()
+            self.gotos = 0
+        def goto(self, *a, **k):
+            self.gotos += 1
+            if self.gotos < 3:                       # первые две попытки падают
+                raise RuntimeError("net::ERR_TUNNEL_CONNECTION_FAILED")
+    p = P()
+    v._goto_home(p)                                  # не бросает — успех на 3-й
+    assert p.gotos == 3
+
+
+def test_goto_home_reraises_after_all_attempts(monkeypatch):
+    monkeypatch.setattr(v, "GOTO_ATTEMPTS", 3)
+
+    class P(FakePage):
+        def goto(self, *a, **k):
+            raise RuntimeError("net::ERR_TUNNEL_CONNECTION_FAILED")
+    with pytest.raises(RuntimeError):                # все попытки упали → пробрасываем
+        v._goto_home(P())
 
 
 def test_ensure_already_logged_in():
