@@ -240,7 +240,7 @@ function ticketsOf(rows){
   rows.forEach(a=>{ const key=String(a.requested_at||a.updated_at||"—").slice(0,16); (g[key]=g[key]||[]).push(a); });
   const list=Object.keys(g).map(k=>{ const items=g[k];
     return {key:k, at:k, items, done:items.filter(a=>a.cls==="ok").length,
-            open:items.some(a=>a.status==="requested"||a.cls==="problem")}; });
+            open:items.some(a=>{const b=bucket(a);return b==="waiting"||b==="problem"||b==="progress";})}; });
   list.sort((a,b)=>(a.open?0:1)-(b.open?0:1) || String(b.at).localeCompare(String(a.at)));
   return list;
 }
@@ -260,7 +260,8 @@ function editNick(chat,w){
     try{ await api("/api/nick",{method:"POST",body:JSON.stringify({chat,nick:inp.value})}); toast("Ник сохранён"); renderEmployees(); }catch(e){ toast(e.message); } };
 }
 function ticketChip(tk){ const on=tk.key===SELTICKET, n=tk.items.length;
-  const dot=tk.open?(tk.items.some(a=>a.cls==="problem")?"#e35555":"#e9a13b"):"#4cae6e";
+  const hasProb=tk.items.some(a=>a.cls==="problem"), hasWork=tk.items.some(a=>bucket(a)==="progress");
+  const dot=hasProb?"#e35555":hasWork?"#5b4be0":tk.open?"#e9a13b":"#4cae6e";
   return '<div data-tk="'+esc(tk.key)+'" style="flex:none;min-width:150px;padding:9px 13px;border:1px solid '+(on?"var(--accent)":"var(--line)")+';border-radius:10px;cursor:pointer;background:'+(on?"var(--soft)":"#fff")+'">'+
     '<div style="display:flex;align-items:center;gap:8px"><span class="mono" style="font-size:11.5px;color:var(--muted)">'+esc(ago(tk.at)||"давно")+'</span><span style="width:7px;height:7px;border-radius:50%;background:'+dot+'"></span></div>'+
     '<div style="font-size:13px;font-weight:700;white-space:nowrap;margin-top:3px">'+n+' '+plural(n,"аккаунт","аккаунта","аккаунтов")+' на замену</div>'+
@@ -300,7 +301,7 @@ function drawDetBody(p,tickets){
 function detRow(a){
   const b=bucket(a), editable=(b==="waiting"||b==="problem"||b==="progress");
   let cred;
-  if(editable){ const pre=b==="problem"?esc((a.login||"")+((a.login||a.password)?":":"")+(a.password||"")):"";
+  if(editable){ const pre=(b==="problem"||b==="progress")?esc((a.login||"")+((a.login||a.password)?":":"")+(a.password||"")):"";
     cred='<input class="f cr" data-name="'+esc(a.name)+'" value="'+pre+'" placeholder="логин : пароль" style="width:100%;max-width:360px;padding:8px 11px;font-family:var(--mono);font-size:12px;border-color:#e4e4e9">'; }
   else if(b==="cancelled") cred='<span style="color:#c3c3cb">—</span>';
   else cred=(a.login||a.password)?'<span class="mono" style="font-size:12px;color:#8a8a94;word-break:break-all">'+esc(a.login||"")+':'+esc(a.password||"")+'</span>':'<span style="color:#c3c3cb">—</span>';
