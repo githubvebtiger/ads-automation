@@ -147,6 +147,8 @@ VERIFY_MARKERS = (
     "confirm sign-in to max",
     "enter code from max",
     "confirm using other method",
+    "other confirmation options",
+    "other verification options",
     "выберите способ подтверждения",
     "подтвердить другим способом",
     "подтверждение входа",
@@ -159,11 +161,19 @@ OTHER_METHOD_SELECTORS = [
     'a:has-text("Confirm using other method")',
     '[role="button"]:has-text("Confirm using other method")',
     'text=Confirm using other method',
+    # экран «Enter code from MAX» после таймера: ссылка называется иначе
+    'button:has-text("Other confirmation options")',
+    '[role="button"]:has-text("Other confirmation options")',
+    'text=Other confirmation options',
+    'text=Other verification options',
     'button:has-text("другим способом")',
     'a:has-text("другим способом")',
     '[role="button"]:has-text("другим способом")',
     'text=другим способом',
     'text=Выбрать другой способ',
+    'text=Другие способы подтверждения',
+    'text=Другие варианты подтверждения',
+    'text=Другой способ подтверждения',
 ]
 # Пункт «Password» в списке способов подтверждения (ведёт к полю пароля).
 PASSWORD_METHOD_SELECTORS = [
