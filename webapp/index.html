@@ -337,7 +337,7 @@ function detRow(a){
   // прокси — под логином:паролем; редактируемо, если аккаунт ещё не выдан/в работе
   const guessHint=a.proxy_guess?' <span style="color:#a86a12" title="Прокси взят из другой пачки — перепроверь">⚠ проверить</span>':'';
   let px;
-  if(editable) px='<input class="f px" data-name="'+esc(a.name)+'" value="'+esc(a.proxy||"")+'" placeholder="прокси — host:port:логин:пароль" style="width:100%;padding:8px 11px;font-family:var(--mono);font-size:11.5px;border-color:'+(a.proxy_guess?"#e6c17a":"#ececf1")+'">'+(a.proxy_guess?'<div style="font-size:10.5px;color:#a86a12;margin-top:2px">⚠ прокси из пачки — проверь</div>':'');
+  if(editable) px='<input class="f px" data-name="'+esc(a.name)+'" value="'+esc(a.proxy||"")+'" placeholder="прокси — host:port:логин:пароль" style="width:100%;padding:8px 11px;font-family:var(--mono);font-size:11.5px;border-color:'+(a.proxy_guess?"#e6c17a":"#ececf1")+'">'+(a.proxy_guess?'<div style="font-size:10.5px;color:#a86a12;margin-top:2px">⚠ прокси из пачки — проверь</div>':'')+(a.proxy?'<div style="font-size:10.5px;color:#2f7d4d;margin-top:2px">✓ прокси задан</div>':'<div class="pxhint" data-pxs="'+esc(a.name)+'" style="font-size:10.5px;margin-top:2px;color:var(--faint)">проверяю прокси…</div>');
   else px=a.proxy?'<span class="mono" style="font-size:11px;color:#a0a0aa;word-break:break-all">'+esc(a.proxy)+'</span>'+guessHint:'<span style="font-size:11px;color:#c9c9d0">прокси не задан</span>';
   const credCell='<div style="min-width:0;display:flex;gap:10px;align-items:flex-start;flex-wrap:wrap"><div style="flex:1;min-width:150px">'+cred+'</div><div style="flex:1;min-width:150px">'+px+'</div></div>';
   const paused=a.status==="paused";
@@ -428,6 +428,13 @@ async function loadDetStatus(rows,box){
     else s='<span style="color:#a86a12">⚠ локальный профиль</span>'+(tgt?' → '+esc(tgt)+gg:"");
     txt.innerHTML=s;
     if(link) link.textContent=(tgt||(st&&st.folder))?"сменить":"в папку…"; });
+  // подсказка под полем прокси: подтянулся ли прокси или его нужно указать
+  box.querySelectorAll("[data-pxs]").forEach(el=>{ const st=items[el.dataset.pxs];
+    if(!st){ el.textContent=""; return; }
+    if(st.exists===false) el.innerHTML='<span style="color:#c23b3b">⚠ нет профиля — прокси нужно указать</span>';
+    else if(st.proxy===true) el.innerHTML='<span style="color:#2f7d4d">✓ прокси на профиле — подтянется</span>';
+    else if(st.proxy===false) el.innerHTML='<span style="color:#c23b3b">⚠ на профиле нет прокси — укажите</span>';
+    else el.textContent=""; });   // proxy=null — не смогли прочитать
 }
 // выбор облачной папки (to_cloud) — для одного профиля ИЛИ пачки выбранных
 async function openFolderPicker(names){
