@@ -30,6 +30,11 @@ WAIT_ATTEMPTS = int(os.environ.get("VK_LOGIN_WAIT_ATTEMPTS", "60"))
 # загрузки, когда экран мелькает частичным текстом. По умолчанию 3 (~1.5с при 500мс).
 STABLE_CHECKS = int(os.environ.get("VK_STABLE_CHECKS", "3"))
 
+# Сколько ждать перехода на вход по паролю с экрана MAX-подтверждения. На экране
+# «Enter code from MAX» пункт выбора способа появляется только после отсчёта
+# (~20-25с) — даём запас. По умолчанию 45с (VK_VERIFY_WAIT_MS).
+VERIFY_WAIT_MS = int(os.environ.get("VK_VERIFY_WAIT_MS", "45000"))
+
 # Домашняя страница VK. По умолчанию vk.ru — основной домен VK; vk.com (старый/
 # международный) часть прокси/регионов режет (ERR_TUNNEL). Переопределяется через
 # VK_HOME_URL (напр. обратно на https://vk.com/).
@@ -140,6 +145,7 @@ REGISTRATION_FIELD_SELECTORS = [
 VERIFY_MARKERS = (
     "select verification method",
     "confirm sign-in to max",
+    "enter code from max",
     "confirm using other method",
     "выберите способ подтверждения",
     "подтвердить другим способом",
@@ -483,18 +489,26 @@ def _click_password_method(page) -> bool:
     return _robust_click(el) if el else False
 
 
-def _switch_to_password(page) -> bool:
-    """С экрана доп. подтверждения (MAX/QR или «Select verification method»)
-    переходим ко вводу пароля: если уже список способов — жмём «Password»; если
-    экран подтверждения — сперва «Confirm using other method», затем «Password».
+def _switch_to_password(page, timeout_ms: int = VERIFY_WAIT_MS) -> bool:
+    """С экрана доп. подтверждения переходим ко ВВОДУ ПАРОЛЯ. Терпеливо, т.к.:
+      * «MAX QR» — сразу есть «Confirm using other method» → список → «Password»;
+      * «Enter code from MAX» (с таймером ~20-25с) — пункт выбора способа/меню
+        появляется ТОЛЬКО после отсчёта: ждём и периодически пробуем «Password» и
+        «Confirm using other method», пока не покажется поле пароля.
     Возвращает True, если появилось поле пароля."""
-    if _click_password_method(page) and _wait_for_any(page, PASSWORD_SELECTORS, timeout_ms=8000):
-        return True
-    for _ in range(2):                       # экран MAX/QR → другой способ → список → пароль
-        _click_first(page, OTHER_METHOD_SELECTORS)
-        _pause(page, 700, 1300)
-        if _click_password_method(page) and _wait_for_any(page, PASSWORD_SELECTORS, timeout_ms=8000):
+    waited, interval = 0, 1000
+    while waited < timeout_ms:
+        if _first_visible(page, PASSWORD_SELECTORS):
             return True
+        # уже список способов? жмём «Password»
+        if _click_password_method(page) and _wait_for_any(page, PASSWORD_SELECTORS, timeout_ms=6000):
+            return True
+        # экран подтверждения → «Confirm using other method» (если есть/появилась)
+        if _click_first(page, OTHER_METHOD_SELECTORS):
+            _pause(page, 700, 1300)
+            continue
+        page.wait_for_timeout(interval)      # ждём отсчёт таймера MAX — меню появится
+        waited += interval
     return _first_visible(page, PASSWORD_SELECTORS) is not None
 
 

@@ -292,7 +292,26 @@ def test_switch_to_password_via_other_method():
 
 
 def test_switch_to_password_fails_gracefully():
-    assert v._switch_to_password(FakePage(visible=set())) is False
+    assert v._switch_to_password(FakePage(visible=set()), timeout_ms=3000) is False
+
+
+class DelayedMenuPage(FakePage):
+    """Пункт «Password» появляется только после нескольких ожиданий (таймер MAX)."""
+    def __init__(self, reveal_after=3):
+        super().__init__(visible=set())
+        self._ticks = 0
+        self._reveal = reveal_after
+
+    def wait_for_timeout(self, ms):
+        self._ticks += 1
+        if self._ticks >= self._reveal:
+            self._visible = {'button:has-text("Password")', 'input[name="password"]'}
+
+
+def test_switch_to_password_waits_for_delayed_menu():
+    # «Enter code from MAX»: меню способов появляется после отсчёта — терпеливо ждём
+    page = DelayedMenuPage(reveal_after=3)
+    assert v._switch_to_password(page, timeout_ms=30000) is True
 
 
 def test_registration_detected():
