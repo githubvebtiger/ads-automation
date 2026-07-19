@@ -128,6 +128,39 @@ REGISTRATION_FIELD_SELECTORS = [
     'input[name="password_confirm"]',
     'input[name="password2"]',
 ]
+# Экран доп. подтверждения VK ID (MAX messenger / «Select verification method»).
+# Его НЕ отдаём человеку как 2fa — сами переключаемся на вход по паролю.
+VERIFY_MARKERS = (
+    "select verification method",
+    "confirm sign-in to max",
+    "confirm using other method",
+    "выберите способ подтверждения",
+    "подтвердить другим способом",
+    "подтверждение входа",
+)
+# «Confirm using other method» — уводит с MAX/QR на список способов подтверждения.
+OTHER_METHOD_SELECTORS = [
+    'button:has-text("Confirm using other method")',
+    'a:has-text("Confirm using other method")',
+    '[role="button"]:has-text("Confirm using other method")',
+    'button:has-text("другим способом")',
+    'a:has-text("другим способом")',
+    '[role="button"]:has-text("другим способом")',
+    'button:has-text("Выбрать другой способ")',
+]
+# Пункт «Password» в списке способов подтверждения (ведёт к полю пароля).
+PASSWORD_METHOD_SELECTORS = [
+    'button:has-text("Enter your account password")',
+    '[role="button"]:has-text("Enter your account password")',
+    'a:has-text("Enter your account password")',
+    'button:has-text("Пароль от аккаунта")',
+    '[role="button"]:has-text("Пароль от аккаунта")',
+    'button:has-text("Password")',
+    '[role="button"]:has-text("Password")',
+    'a:has-text("Password")',
+    'button:has-text("Пароль")',
+    '[role="button"]:has-text("Пароль")',
+]
 FLOOD_MARKERS = (
     "flood control",
     "too many requests",
@@ -405,10 +438,35 @@ def _poll(page, context, attempts: int, interval_ms: int, check_password: bool,
             return "flood"
         if any(w in body for w in CAPTCHA_MARKERS):   # раньше 2fa: «код с картинки»
             return "captcha"
+        # экран доп. подтверждения (MAX/выбор способа) — раньше 2fa, т.к. его текст
+        # содержит «confirmation». Обрабатываем сами (переключимся на пароль).
+        if any(w in body for w in VERIFY_MARKERS):
+            return "verify"
         if any(w in body for w in TWOFA_MARKERS):
             return "2fa"
         page.wait_for_timeout(interval_ms)
     return "timeout" if check_password else "failed"
+
+
+def _click_password_method(page) -> bool:
+    """Кликает пункт «Password» в списке способов подтверждения VK ID."""
+    el = _wait_for_any(page, PASSWORD_METHOD_SELECTORS, timeout_ms=4000)
+    return _robust_click(el) if el else False
+
+
+def _switch_to_password(page) -> bool:
+    """С экрана доп. подтверждения (MAX/QR или «Select verification method»)
+    переходим ко вводу пароля: если уже список способов — жмём «Password»; если
+    экран подтверждения — сперва «Confirm using other method», затем «Password».
+    Возвращает True, если появилось поле пароля."""
+    if _click_password_method(page) and _wait_for_any(page, PASSWORD_SELECTORS, timeout_ms=8000):
+        return True
+    for _ in range(2):                       # экран MAX/QR → другой способ → список → пароль
+        _click_first(page, OTHER_METHOD_SELECTORS)
+        _pause(page, 700, 1300)
+        if _click_password_method(page) and _wait_for_any(page, PASSWORD_SELECTORS, timeout_ms=8000):
+            return True
+    return _first_visible(page, PASSWORD_SELECTORS) is not None
 
 
 def _wait_for_next_step(page, context, attempts: int = WAIT_ATTEMPTS,
@@ -513,6 +571,16 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = 
     # Шаг 2 — ждём появления следующего экрана (медленный прокси = долгий спиннер).
     step = _wait_for_next_step(page, context)
     shot("03_after_login")
+    if step == "verify":
+        # VK ID показал доп. подтверждение (MAX/QR/выбор способа) — переключаемся на
+        # вход по паролю: «Confirm using other method» → «Password» → поле пароля.
+        shot("03b_verify")
+        if _switch_to_password(page):
+            shot("03c_password_via_method")
+            step = "password"
+        else:
+            shot("03d_verify_no_password")   # не смогли — отдаём человеку
+            return VkLoginResult.NEEDS_2FA
     if step == "logged_in":
         return VkLoginResult.LOGGED_IN
     if step == "flood":
@@ -546,5 +614,6 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = 
         "captcha": VkLoginResult.CAPTCHA,
         "registration": VkLoginResult.NO_ACCOUNT,
         "2fa": VkLoginResult.NEEDS_2FA,
+        "verify": VkLoginResult.NEEDS_2FA,   # доп. подтверждение после пароля — человеку
         "failed": VkLoginResult.FAILED,
     }[result]

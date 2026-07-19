@@ -243,6 +243,32 @@ def test_captcha_beats_2fa_text():
     assert v._wait_for_next_step(page, ctx_anon()) == "captcha"
 
 
+def test_wait_next_step_verify_max():
+    page = FakePage(body="confirm sign-in to max messenger")
+    assert v._wait_for_next_step(page, ctx_anon()) == "verify"
+
+
+def test_verify_beats_2fa_text():
+    # «Confirmation codes chat» содержит 2fa-маркер, но это экран доп. подтверждения
+    page = FakePage(body="press confirm in the confirmation codes chat. confirm using other method")
+    assert v._wait_for_next_step(page, ctx_anon()) == "verify"
+
+
+def test_switch_to_password_from_method_list():
+    page = FakePage(visible={'button:has-text("Password")', 'input[name="password"]'})
+    assert v._switch_to_password(page) is True
+
+
+def test_switch_to_password_via_other_method():
+    page = FakePage(visible={'button:has-text("Confirm using other method")',
+                             'button:has-text("Password")', 'input[name="password"]'})
+    assert v._switch_to_password(page) is True
+
+
+def test_switch_to_password_fails_gracefully():
+    assert v._switch_to_password(FakePage(visible=set())) is False
+
+
 def test_registration_detected():
     page = FakePage(body="создание аккаунта: придумайте пароль")
     assert v._wait_for_next_step(page, ctx_anon()) == "registration"
@@ -392,6 +418,24 @@ def test_ensure_logged_in_password_path(monkeypatch):
 
 def test_ensure_needs_2fa(monkeypatch):
     monkeypatch.setattr(v, "_wait_for_next_step", lambda p, c: "2fa")
+    page = FakePage(visible={'input[name="login"]', 'button[type="submit"]'})
+    assert v.ensure_logged_in(ctx_anon(), page, LOGIN, PWD) == v.VkLoginResult.NEEDS_2FA
+
+
+def test_ensure_verify_switches_to_password(monkeypatch):
+    # экран доп. подтверждения (MAX) → сами переключаемся на пароль → вход
+    monkeypatch.setattr(v, "_wait_for_next_step", lambda p, c: "verify")
+    monkeypatch.setattr(v, "_switch_to_password", lambda p: True)
+    monkeypatch.setattr(v, "_wait_for_auth", lambda p, c: "logged_in")
+    page = FakePage(visible={'input[name="login"]', 'input[name="password"]',
+                             'button[type="submit"]'})
+    assert v.ensure_logged_in(ctx_anon(), page, LOGIN, PWD) == v.VkLoginResult.LOGGED_IN
+
+
+def test_ensure_verify_cannot_switch_is_2fa(monkeypatch):
+    # не смогли переключиться на пароль — честно отдаём человеку (needs_2fa)
+    monkeypatch.setattr(v, "_wait_for_next_step", lambda p, c: "verify")
+    monkeypatch.setattr(v, "_switch_to_password", lambda p: False)
     page = FakePage(visible={'input[name="login"]', 'button[type="submit"]'})
     assert v.ensure_logged_in(ctx_anon(), page, LOGIN, PWD) == v.VkLoginResult.NEEDS_2FA
 
