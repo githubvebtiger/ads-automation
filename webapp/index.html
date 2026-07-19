@@ -330,6 +330,8 @@ function drawDetBody(p,tickets){
   wireDrafts(box);
   loadDetStatus(vis, box);
 }
+// подпись папки под именем: 🗂 Имя папки (имя впереди). guess=true — жёлтым «проверить»
+function fldChip(name, guess){ return '<span style="color:'+(guess?"#a86a12":"var(--muted)")+'">🗂 '+esc(name)+(guess?' · проверить':'')+'</span>'; }
 function detRow(a){
   const b=bucket(a), editable=(b==="waiting"||b==="problem"||b==="progress");
   let cred;
@@ -352,8 +354,9 @@ function detRow(a){
   else if(b==="problem") act='<button class="btn sm pri" data-give="'+esc(a.name)+'">Заменить</button> <button class="btn sm" data-retry="'+esc(a.name)+'">Повтор</button> '+stopBtn;
   else if(b==="progress") act='<button class="btn sm" data-give="'+esc(a.name)+'">Заменить</button> '+stopBtn;
   else if(b==="ready") act='<a class="lnk" data-copy="'+esc((a.login||"")+":"+(a.password||""))+'" style="font-size:12px;color:var(--muted)">копир.</a>';
-  // папку показываем сразу из основного ответа: живая облачная папка → иначе целевая из БД
-  const fldtxt=a.cloud_folder?('облако · '+esc(a.cloud_folder)):(a.folder?('<span style="color:'+(a.folder_guess?"#a86a12":"var(--faint)")+'">папка: '+esc(a.folder)+(a.folder_guess?' ⚠ проверить':'')+'</span>'):'');
+  // папку показываем сразу из основного ответа: живая облачная папка → иначе целевая из БД.
+  // формат единый: 🗂 Имя папки (имя папки впереди, без «облако»)
+  const fldtxt=a.cloud_folder?fldChip(a.cloud_folder):(a.folder?fldChip(a.folder,a.folder_guess):'');
   return '<div class="drow" style="display:grid;grid-template-columns:1.2fr 0.7fr 2.0fr 230px;gap:14px;align-items:start;padding:10px 24px;border-bottom:1px solid var(--line2)">'+
     '<div style="min-width:0"><div class="lnk" data-log="'+esc(a.name)+'" title="Открыть лог аккаунта" style="font-size:13px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer">'+esc(a.name)+'</div>'+
       '<div data-fld="'+esc(a.name)+'" style="font-size:11px;margin-top:2px;display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span class="fldtxt" style="color:var(--faint)">'+fldtxt+'</span><span class="lnk fassign" data-assign="'+esc(a.name)+'" style="font-size:11px">'+((a.cloud_folder||a.folder)?'сменить':'в папку…')+'</span></div></div>'+
@@ -442,11 +445,11 @@ async function loadDetStatus(rows,box,attempt){
   const unknown=st=>!st||st.exists===null||st.exists===undefined;   // антидетект не смог проверить
   box.querySelectorAll("[data-fld]").forEach(el=>{ const nm=el.dataset.fld, st=items[nm], tgt=fmap[nm]||"", cf=cmap[nm]||"", gg=gmap[nm]?' ⚠ проверить':"";
     const txt=el.querySelector(".fldtxt"), link=el.querySelector(".fassign"); if(!txt) return;
-    let s="";
-    if(unknown(st)) s=cf?("облако · "+esc(cf)):(tgt?('<span style="color:'+(gg?"#a86a12":"var(--faint)")+'">папка: '+esc(tgt)+gg+'</span>'):'<span style="color:var(--faint)">проверяю папку…</span>');
-    else if(st.exists===false) s=tgt?('<span style="color:#a86a12">папка: '+esc(tgt)+gg+'</span> <span style="color:#c23b3b">· профиль создастся тут</span>'):'<span style="color:#c23b3b">⚠ нет профиля</span>';
-    else if(st.folder) s="облако · "+esc(st.folder);
-    else s='<span style="color:#a86a12">⚠ локальный профиль</span>'+(tgt?' → '+esc(tgt)+gg:"");
+    let s="", guess=!!gmap[nm];
+    if(unknown(st)) s=cf?fldChip(cf):(tgt?fldChip(tgt,guess):'<span style="color:var(--faint)">проверяю папку…</span>');
+    else if(st.exists===false) s=tgt?(fldChip(tgt,guess)+' <span style="color:#c23b3b">· создастся тут</span>'):'<span style="color:#c23b3b">⚠ нет профиля</span>';
+    else if(st.folder) s=fldChip(st.folder);
+    else s='<span style="color:#a86a12">⚠ локальный профиль</span>'+(tgt?' → '+fldChip(tgt,guess):"");
     txt.innerHTML=s;
     if(link) link.textContent=(tgt||cf||(st&&st.folder))?"сменить":"в папку…"; });
   // прокси профиля: если найден — подставляем его В ПОЛЕ (чтобы видел значение);
