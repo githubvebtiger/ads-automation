@@ -24,6 +24,9 @@ PROXY_TYPE = os.environ.get("VK_PROXY_TYPE", "http")
 # Облачная группа для НОВЫХ профилей (create). Пусто = оставить локальным (без tocloud).
 # При replace группа берётся со старого профиля (getinfo), не отсюда.
 CLOUD_GROUP = os.environ.get("VK_CLOUD_GROUP") or None
+# Сайт, под которым сохраняем логин/пароль в профиль (поле accounts) — чтобы человек,
+# открыв профиль вручную, видел подставленные креды и мог войти.
+SAVED_SITE = os.environ.get("VK_SAVED_SITE", "https://vk.ru/")
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -62,6 +65,12 @@ def _do_create(acc, create_profile, to_cloud, get_profile, proxy_type,
         config["proxy"] = proxy_override
     elif acc.get("proxy"):
         config["proxy"] = f"{proxy_type}://{acc['proxy']}"
+    # логин/пароль сразу в профиль (поле accounts) — чтобы человек, открыв профиль,
+    # видел сохранённые креды и мог войти вручную в любом случае
+    _login = (acc.get("vk_login") or "").strip()
+    _pw = (acc.get("vk_password") or "").strip()
+    if _login and _pw:
+        config["accounts"] = [{"website": SAVED_SITE, "username": _login, "password": _pw}]
     pid = create_profile(config)
     if pid and on_created:
         try:
@@ -112,6 +121,7 @@ def process_actions(conn, *, apply: bool = False, now=None,
                     stop_profile=undetectable.stop_profile,
                     get_info=undetectable.get_profile_info,
                     delete_by_id=undetectable.delete_profile,
+                    save_password=undetectable.set_saved_password,
                     proxy_type=PROXY_TYPE, cloud_group=CLOUD_GROUP) -> list[dict]:
     """Обрабатывает очередь action из БД. apply=False — только показать (dry-run).
 
@@ -176,6 +186,14 @@ def process_actions(conn, *, apply: bool = False, now=None,
                         except Exception:
                             pass
                         cid = (get_profile(pid) or {}).get("cloud_id")
+                    # переиспользуем профиль → допишем креды в него (best-effort)
+                    _l = (acc.get("vk_login") or "").strip()
+                    _p = (acc.get("vk_password") or "").strip()
+                    if _l and _p:
+                        try:
+                            save_password(pid, _l, _p, website=SAVED_SITE)
+                        except Exception:
+                            pass
                 else:
                     pid, cid = _do_create(
                         acc, create_profile, to_cloud, get_profile, proxy_type,

@@ -68,6 +68,8 @@ def test_create_sets_cloud_id_and_clears_action(conn):
     assert got["status"] == "created"
     assert got["action"] is None
     assert created["proxy"] == "http://1.2.3.4:11223:u:pw"   # прокси с типом
+    # логин/пароль сохранены в сам профиль (accounts) — человек увидит их при открытии
+    assert created["accounts"] == [{"website": sp.SAVED_SITE, "username": "+1", "password": "p"}]
     assert cloud_calls == [(["PID"], "GroupX")]              # отправлен в заданную группу
 
 
@@ -112,16 +114,19 @@ def test_replace_persists_new_profile_id(conn):
 def test_create_skips_duplicate_when_profile_exists(conn):
     db.upsert_account(conn, acc("vk-1", action="create"), now="T1")
     created = []
+    saved = []
     res = sp.process_actions(
         conn, apply=True, now="T2",
         find_by_name=lambda name: [{"id": "OLD", "cloud_id": "CID-OLD"}],   # уже есть
         create_profile=lambda cfg: created.append(cfg) or "NEW",
         to_cloud=lambda ids, group=None: None,
         get_profile=lambda pid: {"cloud_id": "CID-OLD"},
+        save_password=lambda pid, l, p, website=None: saved.append((pid, l, p)),
     )
     assert res[0]["result"] == "created"
     assert created == []                                      # дубль НЕ создавали
     assert db.get_account(conn, "vk-1")["cloud_id"] == "CID-OLD"  # переиспользован
+    assert saved == [("OLD", "+1", "p")]                     # креды дописаны в профиль
 
 
 def test_create_reused_local_goes_to_cloud_when_group_set(conn):
@@ -139,6 +144,7 @@ def test_create_reused_local_goes_to_cloud_when_group_set(conn):
         create_profile=lambda cfg: "NEW",                   # не должен вызываться
         to_cloud=to_cloud,
         get_profile=lambda pid: {"cloud_id": "CID-NEW"} if state["clouded"] else {},
+        save_password=lambda *a, **k: None,
     )
     assert res[0]["result"] == "created"
     assert cloud_calls == [(["OLD"], "Default Group")]      # переиспользуемый ушёл в облако
