@@ -146,27 +146,35 @@ VERIFY_MARKERS = (
     "подтверждение входа",
 )
 # «Confirm using other method» — уводит с MAX/QR на список способов подтверждения.
+# text=… — запасной движок Playwright: кликаем по надписи, каким бы тегом она ни была
+# (button/a/div/span) — на экране VK ID это часто не <button>.
 OTHER_METHOD_SELECTORS = [
     'button:has-text("Confirm using other method")',
     'a:has-text("Confirm using other method")',
     '[role="button"]:has-text("Confirm using other method")',
+    'text=Confirm using other method',
     'button:has-text("другим способом")',
     'a:has-text("другим способом")',
     '[role="button"]:has-text("другим способом")',
-    'button:has-text("Выбрать другой способ")',
+    'text=другим способом',
+    'text=Выбрать другой способ',
 ]
 # Пункт «Password» в списке способов подтверждения (ведёт к полю пароля).
 PASSWORD_METHOD_SELECTORS = [
     'button:has-text("Enter your account password")',
     '[role="button"]:has-text("Enter your account password")',
     'a:has-text("Enter your account password")',
+    'text=Enter your account password',
     'button:has-text("Пароль от аккаунта")',
     '[role="button"]:has-text("Пароль от аккаунта")',
+    'text=Пароль от аккаунта',
     'button:has-text("Password")',
     '[role="button"]:has-text("Password")',
     'a:has-text("Password")',
+    'text=Password',
     'button:has-text("Пароль")',
     '[role="button"]:has-text("Пароль")',
+    'text=Пароль',
 ]
 FLOOD_MARKERS = (
     "flood control",
