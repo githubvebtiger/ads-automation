@@ -243,6 +243,32 @@ def test_captcha_beats_2fa_text():
     assert v._wait_for_next_step(page, ctx_anon()) == "captcha"
 
 
+class FlickerPage(FakePage):
+    """Экран мелькает: первые проверки — текст 2fa, затем появляется поле пароля."""
+    def __init__(self, flash_body, then_visible):
+        super().__init__(body=flash_body, visible=set())
+        self._ticks = 0
+        self._then = then_visible
+
+    def wait_for_timeout(self, ms):
+        self._ticks += 1
+        if self._ticks >= 2:            # экран «догрузился» на форму пароля
+            self._body = ""
+            self._visible = set(self._then)
+
+
+def test_transient_2fa_flash_does_not_close():
+    # 2fa-текст мелькнул на загрузке, затем появилось поле пароля → это НЕ 2fa
+    page = FlickerPage("enter the sms code", then_visible={'input[name="password"]'})
+    assert v._wait_for_next_step(page, ctx_anon()) == "password"
+
+
+def test_stable_2fa_still_detected():
+    # устойчивый экран 2fa (держится) — по-прежнему возвращаем 2fa
+    page = FakePage(body="enter the code we sent via sms")
+    assert v._wait_for_next_step(page, ctx_anon()) == "2fa"
+
+
 def test_wait_next_step_verify_max():
     page = FakePage(body="confirm sign-in to max messenger")
     assert v._wait_for_next_step(page, ctx_anon()) == "verify"

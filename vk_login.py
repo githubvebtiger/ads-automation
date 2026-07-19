@@ -25,6 +25,11 @@ LOGS_DIR = Path(__file__).parent / "logs"
 # ставит remixsid не сразу — короткое окно даёт ложный 'failed'. ~30с по умолчанию.
 WAIT_ATTEMPTS = int(os.environ.get("VK_LOGIN_WAIT_ATTEMPTS", "60"))
 
+# Сколько проверок подряд текстовый вердикт verify/2fa должен держаться, прежде чем
+# ему верить (× interval_ms). Защита от преждевременного закрытия профиля во время
+# загрузки, когда экран мелькает частичным текстом. По умолчанию 3 (~1.5с при 500мс).
+STABLE_CHECKS = int(os.environ.get("VK_STABLE_CHECKS", "3"))
+
 # Домашняя страница VK. По умолчанию vk.ru — основной домен VK; vk.com (старый/
 # международный) часть прокси/регионов режет (ERR_TUNNEL). Переопределяется через
 # VK_HOME_URL (напр. обратно на https://vk.com/).
@@ -420,7 +425,13 @@ def _poll(page, context, attempts: int, interval_ms: int, check_password: bool,
     Возвращает: 'logged_in' | 'password' (только если check_password) |
     'registration' | 'flood' | 'captcha' | '2fa' | ('timeout'/'failed').
     Поле пароля приоритетнее текстовых маркеров, чтобы не спутать экраны.
+
+    Текстовые вердикты verify/2fa «отстаиваем» несколько проверок подряд (STABLE):
+    при загрузке экран мелькает и частичный текст («confirmation»/«code») ловился
+    преждевременно → профиль закрывался как needs_2fa ещё на загрузке. Cookie/поле
+    пароля/капча/регистрация — надёжные, срабатывают сразу.
     """
+    verify_seen = twofa_seen = 0
     for _ in range(attempts):
         if _has_auth_cookie(context):
             return "logged_in"
@@ -441,9 +452,17 @@ def _poll(page, context, attempts: int, interval_ms: int, check_password: bool,
         # экран доп. подтверждения (MAX/выбор способа) — раньше 2fa, т.к. его текст
         # содержит «confirmation». Обрабатываем сами (переключимся на пароль).
         if any(w in body for w in VERIFY_MARKERS):
-            return "verify"
+            verify_seen += 1
+            if verify_seen >= STABLE_CHECKS:
+                return "verify"
+        else:
+            verify_seen = 0
         if any(w in body for w in TWOFA_MARKERS):
-            return "2fa"
+            twofa_seen += 1
+            if twofa_seen >= STABLE_CHECKS:
+                return "2fa"
+        else:
+            twofa_seen = 0
         page.wait_for_timeout(interval_ms)
     return "timeout" if check_password else "failed"
 
