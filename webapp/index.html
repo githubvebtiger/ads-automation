@@ -298,7 +298,7 @@ function drawDetBody(p,tickets){
   const waitN=items.filter(a=>a.status==="requested"||a.cls==="problem").length;
   const toolbar='<div style="flex:none;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 24px;border-bottom:1px solid var(--line);background:#fff;flex-wrap:wrap">'+
     '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">'+tabs+searchField("iq",IQ,"поиск аккаунта","","width:200px;padding:8px 12px 8px 31px")+'</div>'+
-    '<div style="display:flex;align-items:center;gap:8px"><span class="lnk" id="legendBtn2" style="font-size:12.5px;color:var(--muted);margin-right:2px">легенда</span>'+(ME.role==="admin"?'<button class="btn sm dgr" id="delTicket" title="Удалить всю заявку целиком">Удалить заявку</button>':'')+'<button class="btn" id="paste" style="border-color:var(--accent-line)">Вставить пачку</button><button class="btn pri" id="giveAll">Выдать всё · '+waitN+'</button></div></div>';
+    '<div style="display:flex;align-items:center;gap:8px"><span class="lnk" id="legendBtn2" style="font-size:12.5px;color:var(--muted);margin-right:2px">легенда</span>'+(ME.role==="admin"?'<button class="btn sm dgr" id="delTicket" title="Удалить всю заявку целиком">Удалить заявку</button>':'')+'<button class="btn" id="allFolder" title="Отправить все аккаунты заявки в одну папку">Все в папку… · '+items.length+'</button><button class="btn" id="paste" style="border-color:var(--accent-line)">Вставить пачку</button><button class="btn pri" id="giveAll">Выдать всё · '+waitN+'</button></div></div>';
   const iq=IQ.trim().toLowerCase();
   let vis=items.filter(a=>{ const okT= ITAB==="waiting"?a.status==="requested" : ITAB==="problem"?a.cls==="problem" : ITAB==="ready"?a.cls==="ok" : true;
     return okT && (!iq || (a.name||"").toLowerCase().includes(iq)); });
@@ -313,6 +313,7 @@ function drawDetBody(p,tickets){
   box.querySelectorAll("[data-itab]").forEach(e=>e.onclick=()=>{ ITAB=e.dataset.itab; drawDetBody(p,tickets); });
   const iqi=box.querySelector("#iq"); iqi.oninput=()=>{ IQ=iqi.value; const s=iqi.selectionStart; drawDetBody(p,tickets); const ni=document.getElementById("iq"); if(ni){ ni.focus(); ni.setSelectionRange(s,s); } };
   const lg2=box.querySelector("#legendBtn2"); if(lg2) lg2.onclick=openLegend;
+  const af=box.querySelector("#allFolder"); if(af) af.onclick=()=>openFolderPicker(items.map(a=>a.name));
   box.querySelector("#paste").onclick=()=>openPaste(box);
   box.querySelector("#giveAll").onclick=()=>{ const its=gatherCreds(box); if(!its.length) return toast("Заполните логин:пароль хотя бы у одного"); issueItems(its); };
   const dt=box.querySelector("#delTicket"); if(dt) dt.onclick=async()=>{ if(!confirm("Удалить всю заявку целиком ("+items.length+" акк.)?")) return; dt.disabled=true;
