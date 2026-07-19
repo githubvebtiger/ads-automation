@@ -541,6 +541,31 @@ def test_profiles_status(client, monkeypatch):
     assert items["нет-такого"] == {"exists": False, "folder": None, "proxy": None}
 
 
+def test_accounts_include_live_cloud_folder(client, monkeypatch):
+    """/api/accounts сразу отдаёт облачную папку профиля (одним list_profiles),
+    чтобы папка была видна без догрузки; если Undetectable недоступен — пусто."""
+    monkeypatch.setattr(undetectable, "list_profiles",
+                        lambda: [{"id": "p1", "name": "9.2.1 Илья", "cloud_group": "Фред"}])
+    with db.connect() as c:
+        db.set_role(c, "555", "issuer")
+        db.upsert_account(c, {"name": "9.2.1 Илья"})
+        db.upsert_account(c, {"name": "9.9.9 Без Профиля"})
+    items = {a["name"]: a for a in client.get("/api/accounts", headers=_hdr({"id": 555})).json()["items"]}
+    assert items["9.2.1 Илья"]["cloud_folder"] == "Фред"
+    assert items["9.9.9 Без Профиля"]["cloud_folder"] == ""
+
+
+def test_accounts_survive_undetectable_down(client, monkeypatch):
+    def boom():
+        raise undetectable.UndetectableError("нет связи")
+    monkeypatch.setattr(undetectable, "list_profiles", boom)
+    with db.connect() as c:
+        db.set_role(c, "555", "issuer")
+        db.upsert_account(c, {"name": "9.2.1 Илья"})
+    r = client.get("/api/accounts", headers=_hdr({"id": 555}))
+    assert r.status_code == 200 and r.json()["items"][0]["cloud_folder"] == ""
+
+
 def test_profile_proxy_str_formats():
     import webapp as w
     assert w._profile_proxy_str({"proxy": "http://1.2.3.4:8080:u:p"}) == "1.2.3.4:8080:u:p"

@@ -142,7 +142,24 @@ class NickBody(BaseModel):
     nick: str = ""                  # его ник в антике (пусто = сбросить к @username)
 
 
-def _acc_view(a: dict, names: dict | None = None, req: dict | None = None) -> dict:
+def _live_folders() -> dict:
+    """Карта имя_профиля → облачная папка одним вызовом /list (дёшево, без getinfo).
+    Пусто, если Undetectable недоступен — тогда папку доберёт фронт (loadDetStatus)."""
+    try:
+        profiles = undetectable.list_profiles()
+    except Exception:
+        return {}
+    m = {}
+    for p in profiles:
+        if isinstance(p, dict):
+            f = undetectable._folder_of(p)
+            if f:
+                m.setdefault(str(p.get("name")), f)
+    return m
+
+
+def _acc_view(a: dict, names: dict | None = None, req: dict | None = None,
+              folders: dict | None = None) -> dict:
     st = a.get("status")
     chat = str(a.get("requested_chat") or "")
     by = a.get("requested_by") or ""
@@ -163,6 +180,7 @@ def _acc_view(a: dict, names: dict | None = None, req: dict | None = None) -> di
         "proxy_guess": bool(a.get("proxy_guess")),              # прокси из пачки — надо проверить
         "folder": a.get("folder") or "",                        # желаемая папка (для создания профиля)
         "folder_guess": bool(a.get("folder_guess")),            # папка угадана по пачке — проверить
+        "cloud_folder": (folders or {}).get(a.get("name")) or "",  # облачная папка живого профиля (сразу)
         "requested_at": (req or {}).get(a.get("name")) or "",   # для группировки в тикеты
     }
 
@@ -348,7 +366,8 @@ def api_accounts(u: dict = Depends(require("admin", "issuer"))):
         accs = db.list_accounts(conn)
         names = db.list_names(conn)
         req = db.latest_requested_at(conn)
-    return {"items": [_acc_view(a, names, req) for a in accs]}
+    folders = _live_folders()      # облачные папки сразу — чтобы не мигали «проверяю…»
+    return {"items": [_acc_view(a, names, req, folders) for a in accs]}
 
 
 @app.get("/api/account_log")

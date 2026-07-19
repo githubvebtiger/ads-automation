@@ -352,10 +352,11 @@ function detRow(a){
   else if(b==="problem") act='<button class="btn sm pri" data-give="'+esc(a.name)+'">Заменить</button> <button class="btn sm" data-retry="'+esc(a.name)+'">Повтор</button> '+stopBtn;
   else if(b==="progress") act='<button class="btn sm" data-give="'+esc(a.name)+'">Заменить</button> '+stopBtn;
   else if(b==="ready") act='<a class="lnk" data-copy="'+esc((a.login||"")+":"+(a.password||""))+'" style="font-size:12px;color:var(--muted)">копир.</a>';
-  const fldtxt=a.folder?('<span style="color:'+(a.folder_guess?"#a86a12":"var(--faint)")+'">папка: '+esc(a.folder)+(a.folder_guess?' ⚠ проверить':'')+'</span>'):'';
+  // папку показываем сразу из основного ответа: живая облачная папка → иначе целевая из БД
+  const fldtxt=a.cloud_folder?('облако · '+esc(a.cloud_folder)):(a.folder?('<span style="color:'+(a.folder_guess?"#a86a12":"var(--faint)")+'">папка: '+esc(a.folder)+(a.folder_guess?' ⚠ проверить':'')+'</span>'):'');
   return '<div class="drow" style="display:grid;grid-template-columns:1.2fr 0.7fr 2.0fr 230px;gap:14px;align-items:start;padding:10px 24px;border-bottom:1px solid var(--line2)">'+
     '<div style="min-width:0"><div class="lnk" data-log="'+esc(a.name)+'" title="Открыть лог аккаунта" style="font-size:13px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer">'+esc(a.name)+'</div>'+
-      '<div data-fld="'+esc(a.name)+'" style="font-size:11px;margin-top:2px;display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span class="fldtxt" style="color:var(--faint)">'+fldtxt+'</span><span class="lnk fassign" data-assign="'+esc(a.name)+'" style="font-size:11px">'+(a.folder?'сменить':'в папку…')+'</span></div></div>'+
+      '<div data-fld="'+esc(a.name)+'" style="font-size:11px;margin-top:2px;display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span class="fldtxt" style="color:var(--faint)">'+fldtxt+'</span><span class="lnk fassign" data-assign="'+esc(a.name)+'" style="font-size:11px">'+((a.cloud_folder||a.folder)?'сменить':'в папку…')+'</span></div></div>'+
     '<div>'+stChip(a)+(b==="progress"&&a.updated_at?'<div style="font-size:11px;color:var(--faint);margin-top:3px">'+esc(ago(a.updated_at))+' в работе</div>':"")+'</div>'+
     credCell+
     '<div style="display:flex;justify-content:flex-end;gap:6px;align-items:center">'+act+'</div></div>';
@@ -434,20 +435,20 @@ function wireDetRows(box){
 // присутствует всегда (её вешает wireDetRows), тут обновляем только текст статуса.
 async function loadDetStatus(rows,box,attempt){
   attempt=attempt||0;
-  const names=rows.map(a=>a.name), fmap={}, gmap={}; rows.forEach(a=>{ fmap[a.name]=a.folder||""; gmap[a.name]=!!a.folder_guess; });
+  const names=rows.map(a=>a.name), fmap={}, gmap={}, cmap={}; rows.forEach(a=>{ fmap[a.name]=a.folder||""; gmap[a.name]=!!a.folder_guess; cmap[a.name]=a.cloud_folder||""; });
   const retry=()=>{ if(attempt<5 && document.body.contains(box)) setTimeout(()=>loadDetStatus(rows,box,attempt+1), 2500); };
   let data; try{ data=await api("/api/profiles/status",{method:"POST",body:JSON.stringify({names})}); }catch(e){ retry(); return; }  // связь моргнула — повторим
   const items=data.items||{};
   const unknown=st=>!st||st.exists===null||st.exists===undefined;   // антидетект не смог проверить
-  box.querySelectorAll("[data-fld]").forEach(el=>{ const nm=el.dataset.fld, st=items[nm], tgt=fmap[nm]||"", gg=gmap[nm]?' ⚠ проверить':"";
+  box.querySelectorAll("[data-fld]").forEach(el=>{ const nm=el.dataset.fld, st=items[nm], tgt=fmap[nm]||"", cf=cmap[nm]||"", gg=gmap[nm]?' ⚠ проверить':"";
     const txt=el.querySelector(".fldtxt"), link=el.querySelector(".fassign"); if(!txt) return;
     let s="";
-    if(unknown(st)) s=tgt?('<span style="color:'+(gg?"#a86a12":"var(--faint)")+'">папка: '+esc(tgt)+gg+'</span>'):'<span style="color:var(--faint)">проверяю папку…</span>';
+    if(unknown(st)) s=cf?("облако · "+esc(cf)):(tgt?('<span style="color:'+(gg?"#a86a12":"var(--faint)")+'">папка: '+esc(tgt)+gg+'</span>'):'<span style="color:var(--faint)">проверяю папку…</span>');
     else if(st.exists===false) s=tgt?('<span style="color:#a86a12">папка: '+esc(tgt)+gg+'</span> <span style="color:#c23b3b">· профиль создастся тут</span>'):'<span style="color:#c23b3b">⚠ нет профиля</span>';
     else if(st.folder) s="облако · "+esc(st.folder);
     else s='<span style="color:#a86a12">⚠ локальный профиль</span>'+(tgt?' → '+esc(tgt)+gg:"");
     txt.innerHTML=s;
-    if(link) link.textContent=(tgt||(st&&st.folder))?"сменить":"в папку…"; });
+    if(link) link.textContent=(tgt||cf||(st&&st.folder))?"сменить":"в папку…"; });
   // прокси профиля: если найден — подставляем его В ПОЛЕ (чтобы видел значение);
   // если нет — оставляем поле пустым и показываем «укажите».
   box.querySelectorAll("[data-pxs]").forEach(el=>{ const nm=el.dataset.pxs, st=items[nm];
