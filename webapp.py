@@ -480,9 +480,31 @@ def api_folders(u: dict = Depends(require("admin", "issuer"))):
     return {"folders": sorted(n for n in folders if n)}
 
 
+def _profile_proxy_str(info: dict):
+    """Прокси профиля Undetectable → строка host:port[:login:pass] (как в панели) или
+    '' если прокси нет. Терпим к формату: строка со схемой (http://…) или словарь."""
+    p = info.get("proxy")
+    if not p:
+        return ""
+    if isinstance(p, dict):
+        host = p.get("host") or p.get("ip") or p.get("server") or ""
+        port = p.get("port") or ""
+        user = p.get("username") or p.get("login") or p.get("user") or ""
+        pw = p.get("password") or p.get("pass") or ""
+        if not (host and port):
+            return ""
+        s = f"{host}:{port}"
+        return s + (f":{user}:{pw}" if (user or pw) else "")
+    s = str(p).strip()
+    if "://" in s:                       # срезаем схему http:// / socks5://
+        s = s.split("://", 1)[1]
+    return s
+
+
 @app.post("/api/profiles/status")
 def api_profiles_status(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
-    """По каждому имени: есть ли профиль в Undetectable, его папка и наличие прокси.
+    """По каждому имени: есть ли профиль в Undetectable, его папка и прокси профиля
+    (строка host:port:login:pass, '' если нет, null если не удалось прочитать).
     exists=None означает «не смогли проверить» (Undetectable недоступен)."""
     names = [(n or "").strip() for n in body.names if (n or "").strip()]
     try:
@@ -499,11 +521,11 @@ def api_profiles_status(body: NamesBody, u: dict = Depends(require("admin", "iss
         if not p:
             items[n] = {"exists": False, "folder": None, "proxy": None}
             continue
-        proxy = None
+        proxy = None                                    # null = не удалось прочитать
         try:
-            proxy = bool(undetectable.get_profile_info(str(p.get("id"))).get("proxy"))
+            proxy = _profile_proxy_str(undetectable.get_profile_info(str(p.get("id"))) or {})
         except Exception:
-            proxy = None                                # прокси не удалось прочитать
+            proxy = None
         items[n] = {"exists": True, "folder": undetectable._folder_of(p) or None, "proxy": proxy}
     return {"items": items}
 

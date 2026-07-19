@@ -535,9 +535,21 @@ def test_profiles_status(client, monkeypatch):
                     json={"names": ["1.1.1 Виктор Антонович", "1.1.2 Виктор Дмитриевич", "нет-такого"]},
                     headers=_hdr({"id": 555}))
     items = r.json()["items"]
-    assert items["1.1.1 Виктор Антонович"] == {"exists": True, "folder": "Папка A", "proxy": True}
-    assert items["1.1.2 Виктор Дмитриевич"] == {"exists": True, "folder": None, "proxy": False}
+    # прокси профиля — строка host:port (схема http:// срезана); '' если нет; null если нет профиля
+    assert items["1.1.1 Виктор Антонович"] == {"exists": True, "folder": "Папка A", "proxy": "1.2.3.4:8080"}
+    assert items["1.1.2 Виктор Дмитриевич"] == {"exists": True, "folder": None, "proxy": ""}
     assert items["нет-такого"] == {"exists": False, "folder": None, "proxy": None}
+
+
+def test_profile_proxy_str_formats():
+    import webapp as w
+    assert w._profile_proxy_str({"proxy": "http://1.2.3.4:8080:u:p"}) == "1.2.3.4:8080:u:p"
+    assert w._profile_proxy_str({"proxy": "1.2.3.4:8080"}) == "1.2.3.4:8080"
+    assert w._profile_proxy_str({"proxy": {"host": "5.6.7.8", "port": 11223,
+                                           "username": "u", "password": "p"}}) == "5.6.7.8:11223:u:p"
+    assert w._profile_proxy_str({"proxy": {"host": "5.6.7.8", "port": 80}}) == "5.6.7.8:80"
+    assert w._profile_proxy_str({}) == ""
+    assert w._profile_proxy_str({"proxy": None}) == ""
 
 
 def test_profiles_status_degrades_when_undetectable_down(client, monkeypatch):

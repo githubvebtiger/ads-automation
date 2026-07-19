@@ -428,13 +428,19 @@ async function loadDetStatus(rows,box){
     else s='<span style="color:#a86a12">⚠ локальный профиль</span>'+(tgt?' → '+esc(tgt)+gg:"");
     txt.innerHTML=s;
     if(link) link.textContent=(tgt||(st&&st.folder))?"сменить":"в папку…"; });
-  // подсказка под полем прокси: подтянулся ли прокси или его нужно указать
-  box.querySelectorAll("[data-pxs]").forEach(el=>{ const st=items[el.dataset.pxs];
+  // прокси профиля: если найден — подставляем его В ПОЛЕ (чтобы видел значение);
+  // если нет — оставляем поле пустым и показываем «укажите».
+  box.querySelectorAll("[data-pxs]").forEach(el=>{ const nm=el.dataset.pxs, st=items[nm];
+    const inp=box.querySelector('.px[data-name="'+cssq(nm)+'"]');
     if(!st){ el.textContent=""; return; }
-    if(st.exists===false) el.innerHTML='<span style="color:#c23b3b">⚠ нет профиля — прокси нужно указать</span>';
-    else if(st.proxy===true) el.innerHTML='<span style="color:#2f7d4d">✓ прокси на профиле — подтянется</span>';
-    else if(st.proxy===false) el.innerHTML='<span style="color:#c23b3b">⚠ на профиле нет прокси — укажите</span>';
-    else el.textContent=""; });   // proxy=null — не смогли прочитать
+    if(st.exists===false){ el.innerHTML='<span style="color:#c23b3b">⚠ нет профиля — прокси нужно указать</span>'; return; }
+    if(typeof st.proxy==="string" && st.proxy){        // на профиле есть прокси → показать в поле
+      if(inp && inp!==document.activeElement && !inp.value){ inp.value=st.proxy; inp.style.color="#6b6b76"; inp.title="прокси взят с профиля Undetectable"; }
+      el.innerHTML='<span style="color:#2f7d4d">✓ прокси с профиля (можно изменить)</span>';
+    } else if(st.proxy===""){                            // профиль есть, прокси нет
+      el.innerHTML='<span style="color:#c23b3b">⚠ на профиле нет прокси — укажите</span>';
+    } else el.textContent="";   // proxy=null — не смогли прочитать
+  });
 }
 // выбор облачной папки (to_cloud) — для одного профиля ИЛИ пачки выбранных
 async function openFolderPicker(names){
