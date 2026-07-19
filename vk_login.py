@@ -91,7 +91,9 @@ BACK_SELECTORS = [
 ]
 
 # Текстовые маркеры на странице — помогают отличить причину неуспеха.
-TWOFA_MARKERS = ("код", "sms", "подтверд", "code", "no password", "confirmation")
+# «звонок»/«call» — верификация звонком: тоже обрабатываем (пробуем перейти на пароль).
+TWOFA_MARKERS = ("код", "sms", "подтверд", "code", "no password", "confirmation",
+                 "звонок", "позвон", "call you", "get a call", "code from the call")
 # Капча проверяется РАНЬШЕ 2fa: текст «код с картинки» содержит «код» и иначе
 # был бы принят за SMS-подтверждение. Маркеры специфичны для капчи.
 CAPTCHA_MARKERS = (
@@ -590,15 +592,16 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = 
     # Шаг 2 — ждём появления следующего экрана (медленный прокси = долгий спиннер).
     step = _wait_for_next_step(page, context)
     shot("03_after_login")
-    if step == "verify":
-        # VK ID показал доп. подтверждение (MAX/QR/выбор способа) — переключаемся на
-        # вход по паролю: «Confirm using other method» → «Password» → поле пароля.
+    if step in ("verify", "2fa"):
+        # Любой экран доп. подтверждения (MAX/QR, SMS-код, ЗВОНОК, «выбор способа») —
+        # пробуем войти по ПАРОЛЮ: на них внизу есть «Confirm using other method» →
+        # «Password» → поле пароля. Только если так не вышло — отдаём человеку.
         shot("03b_verify")
         if _switch_to_password(page):
             shot("03c_password_via_method")
             step = "password"
         else:
-            shot("03d_verify_no_password")   # не смогли — отдаём человеку
+            shot("03d_verify_no_password")   # пароль недоступен — человеку
             return VkLoginResult.NEEDS_2FA
     if step == "logged_in":
         return VkLoginResult.LOGGED_IN

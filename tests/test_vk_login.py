@@ -443,9 +443,21 @@ def test_ensure_logged_in_password_path(monkeypatch):
 
 
 def test_ensure_needs_2fa(monkeypatch):
+    # 2fa/звонок: пароль недоступен (switch не удался) → отдаём человеку
     monkeypatch.setattr(v, "_wait_for_next_step", lambda p, c: "2fa")
+    monkeypatch.setattr(v, "_switch_to_password", lambda p: False)
     page = FakePage(visible={'input[name="login"]', 'button[type="submit"]'})
     assert v.ensure_logged_in(ctx_anon(), page, LOGIN, PWD) == v.VkLoginResult.NEEDS_2FA
+
+
+def test_ensure_2fa_call_switches_to_password(monkeypatch):
+    # экран звонка/SMS — но можно войти по паролю → используем пароль, не закрываем
+    monkeypatch.setattr(v, "_wait_for_next_step", lambda p, c: "2fa")
+    monkeypatch.setattr(v, "_switch_to_password", lambda p: True)
+    monkeypatch.setattr(v, "_wait_for_auth", lambda p, c: "logged_in")
+    page = FakePage(visible={'input[name="login"]', 'input[name="password"]',
+                             'button[type="submit"]'})
+    assert v.ensure_logged_in(ctx_anon(), page, LOGIN, PWD) == v.VkLoginResult.LOGGED_IN
 
 
 def test_ensure_verify_switches_to_password(monkeypatch):
