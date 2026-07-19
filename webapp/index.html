@@ -298,7 +298,7 @@ function drawDetBody(p,tickets){
   const waitN=items.filter(a=>a.status==="requested"||a.cls==="problem").length;
   const toolbar='<div style="flex:none;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 24px;border-bottom:1px solid var(--line);background:#fff;flex-wrap:wrap">'+
     '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">'+tabs+searchField("iq",IQ,"поиск аккаунта","","width:200px;padding:8px 12px 8px 31px")+'</div>'+
-    '<div style="display:flex;align-items:center;gap:8px"><span class="lnk" id="legendBtn2" style="font-size:12.5px;color:var(--muted);margin-right:2px">легенда</span>'+(ME.role==="admin"?'<button class="btn sm dgr" id="delTicket" title="Удалить всю заявку целиком">Удалить заявку</button>':'')+'<button class="btn" id="allFolder" title="Отправить все аккаунты заявки в одну папку">Все в папку… · '+items.length+'</button><button class="btn" id="paste" style="border-color:var(--accent-line)">Вставить пачку</button><button class="btn pri" id="giveAll">Выдать всё · '+waitN+'</button></div></div>';
+    '<div style="display:flex;align-items:center;gap:8px"><span class="lnk" id="legendBtn2" style="font-size:12.5px;color:var(--muted);margin-right:2px">легенда</span>'+(ME.role==="admin"?'<button class="btn sm dgr" id="delTicket" title="Удалить всю заявку целиком">Удалить заявку</button>':'')+'<button class="btn" id="allFolder" title="Отправить все аккаунты заявки в одну папку">Все в папку… · '+items.length+'</button><button class="btn" id="allStop" title="Остановить попытки входа у всех аккаунтов заявки">Остановить всем</button><button class="btn" id="paste" style="border-color:var(--accent-line)">Вставить пачку</button><button class="btn pri" id="giveAll">Выдать всё · '+waitN+'</button></div></div>';
   const iq=IQ.trim().toLowerCase();
   let vis=items.filter(a=>{ const okT= ITAB==="waiting"?a.status==="requested" : ITAB==="problem"?a.cls==="problem" : ITAB==="ready"?a.cls==="ok" : true;
     return okT && (!iq || (a.name||"").toLowerCase().includes(iq)); });
@@ -314,6 +314,11 @@ function drawDetBody(p,tickets){
   const iqi=box.querySelector("#iq"); iqi.oninput=()=>{ IQ=iqi.value; const s=iqi.selectionStart; drawDetBody(p,tickets); const ni=document.getElementById("iq"); if(ni){ ni.focus(); ni.setSelectionRange(s,s); } };
   const lg2=box.querySelector("#legendBtn2"); if(lg2) lg2.onclick=openLegend;
   const af=box.querySelector("#allFolder"); if(af) af.onclick=()=>openFolderPicker(items.map(a=>a.name));
+  const as=box.querySelector("#allStop"); if(as) as.onclick=async()=>{
+    const ok=await confirmModal({danger:true, title:"Остановить входы у всей заявки?", okText:"Остановить всем",
+      message:"У всех аккаунтов заявки (<b>"+items.length+"</b>) попытки входа и авто-повтор будут остановлены. Вернуть — «Продолжить» на строке аккаунта."});
+    if(!ok) return; as.disabled=true;
+    try{ const r=await api("/api/pause",{method:"POST",body:JSON.stringify({names:items.map(a=>a.name)})}); toast("Остановлено: "+(r.paused||[]).length); refresh(); }catch(e){ toast(e.message); as.disabled=false; } };
   box.querySelector("#paste").onclick=()=>openPaste(box);
   box.querySelector("#giveAll").onclick=()=>{ const its=gatherCreds(box); if(!its.length) return toast("Заполните логин:пароль хотя бы у одного"); issueItems(its); };
   const dt=box.querySelector("#delTicket"); if(dt) dt.onclick=async()=>{ if(!confirm("Удалить всю заявку целиком ("+items.length+" акк.)?")) return; dt.disabled=true;
@@ -363,7 +368,28 @@ function wireDrafts(box){ box.querySelectorAll(".draftcr").forEach(inp=>{ let t;
   const push=()=>{ const c=splitDraft(inp.value); saveDraft(inp.dataset.name,c.login,c.password); };
   inp.addEventListener("input",()=>{ clearTimeout(t); t=setTimeout(push,700); });
   inp.addEventListener("blur",()=>{ clearTimeout(t); push(); }); }); }
-async function issueItems(items){ try{ const res=await api("/api/replace",{method:"POST",body:JSON.stringify({items})});
+// аккуратное подтверждение (вместо браузерного confirm): возвращает Promise<bool>
+function confirmModal(opt){ return new Promise(resolve=>{
+  const o=document.createElement("div"); o.className="over";
+  const acc=opt.danger?"#e35555":"var(--accent)";
+  o.innerHTML='<div class="modal" style="width:420px"><div style="padding:22px 24px">'+
+    '<div style="display:flex;align-items:center;gap:11px;margin-bottom:8px"><span style="width:34px;height:34px;border-radius:9px;background:'+(opt.danger?"#fdecec":"var(--accent-bg)")+';display:flex;align-items:center;justify-content:center;font-size:18px;flex:none">'+(opt.icon||(opt.danger?"⏹":"▶"))+'</span><div style="font-size:16.5px;font-weight:800">'+esc(opt.title||"Подтверждение")+'</div></div>'+
+    '<div style="font-size:13.5px;color:var(--muted);line-height:1.55;padding-left:45px">'+(opt.message||"")+'</div></div>'+
+    '<div style="padding:14px 24px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:8px"><button class="btn" id="cmNo">'+esc(opt.cancelText||"Отмена")+'</button><button class="btn" id="cmYes" style="background:'+acc+';border-color:transparent;color:#fff">'+esc(opt.okText||"Подтвердить")+'</button></div></div>';
+  const done=v=>{ document.removeEventListener("keydown",onKey); o.remove(); resolve(v); };
+  const onKey=e=>{ if(e.key==="Escape") done(false); if(e.key==="Enter") done(true); };
+  o.onclick=e=>{ if(e.target===o) done(false); };
+  o.querySelector("#cmNo").onclick=()=>done(false);
+  o.querySelector("#cmYes").onclick=()=>done(true);
+  document.addEventListener("keydown",onKey);
+  document.body.appendChild(o); o.querySelector("#cmYes").focus();
+}); }
+async function issueItems(items){
+  const n=items.length;
+  const ok=await confirmModal({title:"Запустить вход в VK?", okText:"Запустить вход·"+n,
+    message:"Профил"+(n>1?"и <b>"+n+"</b> будут":"ь будет")+" пересозданы и войдут в VK. Действие запускает автоматизацию — подтвердите, чтобы не нажать случайно."});
+  if(!ok) return;
+  try{ const res=await api("/api/replace",{method:"POST",body:JSON.stringify({items})});
   toast("В очередь на замену: "+res.done.length+(res.bad.length?", пропущено: "+res.bad.length:"")); refresh(); }catch(e){ toast(e.message); } }
 function cssq(s){ return String(s).replace(/["\\]/g,"\\$&"); }
 function wireDetRows(box){
@@ -373,7 +399,7 @@ function wireDetRows(box){
   box.querySelectorAll("[data-del]").forEach(b=>b.onclick=async()=>{ if(!confirm("Удалить заявку «"+b.dataset.del+"»?")) return; b.disabled=true; try{ const r=await api("/api/request/delete",{method:"POST",body:JSON.stringify({names:[b.dataset.del]})}); toast((r.deleted.length+r.cancelled.length)?"Заявка удалена":"Не удалось"); refresh(); }catch(e){ toast(e.message); b.disabled=false; } });
   box.querySelectorAll("[data-copy]").forEach(b=>b.onclick=()=>{ try{ navigator.clipboard.writeText(b.dataset.copy); }catch(e){} toast("Скопировано"); });
   box.querySelectorAll("[data-log]").forEach(b=>b.onclick=()=>openAccountLog(b.dataset.log));
-  box.querySelectorAll("[data-stop]").forEach(b=>b.onclick=async()=>{ if(!confirm("Остановить попытки входа для «"+b.dataset.stop+"»?")) return; b.disabled=true;
+  box.querySelectorAll("[data-stop]").forEach(b=>b.onclick=async()=>{ if(!await confirmModal({danger:true,title:"Остановить вход?",okText:"Остановить",message:"Попытки входа и авто-повтор для «"+esc(b.dataset.stop)+"» будут остановлены. Вернуть — «Продолжить»."})) return; b.disabled=true;
     try{ const r=await api("/api/pause",{method:"POST",body:JSON.stringify({names:[b.dataset.stop]})}); toast(r.paused.length?"Остановлен":"Уже завершён — останавливать нечего"); refresh(); }catch(e){ toast(e.message); b.disabled=false; } });
   box.querySelectorAll("[data-resume]").forEach(b=>b.onclick=async()=>{ b.disabled=true;
     try{ const r=await api("/api/resume",{method:"POST",body:JSON.stringify({names:[b.dataset.resume]})}); toast(r.resumed.length?"Возвращён в очередь":"Не удалось"); refresh(); }catch(e){ toast(e.message); b.disabled=false; } });
