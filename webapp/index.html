@@ -298,7 +298,7 @@ function drawDetBody(p,tickets){
   const waitN=items.filter(a=>a.status==="requested"||a.cls==="problem").length;
   const toolbar='<div style="flex:none;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 24px;border-bottom:1px solid var(--line);background:#fff;flex-wrap:wrap">'+
     '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">'+tabs+searchField("iq",IQ,"поиск аккаунта","","width:200px;padding:8px 12px 8px 31px")+'</div>'+
-    '<div style="display:flex;align-items:center;gap:8px"><span class="lnk" id="legendBtn2" style="font-size:12.5px;color:var(--muted);margin-right:2px">легенда</span>'+(ME.role==="admin"?'<button class="btn sm dgr" id="delTicket" title="Удалить всю заявку целиком">Удалить заявку</button>':'')+'<button class="btn" id="allFolder" title="Отправить все аккаунты заявки в одну папку">Все в папку… · '+items.length+'</button><button class="btn" id="allStop" title="Остановить попытки входа у всех аккаунтов заявки">Остановить всем</button><button class="btn" id="paste" style="border-color:var(--accent-line)">Вставить пачку</button><button class="btn pri" id="giveAll">Выдать всё · '+waitN+'</button></div></div>';
+    '<div style="display:flex;align-items:center;gap:8px"><span class="lnk" id="legendBtn2" style="font-size:12.5px;color:var(--muted);margin-right:4px">легенда</span><button class="btn" id="moreBtn" title="Ещё действия для всей заявки">Ещё <span style="font-size:10px;color:var(--muted)">▾</span></button><button class="btn" id="paste" style="border-color:var(--accent-line)">Вставить пачку</button><button class="btn pri" id="giveAll">Выдать всё · '+waitN+'</button></div></div>';
   const iq=IQ.trim().toLowerCase();
   let vis=items.filter(a=>{ const okT= ITAB==="waiting"?a.status==="requested" : ITAB==="problem"?a.cls==="problem" : ITAB==="ready"?a.cls==="ok" : true;
     return okT && (!iq || (a.name||"").toLowerCase().includes(iq)); });
@@ -313,16 +313,19 @@ function drawDetBody(p,tickets){
   box.querySelectorAll("[data-itab]").forEach(e=>e.onclick=()=>{ ITAB=e.dataset.itab; drawDetBody(p,tickets); });
   const iqi=box.querySelector("#iq"); iqi.oninput=()=>{ IQ=iqi.value; const s=iqi.selectionStart; drawDetBody(p,tickets); const ni=document.getElementById("iq"); if(ni){ ni.focus(); ni.setSelectionRange(s,s); } };
   const lg2=box.querySelector("#legendBtn2"); if(lg2) lg2.onclick=openLegend;
-  const af=box.querySelector("#allFolder"); if(af) af.onclick=()=>openFolderPicker(items.map(a=>a.name));
-  const as=box.querySelector("#allStop"); if(as) as.onclick=async()=>{
-    const ok=await confirmModal({danger:true, title:"Остановить входы у всей заявки?", okText:"Остановить всем",
-      message:"У всех аккаунтов заявки (<b>"+items.length+"</b>) попытки входа и авто-повтор будут остановлены. Вернуть — «Продолжить» на строке аккаунта."});
-    if(!ok) return; as.disabled=true;
-    try{ const r=await api("/api/pause",{method:"POST",body:JSON.stringify({names:items.map(a=>a.name)})}); toast("Остановлено: "+(r.paused||[]).length); refresh(); }catch(e){ toast(e.message); as.disabled=false; } };
   box.querySelector("#paste").onclick=()=>openPaste(box);
   box.querySelector("#giveAll").onclick=()=>{ const its=gatherCreds(box); if(!its.length) return toast("Заполните логин:пароль хотя бы у одного"); issueItems(its); };
-  const dt=box.querySelector("#delTicket"); if(dt) dt.onclick=async()=>{ if(!await confirmModal({danger:true,icon:"🗑",title:"Удалить заявку целиком?",okText:"Удалить заявку",message:"Заявка со всеми аккаунтами (<b>"+items.length+"</b>) будет снята с доски."})) return; dt.disabled=true;
-    try{ const r=await api("/api/request/delete",{method:"POST",body:JSON.stringify({names:items.map(a=>a.name)})}); toast("Удалено/отменено: "+(r.deleted.length+r.cancelled.length)); SELTICKET=""; refresh(); }catch(e){ toast(e.message); dt.disabled=false; } };
+  const names=()=>items.map(a=>a.name);
+  const allFolder=()=>openFolderPicker(names());
+  const allStop=async()=>{ if(!await confirmModal({danger:true,icon:"⏹",title:"Остановить входы у всей заявки?",okText:"Остановить всем",message:"У всех аккаунтов заявки (<b>"+items.length+"</b>) попытки входа и авто-повтор будут остановлены. Вернуть — «Продолжить» на строке аккаунта."})) return;
+    try{ const r=await api("/api/pause",{method:"POST",body:JSON.stringify({names:names()})}); toast("Остановлено: "+(r.paused||[]).length); refresh(); }catch(e){ toast(e.message); } };
+  const delTicket=async()=>{ if(!await confirmModal({danger:true,icon:"🗑",title:"Удалить заявку целиком?",okText:"Удалить заявку",message:"Заявка со всеми аккаунтами (<b>"+items.length+"</b>) будет снята с доски."})) return;
+    try{ const r=await api("/api/request/delete",{method:"POST",body:JSON.stringify({names:names()})}); toast("Удалено/отменено: "+(r.deleted.length+r.cancelled.length)); SELTICKET=""; refresh(); }catch(e){ toast(e.message); } };
+  const mb=box.querySelector("#moreBtn"); if(mb) mb.onclick=()=>{ const menu=[
+    {label:"Все в папку… ("+items.length+")", icon:"📁", onClick:allFolder},
+    {label:"Остановить входы всем", icon:"⏹", onClick:allStop} ];
+    if(ME.role==="admin") menu.push({label:"Удалить заявку", icon:"🗑", danger:true, onClick:delTicket});
+    openMenu(mb, menu); };
   wireDetRows(box);
   wireDrafts(box);
   loadDetStatus(vis, box);
@@ -384,6 +387,20 @@ function confirmModal(opt){ return new Promise(resolve=>{
   document.addEventListener("keydown",onKey);
   document.body.appendChild(o); o.querySelector("#cmYes").focus();
 }); }
+// выпадающее меню действий у кнопки (для разгрузки тулбара)
+function openMenu(anchor, items){
+  document.querySelectorAll(".menu-pop").forEach(m=>m.remove());
+  const r=anchor.getBoundingClientRect();
+  const m=document.createElement("div"); m.className="menu-pop";
+  m.style.cssText="position:fixed;top:"+(r.bottom+6)+"px;right:"+Math.max(8,window.innerWidth-r.right)+"px;background:#fff;border:1px solid var(--line);border-radius:11px;box-shadow:0 10px 30px rgba(20,20,40,.14);z-index:70;min-width:210px;padding:5px";
+  m.innerHTML=items.map((it,i)=>'<div data-mi="'+i+'" style="padding:9px 11px;border-radius:8px;cursor:pointer;font-size:13.5px;font-weight:500;color:'+(it.danger?"#c23b3b":"var(--text)")+';display:flex;align-items:center;gap:10px"><span style="width:18px;text-align:center">'+(it.icon||"")+'</span>'+esc(it.label)+'</div>').join("");
+  const close=()=>{ m.remove(); document.removeEventListener("click",onDoc,true); document.removeEventListener("keydown",onKey); };
+  const onDoc=e=>{ if(!m.contains(e.target)&&e.target!==anchor) close(); };
+  const onKey=e=>{ if(e.key==="Escape") close(); };
+  m.querySelectorAll("[data-mi]").forEach(el=>{ el.onmouseenter=()=>el.style.background="var(--soft)"; el.onmouseleave=()=>el.style.background=""; el.onclick=()=>{ close(); items[+el.dataset.mi].onClick(); }; });
+  document.body.appendChild(m);
+  setTimeout(()=>{ document.addEventListener("click",onDoc,true); document.addEventListener("keydown",onKey); },0);
+}
 async function issueItems(items){
   const n=items.length;
   const ok=await confirmModal({title:"Запустить вход в VK?", okText:"Запустить вход·"+n,
