@@ -343,7 +343,7 @@ function detRow(a){
   const guessHint=a.proxy_guess?' <span style="color:#a86a12" title="Прокси взят из другой пачки — перепроверь">⚠ проверить</span>':'';
   let px;
   if(editable) px='<input class="f px" data-name="'+esc(a.name)+'" value="'+esc(a.proxy||"")+'" placeholder="прокси — host:port:логин:пароль" style="width:100%;padding:8px 11px;font-family:var(--mono);font-size:11.5px;border-color:'+(a.proxy_guess?"#e6c17a":"#ececf1")+'">'+(a.proxy_guess?'<div style="font-size:10.5px;color:#a86a12;margin-top:2px">⚠ прокси из пачки — проверь</div>':'')+(a.proxy?'<div style="font-size:10.5px;color:#2f7d4d;margin-top:2px">✓ прокси задан</div>':'<div class="pxhint" data-pxs="'+esc(a.name)+'" style="font-size:10.5px;margin-top:2px;color:var(--faint)">проверяю прокси…</div>');
-  else px=a.proxy?'<span class="mono" style="font-size:11px;color:#a0a0aa;word-break:break-all">'+esc(a.proxy)+'</span>'+guessHint:'<span style="font-size:11px;color:#c9c9d0">прокси не задан</span>';
+  else px=a.proxy?'<span class="mono" style="font-size:11px;color:#a0a0aa;word-break:break-all">'+esc(a.proxy)+'</span>'+guessHint:'<span class="mono" data-pxlive="'+esc(a.name)+'" style="font-size:11px;color:#c9c9d0;word-break:break-all">проверяю…</span>';
   const credCell='<div style="min-width:0;display:flex;gap:10px;align-items:flex-start;flex-wrap:wrap"><div style="flex:1;min-width:150px">'+cred+'</div><div style="flex:1;min-width:150px">'+px+'</div></div>';
   const paused=a.status==="paused";
   // «Стоп» — прекратить попытки входа/пересоздания (в работе и проблемных)
@@ -464,6 +464,13 @@ async function loadDetStatus(rows,box,attempt){
     } else if(st.proxy===""){                            // профиль есть, прокси нет
       el.innerHTML='<span style="color:#c23b3b">⚠ на профиле нет прокси — укажите</span>';
     } else el.innerHTML='<span style="color:var(--faint)">проверяю прокси…</span>';   // proxy=null — не прочитали
+  });
+  // прокси у выданных/готовых строк (не редактируются): показываем прокси с профиля текстом
+  box.querySelectorAll("[data-pxlive]").forEach(el=>{ const st=items[el.dataset.pxlive];
+    if(unknown(st)){ el.textContent="проверяю…"; el.style.color="#c9c9d0"; return; }
+    if(typeof st.proxy==="string" && st.proxy){ el.textContent=st.proxy; el.style.color="#a0a0aa"; el.title="прокси с профиля Undetectable"; }
+    else if(st.proxy===""||st.exists===false){ el.textContent="прокси не задан"; el.style.color="#c9c9d0"; }
+    else { el.textContent="проверяю…"; el.style.color="#c9c9d0"; }   // proxy=null — повторим
   });
   // что-то не удалось проверить (антидетект был занят) — тихо повторяем, без F5
   if(names.some(n=>{ const s=items[n]; return unknown(s)||(s&&s.exists===true&&s.proxy===null); })) retry();
