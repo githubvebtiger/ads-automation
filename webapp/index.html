@@ -432,14 +432,17 @@ function wireDetRows(box){
 // подпись под именем: облако · папка / выбранная папка (создастся тут) / нет профиля.
 // rows — массив аккаунтов (нужны name + folder — желаемая папка из БД). Ссылка «в папку…»
 // присутствует всегда (её вешает wireDetRows), тут обновляем только текст статуса.
-async function loadDetStatus(rows,box){
+async function loadDetStatus(rows,box,attempt){
+  attempt=attempt||0;
   const names=rows.map(a=>a.name), fmap={}, gmap={}; rows.forEach(a=>{ fmap[a.name]=a.folder||""; gmap[a.name]=!!a.folder_guess; });
-  let data; try{ data=await api("/api/profiles/status",{method:"POST",body:JSON.stringify({names})}); }catch(e){ return; }
+  const retry=()=>{ if(attempt<5 && document.body.contains(box)) setTimeout(()=>loadDetStatus(rows,box,attempt+1), 2500); };
+  let data; try{ data=await api("/api/profiles/status",{method:"POST",body:JSON.stringify({names})}); }catch(e){ retry(); return; }  // связь моргнула — повторим
   const items=data.items||{};
+  const unknown=st=>!st||st.exists===null||st.exists===undefined;   // антидетект не смог проверить
   box.querySelectorAll("[data-fld]").forEach(el=>{ const nm=el.dataset.fld, st=items[nm], tgt=fmap[nm]||"", gg=gmap[nm]?' ⚠ проверить':"";
     const txt=el.querySelector(".fldtxt"), link=el.querySelector(".fassign"); if(!txt) return;
     let s="";
-    if(!st) s=tgt?('<span style="color:'+(gg?"#a86a12":"var(--faint)")+'">папка: '+esc(tgt)+gg+'</span>'):"";
+    if(unknown(st)) s=tgt?('<span style="color:'+(gg?"#a86a12":"var(--faint)")+'">папка: '+esc(tgt)+gg+'</span>'):'<span style="color:var(--faint)">проверяю папку…</span>';
     else if(st.exists===false) s=tgt?('<span style="color:#a86a12">папка: '+esc(tgt)+gg+'</span> <span style="color:#c23b3b">· профиль создастся тут</span>'):'<span style="color:#c23b3b">⚠ нет профиля</span>';
     else if(st.folder) s="облако · "+esc(st.folder);
     else s='<span style="color:#a86a12">⚠ локальный профиль</span>'+(tgt?' → '+esc(tgt)+gg:"");
@@ -449,15 +452,17 @@ async function loadDetStatus(rows,box){
   // если нет — оставляем поле пустым и показываем «укажите».
   box.querySelectorAll("[data-pxs]").forEach(el=>{ const nm=el.dataset.pxs, st=items[nm];
     const inp=box.querySelector('.px[data-name="'+cssq(nm)+'"]');
-    if(!st){ el.textContent=""; return; }
+    if(unknown(st)){ el.innerHTML='<span style="color:var(--faint)">проверяю прокси…</span>'; return; }
     if(st.exists===false){ el.innerHTML='<span style="color:#c23b3b">⚠ нет профиля — прокси нужно указать</span>'; return; }
     if(typeof st.proxy==="string" && st.proxy){        // на профиле есть прокси → показать в поле
       if(inp && inp!==document.activeElement && !inp.value){ inp.value=st.proxy; inp.style.color="#6b6b76"; inp.title="прокси взят с профиля Undetectable"; }
       el.innerHTML='<span style="color:#2f7d4d">✓ прокси с профиля (можно изменить)</span>';
     } else if(st.proxy===""){                            // профиль есть, прокси нет
       el.innerHTML='<span style="color:#c23b3b">⚠ на профиле нет прокси — укажите</span>';
-    } else el.textContent="";   // proxy=null — не смогли прочитать
+    } else el.innerHTML='<span style="color:var(--faint)">проверяю прокси…</span>';   // proxy=null — не прочитали
   });
+  // что-то не удалось проверить (антидетект был занят) — тихо повторяем, без F5
+  if(names.some(n=>{ const s=items[n]; return unknown(s)||(s&&s.exists===true&&s.proxy===null); })) retry();
 }
 // выбор облачной папки (to_cloud) — для одного профиля ИЛИ пачки выбранных
 async function openFolderPicker(names){
