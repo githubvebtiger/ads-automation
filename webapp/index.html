@@ -181,7 +181,7 @@ function shell(inner){
     '</aside>';
   document.getElementById("root").innerHTML='<div style="display:flex;height:100vh;overflow:hidden">'+rail+'<main style="flex:1;display:flex;flex-direction:column;overflow:hidden;min-width:0">'+inner+'</main></div>';
   document.querySelectorAll("[data-sec]").forEach(e=>e.onclick=()=>{ SECTION=e.dataset.sec; go(); });
-  const av=document.getElementById("meAvatar"); if(av&&!(tg&&tg.initData)) av.onclick=()=>{ if(confirm("Выйти?")) location.href="/auth/logout"; };
+  const av=document.getElementById("meAvatar"); if(av&&!(tg&&tg.initData)) av.onclick=async()=>{ if(await confirmModal({title:"Выйти?",okText:"Выйти",message:"Завершить сессию в панели?"})) location.href="/auth/logout"; };
 }
 function meLabel(){ return ME.name?ME.name:(ME.username?"@"+ME.username:"id "+ME.chat_id); }
 
@@ -321,7 +321,7 @@ function drawDetBody(p,tickets){
     try{ const r=await api("/api/pause",{method:"POST",body:JSON.stringify({names:items.map(a=>a.name)})}); toast("Остановлено: "+(r.paused||[]).length); refresh(); }catch(e){ toast(e.message); as.disabled=false; } };
   box.querySelector("#paste").onclick=()=>openPaste(box);
   box.querySelector("#giveAll").onclick=()=>{ const its=gatherCreds(box); if(!its.length) return toast("Заполните логин:пароль хотя бы у одного"); issueItems(its); };
-  const dt=box.querySelector("#delTicket"); if(dt) dt.onclick=async()=>{ if(!confirm("Удалить всю заявку целиком ("+items.length+" акк.)?")) return; dt.disabled=true;
+  const dt=box.querySelector("#delTicket"); if(dt) dt.onclick=async()=>{ if(!await confirmModal({danger:true,icon:"🗑",title:"Удалить заявку целиком?",okText:"Удалить заявку",message:"Заявка со всеми аккаунтами (<b>"+items.length+"</b>) будет снята с доски."})) return; dt.disabled=true;
     try{ const r=await api("/api/request/delete",{method:"POST",body:JSON.stringify({names:items.map(a=>a.name)})}); toast("Удалено/отменено: "+(r.deleted.length+r.cancelled.length)); SELTICKET=""; refresh(); }catch(e){ toast(e.message); dt.disabled=false; } };
   wireDetRows(box);
   wireDrafts(box);
@@ -396,7 +396,7 @@ function wireDetRows(box){
   box.querySelectorAll("[data-give]").forEach(b=>b.onclick=async()=>{ const inp=document.querySelector('.cr[data-name="'+cssq(b.dataset.give)+'"]');
     const cr=inp&&parseCred(inp.value); if(!cr) return toast("Впишите логин:пароль"); b.disabled=true; try{ await issueItems([{name:b.dataset.give,login:cr.login,password:cr.password}]); } finally { b.disabled=false; } });
   box.querySelectorAll("[data-retry]").forEach(b=>b.onclick=async()=>{ b.disabled=true; try{ const r=await api("/api/retry",{method:"POST",body:JSON.stringify({names:[b.dataset.retry]})}); toast(r.retried.length?"Повтор запущен":"Нечего повторять"); refresh(); }catch(e){ toast(e.message); b.disabled=false; } });
-  box.querySelectorAll("[data-del]").forEach(b=>b.onclick=async()=>{ if(!confirm("Удалить заявку «"+b.dataset.del+"»?")) return; b.disabled=true; try{ const r=await api("/api/request/delete",{method:"POST",body:JSON.stringify({names:[b.dataset.del]})}); toast((r.deleted.length+r.cancelled.length)?"Заявка удалена":"Не удалось"); refresh(); }catch(e){ toast(e.message); b.disabled=false; } });
+  box.querySelectorAll("[data-del]").forEach(b=>b.onclick=async()=>{ if(!await confirmModal({danger:true,icon:"🗑",title:"Удалить заявку?",okText:"Удалить",message:"Заявка «"+esc(b.dataset.del)+"» будет снята с доски."})) return; b.disabled=true; try{ const r=await api("/api/request/delete",{method:"POST",body:JSON.stringify({names:[b.dataset.del]})}); toast((r.deleted.length+r.cancelled.length)?"Заявка удалена":"Не удалось"); refresh(); }catch(e){ toast(e.message); b.disabled=false; } });
   box.querySelectorAll("[data-copy]").forEach(b=>b.onclick=()=>{ try{ navigator.clipboard.writeText(b.dataset.copy); }catch(e){} toast("Скопировано"); });
   box.querySelectorAll("[data-log]").forEach(b=>b.onclick=()=>openAccountLog(b.dataset.log));
   box.querySelectorAll("[data-stop]").forEach(b=>b.onclick=async()=>{ if(!await confirmModal({danger:true,title:"Остановить вход?",okText:"Остановить",message:"Попытки входа и авто-повтор для «"+esc(b.dataset.stop)+"» будут остановлены. Вернуть — «Продолжить»."})) return; b.disabled=true;
@@ -641,7 +641,7 @@ function drawAcc(){
       toast("Прокси из пачки: "+(r.filled||[]).length+((r.nofound||[]).length?", не найдено: "+r.nofound.length:"")); ASEL.clear(); refresh(); }catch(e){ toast(e.message); bpp.disabled=false; } };
   const bh=box.querySelector("#aHandoff"); if(bh) bh.onclick=()=>bulkAcc("/api/handoff","done","Креды записаны в профиль");
   const br=box.querySelector("#aRetry"); if(br) br.onclick=()=>bulkAcc("/api/retry","retried","Повтор запущен");
-  const bx=box.querySelector("#aCancel"); if(bx) bx.onclick=()=>{ if(confirm("Отменить заявки: "+ASEL.size+"?")) bulkAcc("/api/cancel","cancelled","Отменено"); };
+  const bx=box.querySelector("#aCancel"); if(bx) bx.onclick=async()=>{ if(await confirmModal({danger:true,icon:"🚫",title:"Отменить заявки?",okText:"Отменить заявки",message:"Выбранные заявки (<b>"+ASEL.size+"</b>) будут отменены."})) bulkAcc("/api/cancel","cancelled","Отменено"); };
 }
 async function bulkAcc(path,key,msg){ const names=[...ASEL]; try{ const r=await api(path,{method:"POST",body:JSON.stringify({names})}); toast((r[key]||[]).length?msg:"Нет подходящих"); ASEL.clear(); refresh(); }catch(e){ toast(e.message); } }
 function openBulkReplace(){
@@ -691,7 +691,7 @@ async function renderAccess(){
   const b=document.getElementById("accessbody");
   b.querySelector("#accAdd").onclick=async ev=>{ const subject=b.querySelector("#accInput").value.trim(), role=b.querySelector("#accRole").value; if(!subject) return toast("Впишите @username или chat_id"); ev.target.disabled=true;
     try{ const r=await api("/api/roles/set",{method:"POST",body:JSON.stringify({subject,role})}); toast(r.protected&&r.protected.length?"Защищён":(r.applied.join("; ")||"Без изменений")); renderAccess(); }catch(e){ toast(e.message); ev.target.disabled=false; } };
-  b.querySelectorAll("[data-rm]").forEach(x=>x.onclick=async()=>{ if(!confirm("Убрать доступ у "+x.dataset.rm+"?")) return; x.disabled=true;
+  b.querySelectorAll("[data-rm]").forEach(x=>x.onclick=async()=>{ if(!await confirmModal({danger:true,icon:"🔒",title:"Убрать доступ?",okText:"Убрать доступ",message:"Доступ у <b>"+esc(x.dataset.rm)+"</b> будет снят."})) return; x.disabled=true;
     try{ const r=await api("/api/roles/remove",{method:"POST",body:JSON.stringify({subject:x.dataset.rm})}); if(r.protected&&r.protected.length){ toast("Защищён"); x.disabled=false; } else { toast("Доступ убран"); renderAccess(); } }catch(e){ toast(e.message); x.disabled=false; } });
 }
 
