@@ -555,6 +555,21 @@ def test_accounts_include_live_cloud_folder(client, monkeypatch):
     assert items["9.9.9 Без Профиля"]["cloud_folder"] == ""
 
 
+def test_accounts_match_profile_with_extra_space_or_suffix(client, monkeypatch):
+    """Папка находится, даже если у профиля лишний пробел или хвостовой индекс."""
+    monkeypatch.setattr(undetectable, "list_profiles", lambda: [
+        {"id": "p1", "name": "9.2.1  Илья", "cloud_group": "Фред"},        # двойной пробел
+        {"id": "p2", "name": "9.9.9 Пётр 2", "cloud_group": "Рилликс"},   # дубль-индекс
+    ])
+    with db.connect() as c:
+        db.set_role(c, "555", "issuer")
+        db.upsert_account(c, {"name": "9.2.1 Илья"})
+        db.upsert_account(c, {"name": "9.9.9 Пётр"})
+    items = {a["name"]: a for a in client.get("/api/accounts", headers=_hdr({"id": 555})).json()["items"]}
+    assert items["9.2.1 Илья"]["cloud_folder"] == "Фред"
+    assert items["9.9.9 Пётр"]["cloud_folder"] == "Рилликс"
+
+
 def test_accounts_survive_undetectable_down(client, monkeypatch):
     def boom():
         raise undetectable.UndetectableError("нет связи")

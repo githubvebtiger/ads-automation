@@ -142,19 +142,37 @@ class NickBody(BaseModel):
     nick: str = ""                  # его ник в антике (пусто = сбросить к @username)
 
 
-def _live_folders() -> dict:
-    """Карта имя_профиля → облачная папка одним вызовом /list (дёшево, без getinfo).
-    Пусто, если Undetectable недоступен — тогда папку доберёт фронт (loadDetStatus)."""
+def _index_profiles(profiles):
+    """Возвращает функцию поиска профиля по имени, терпимую к лишним пробелам и
+    хвостовому дубль-индексу («Имя» ↔ «Имя 2»). Точное совпадение важнее базового."""
+    exact, base = {}, {}
+    for p in profiles:
+        if not isinstance(p, dict):
+            continue
+        nm = str(p.get("name"))
+        exact.setdefault(undetectable.norm_name(nm), p)
+        base.setdefault(undetectable.base_name(nm), p)
+    def find(name):
+        return exact.get(undetectable.norm_name(name)) or base.get(undetectable.base_name(name))
+    return find
+
+
+def _live_folders(names=None) -> dict:
+    """Карта имя_аккаунта → облачная папка живого профиля одним вызовом /list.
+    Сопоставление терпимо к пробелам/дубль-индексу. Пусто, если Undetectable
+    недоступен — тогда папку доберёт фронт (loadDetStatus)."""
     try:
         profiles = undetectable.list_profiles()
     except Exception:
         return {}
+    find = _index_profiles(profiles)
     m = {}
-    for p in profiles:
-        if isinstance(p, dict):
+    for n in (names or []):
+        p = find(n)
+        if p:
             f = undetectable._folder_of(p)
             if f:
-                m.setdefault(str(p.get("name")), f)
+                m[n] = f
     return m
 
 
@@ -366,7 +384,7 @@ def api_accounts(u: dict = Depends(require("admin", "issuer"))):
         accs = db.list_accounts(conn)
         names = db.list_names(conn)
         req = db.latest_requested_at(conn)
-    folders = _live_folders()      # облачные папки сразу — чтобы не мигали «проверяю…»
+    folders = _live_folders([a["name"] for a in accs])  # облачные папки сразу
     return {"items": [_acc_view(a, names, req, folders) for a in accs]}
 
 
@@ -530,13 +548,10 @@ def api_profiles_status(body: NamesBody, u: dict = Depends(require("admin", "iss
         profiles = undetectable.list_profiles()
     except Exception as exc:
         return {"items": {n: {"exists": None} for n in names}, "error": str(exc)}
-    by_name: dict = {}
-    for p in profiles:
-        if isinstance(p, dict):
-            by_name.setdefault(str(p.get("name")), p)   # имена не уникальны — берём первый
+    find = _index_profiles(profiles)                # терпимо к пробелам/дубль-индексу
     items = {}
     for n in names:
-        p = by_name.get(n)
+        p = find(n)
         if not p:
             items[n] = {"exists": False, "folder": None, "proxy": None}
             continue

@@ -10,10 +10,35 @@
 """
 
 import os
+import re
 
 import requests
 
 BASE_URL = os.environ.get("UNDETECTABLE_BASE_URL", "http://127.0.0.1:25325")
+
+
+def norm_name(s) -> str:
+    """Имя профиля для сравнения: убираем крайние пробелы, схлопываем внутренние,
+    приводим регистр. Чинит «не нашёл» из-за лишних/двойных пробелов."""
+    return re.sub(r"\s+", " ", str(s or "").strip()).casefold()
+
+
+_DUP_SUFFIX = re.compile(r"[\s._()\-]+\(?\d{1,4}\)?$")   # « 2», «(2)», «-2», «_2»
+
+
+def base_name(s) -> str:
+    """«Базовое» имя — без хвостового дубль-индекса, чтобы «Имя» и «Имя 2» совпадали.
+    Отделённый разделителем номер срезаем всегда; прилипшую цифру («Имя2») —
+    ТОЛЬКО если в имени есть пробел (чтобы не резать телефоны вида vk-7999…)."""
+    n = norm_name(s)
+    b = _DUP_SUFFIX.sub("", n).strip()
+    if b and b != n:
+        return b
+    if " " in n:                                # «...Игоревич2» → «...Игоревич»
+        b2 = re.sub(r"\d+$", "", n).strip()
+        if b2 and b2 != n:
+            return b2
+    return n
 # Старт профиля на слабом/загруженном VPS бывает дольше 30с → даём запас (env).
 TIMEOUT = int(os.environ.get("UNDETECTABLE_TIMEOUT", "90"))
 
@@ -79,14 +104,24 @@ def list_profiles() -> list[dict]:
 
 
 def resolve_profile_id(profile_ref: str) -> str:
-    """Принимает ID, имя или cloud_id профиля, возвращает реальный ID из /list."""
+    """Принимает ID, имя или cloud_id профиля, возвращает реальный ID из /list.
+    Имя сопоставляем терпимо: точный ID/cloud_id → точное имя (без учёта пробелов/
+    регистра) → базовое имя (без дубль-индекса «Имя 2»)."""
     profiles = list_profiles()
     ref = str(profile_ref)
+    nref, bref = norm_name(ref), base_name(ref)
+    base_hit = None
     for p in profiles:
         if not isinstance(p, dict):
             continue
-        if ref in (str(p.get("id")), str(p.get("name")), str(p.get("cloud_id"))):
+        if ref in (str(p.get("id")), str(p.get("cloud_id"))):
             return str(p.get("id"))
+        if norm_name(p.get("name")) == nref:       # точное имя (норм. пробелы/регистр)
+            return str(p.get("id"))
+        if base_hit is None and base_name(p.get("name")) == bref:
+            base_hit = str(p.get("id"))            # запасной: совпало базовое имя
+    if base_hit:
+        return base_hit
     examples = ", ".join(
         f"{p.get('name')}={p.get('id')}" for p in profiles[:5] if isinstance(p, dict)
     )

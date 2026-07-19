@@ -130,6 +130,36 @@ def test_resolve_miss_raises(monkeypatch):
         u.resolve_profile_id("does-not-exist")
 
 
+def test_norm_and_base_name():
+    assert u.norm_name("  9.2.1   Илья  ") == "9.2.1 илья"
+    assert u.base_name("9.2.1 Илья Игоревич 2") == "9.2.1 илья игоревич"
+    assert u.base_name("9.2.1 Илья Игоревич (3)") == "9.2.1 илья игоревич"
+    assert u.base_name("9.2.1 Илья Игоревич2") == "9.2.1 илья игоревич"   # прилипшая цифра
+    assert u.base_name("vk-79990000000") == "vk-79990000000"              # телефон не режем
+
+
+def _patch_one(monkeypatch, name):
+    monkeypatch.setattr(u, "_get", lambda path: {"data": {"PID": {"name": name}}}
+                        if path == "/list" else {"data": {}})
+
+
+def test_resolve_tolerates_extra_spaces(monkeypatch):
+    _patch_one(monkeypatch, "9.2.1 Илья Игоревич")
+    assert u.resolve_profile_id("  9.2.1   Илья  Игоревич ") == "PID"
+
+
+def test_resolve_tolerates_dup_suffix_on_profile(monkeypatch):
+    _patch_one(monkeypatch, "9.2.1 Илья Игоревич 2")   # у профиля хвостовой индекс
+    assert u.resolve_profile_id("9.2.1 Илья Игоревич") == "PID"
+
+
+def test_resolve_prefers_exact_over_base(monkeypatch):
+    monkeypatch.setattr(u, "_get", lambda path: {"data": {
+        "A": {"name": "9.2.1 Илья Игоревич 2"},
+        "B": {"name": "9.2.1 Илья Игоревич"}}} if path == "/list" else {"data": {}})
+    assert u.resolve_profile_id("9.2.1 Илья Игоревич") == "B"   # точное важнее базового
+
+
 # --- get_profile / find_by_name / папки ---------------------------------------
 
 def test_get_profile(monkeypatch):
