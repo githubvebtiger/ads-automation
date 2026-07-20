@@ -26,6 +26,7 @@ import undetectable
 import webauth
 
 WEBAPP_DIR = Path(__file__).parent / "webapp"
+LOGS_DIR = Path(__file__).parent / "logs"     # скриншоты/дампы входа (logs/<имя>_XX_*.png)
 INIT_MAX_AGE = int(os.environ.get("VK_WEBAPP_INIT_MAX_AGE", "86400"))
 # Срок жизни ссылки-автологина из бота (короткий: ссылка одноразовая по смыслу).
 LINK_MAX_AGE = int(os.environ.get("VK_WEBAPP_LINK_MAX_AGE", "300"))
@@ -398,6 +399,39 @@ def api_account_log(name: str = "", u: dict = Depends(require("admin", "issuer")
         if it.get("kind") == "status":
             it["label"] = bot.status_label(it.get("detail"))
     return {"name": name, "items": items}
+
+
+@app.get("/api/account_shots")
+def api_account_shots(name: str = "", u: dict = Depends(require("admin", "issuer"))):
+    """Скриншоты входа этого аккаунта (logs/<имя>_XX_*.png), новые сверху. Только имена
+    файлов — сама картинка отдаётся /api/shot. Пусто, если папки/файлов нет."""
+    name = (name or "").strip()
+    if not name or not LOGS_DIR.exists():
+        return {"shots": []}
+    shots = []
+    prefix = name + "_"
+    try:
+        for f in LOGS_DIR.iterdir():
+            if f.is_file() and f.name.startswith(prefix) and f.name.lower().endswith(".png"):
+                shots.append({"file": f.name, "ts": int(f.stat().st_mtime),
+                              "step": f.name[len(prefix):-4].replace("_", " ")})
+    except Exception:
+        return {"shots": []}
+    shots.sort(key=lambda s: s["ts"], reverse=True)
+    return {"shots": shots}
+
+
+@app.get("/api/shot")
+def api_shot(file: str = "", u: dict = Depends(require("admin", "issuer"))):
+    """Отдаёт один PNG-скриншот из logs/. Защита от обхода пути: берём только basename,
+    разрешаем лишь *.png внутри LOGS_DIR."""
+    base = os.path.basename((file or "").strip())        # срезаем любые каталоги/..
+    if not base.lower().endswith(".png"):
+        raise HTTPException(status_code=400, detail="Только .png")
+    path = (LOGS_DIR / base).resolve()
+    if path.parent != LOGS_DIR.resolve() or not path.is_file():
+        raise HTTPException(status_code=404, detail="Скриншот не найден")
+    return FileResponse(str(path), media_type="image/png")
 
 
 @app.get("/api/replacements")

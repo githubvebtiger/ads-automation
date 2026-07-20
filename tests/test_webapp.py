@@ -402,6 +402,25 @@ def test_retry_only_problem_status(client):
     assert acc["status"] == "created" and (acc["attempts"] or 0) == 0
 
 
+def test_account_shots_and_serve(client, monkeypatch, tmp_path):
+    import webapp
+    monkeypatch.setattr(webapp, "LOGS_DIR", tmp_path)
+    (tmp_path / "1.1.1 Иван_03_after_login.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (tmp_path / "1.1.1 Иван_03_after_login_dom.txt").write_text("dom")   # не png — не в списке
+    (tmp_path / "другой_01.png").write_bytes(b"x")                        # другой аккаунт
+    with db.connect() as c:
+        db.set_role(c, "555", "issuer")
+    h = _hdr({"id": 555})
+    shots = client.get("/api/account_shots?name=1.1.1 Иван", headers=h).json()["shots"]
+    assert len(shots) == 1 and shots[0]["file"] == "1.1.1 Иван_03_after_login.png"
+    assert shots[0]["step"] == "03 after login"
+    r = client.get("/api/shot?file=1.1.1 Иван_03_after_login.png", headers=h)
+    assert r.status_code == 200 and r.headers["content-type"].startswith("image/png")
+    # обход пути и не-png заблокированы
+    assert client.get("/api/shot?file=../webapp.py", headers=h).status_code == 400
+    assert client.get("/api/shot?file=нет.png", headers=h).status_code == 404
+
+
 def test_pause_and_resume(client):
     with db.connect() as c:
         db.set_role(c, "777", "issuer")
