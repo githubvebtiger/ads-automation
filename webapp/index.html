@@ -334,7 +334,7 @@ function drawDetBody(p,tickets){
 // подпись папки под именем: 🗂 Имя папки (имя впереди). guess=true — жёлтым «проверить»
 function fldChip(name, guess){ return '<span style="color:'+(guess?"#a86a12":"var(--muted)")+'">🗂 '+esc(name)+(guess?' · проверить':'')+'</span>'; }
 // одинаковая иконка-кнопка второстепенного действия строки (name уже экранирован)
-function iconAct(name, act, glyph, title, danger){ return '<button class="btn sm'+(danger?" dgr":"")+'" data-act="'+act+'" data-name="'+name+'" title="'+title+'" style="width:34px;height:34px;padding:0;display:inline-flex;align-items:center;justify-content:center;font-size:15px;line-height:1;color:var(--faint)">'+glyph+'</button>'; }
+function iconAct(name, act, glyph, title, danger, disabled){ return '<button class="btn sm'+(danger&&!disabled?" dgr":"")+'"'+(disabled?' disabled':' data-act="'+act+'" data-name="'+name+'"')+' title="'+title+'" style="width:34px;height:34px;padding:0;display:inline-flex;align-items:center;justify-content:center;font-size:15px;line-height:1;color:var(--faint)'+(disabled?';opacity:.4;cursor:default':'')+'">'+glyph+'</button>'; }
 function detRow(a){
   const b=bucket(a), editable=(b==="waiting"||b==="problem"||b==="progress");
   let cred;
@@ -369,14 +369,18 @@ function detRow(a){
   else if(b==="waiting") act='<button class="btn sm pri" data-give="'+nm+'" style="padding:7px 16px">Выдать</button> '+delIc;
   else if(b==="problem") act='<button class="btn sm pri" data-give="'+nm+'" style="padding:7px 14px">Заменить</button> '+retryIc+stopIc+delIc;
   else if(b==="progress") act='<button class="btn sm" data-give="'+nm+'" style="padding:7px 14px">Заменить</button> '+stopIc+delIc;
-  else if(b==="ready") act='<button class="btn sm" data-copy="'+esc((a.login||"")+":"+(a.password||""))+'" title="Скопировать логин:пароль" style="padding:7px 13px">Копир.</button> '+delIc;
+  else if(b==="ready") act='<button class="btn sm" data-copy="'+esc((a.login||"")+":"+(a.password||""))+'" title="Скопировать логин:пароль" style="padding:7px 13px">Копир.</button> '+iconAct(nm,"del","✕","Аккаунт выдан — удаление недоступно",true,true);
   else act=delIc;
   // папку показываем сразу из основного ответа: живая облачная папка → иначе целевая из БД.
   // формат единый: 🗂 Имя папки (имя папки впереди, без «облако»)
   const fldtxt=a.cloud_folder?fldChip(a.cloud_folder):(a.folder?fldChip(a.folder,a.folder_guess):'');
+  const fLabel=(a.cloud_folder||a.folder)?'сменить':'в папку…';
+  // выдан (готов) → смена папки недоступна (серым, без клика); иначе кликабельная ссылка
+  const fassign=(b==="ready")?'<span style="font-size:11px;color:#c9c9d0" title="Аккаунт выдан — смена папки недоступна">'+fLabel+'</span>'
+    :'<span class="lnk fassign" data-assign="'+esc(a.name)+'" style="font-size:11px">'+fLabel+'</span>';
   return '<div class="drow" style="display:grid;grid-template-columns:1.05fr 0.6fr 2.35fr 236px;gap:14px;align-items:start;padding:10px 24px;border-bottom:1px solid var(--line2)">'+
     '<div style="min-width:0"><div class="lnk" data-log="'+esc(a.name)+'" title="Открыть лог аккаунта" style="font-size:13px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer">'+esc(a.name)+'</div>'+
-      '<div data-fld="'+esc(a.name)+'" style="font-size:11px;margin-top:2px;display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span class="fldtxt" style="color:var(--faint)">'+fldtxt+'</span><span class="lnk fassign" data-assign="'+esc(a.name)+'" style="font-size:11px">'+((a.cloud_folder||a.folder)?'сменить':'в папку…')+'</span></div></div>'+
+      '<div data-fld="'+esc(a.name)+'" style="font-size:11px;margin-top:2px;display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span class="fldtxt" style="color:var(--faint)">'+fldtxt+'</span>'+fassign+'</div></div>'+
     '<div>'+stChip(a)+(b==="progress"&&a.updated_at?'<div style="font-size:11px;color:var(--faint);margin-top:3px">'+esc(ago(a.updated_at))+' в работе</div>':"")+'</div>'+
     credCell+
     '<div style="display:flex;justify-content:flex-end;gap:6px;align-items:center">'+act+'</div></div>';
