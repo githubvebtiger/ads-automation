@@ -605,17 +605,19 @@ function openAccountLog(name){
   }).catch(e=>{ const b=o.querySelector("#logbody"); if(b) b.innerHTML='<div class="empty">'+esc(e.message)+'</div>'; });
 }
 function logRow(e){
-  const st=e.detail||"";
-  const dot=e.kind==="status" ? (STATUS_STYLE[st]?STATUS_STYLE[st].dot:(st.indexOf("error")===0?"#e35555":"#9b9ba6")) : "#9b9ba6";
+  const st=e.detail||"", isErr=e.kind==="status"&&st.indexOf("error")===0;
+  const dot=e.kind==="status" ? (STATUS_STYLE[st]?STATUS_STYLE[st].dot:(isErr?"#e35555":"#9b9ba6")) : "#9b9ba6";
   const text=e.kind==="status" ? (e.label||st)
     : e.kind==="request" ? ("заявка создана"+(e.detail?" ("+e.detail+")":""))
     : e.kind==="fulfilled" ? ("выданы креды"+(e.detail?" · "+e.detail:""))
     : e.kind==="cancelled" ? "заявка отменена"
     : e.kind==="deleted" ? "заявка удалена"
     : (e.detail||e.kind);
+  // для ошибок показываем САМ текст ошибки (error: Тип: сообщение) — чтобы понять причину
+  const extra=isErr?'<div class="mono" style="font-size:11px;color:#c23b3b;margin-top:2px;word-break:break-all">'+esc(st)+'</div>':'';
   return '<div style="display:flex;gap:12px;padding:10px 22px;border-bottom:1px solid var(--line2)">'+
     '<span style="width:8px;height:8px;border-radius:50%;background:'+dot+';flex:none;margin-top:5px"></span>'+
-    '<div style="min-width:0"><div style="font-size:13px;font-weight:600">'+esc(text)+'</div>'+
+    '<div style="min-width:0"><div style="font-size:13px;font-weight:600">'+esc(text)+'</div>'+extra+
     '<div style="font-size:11.5px;color:var(--muted);margin-top:1px">'+esc(fmtTs(e.ts))+'</div></div></div>';
 }
 // легенда статусов
