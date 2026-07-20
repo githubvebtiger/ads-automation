@@ -324,8 +324,8 @@ function drawDetBody(p,tickets){
     try{ const r=await api("/api/request/delete",{method:"POST",body:JSON.stringify({names:names()})}); toast("Удалено/отменено: "+(r.deleted.length+r.cancelled.length)); SELTICKET=""; refresh(); }catch(e){ toast(e.message); } };
   const mb=box.querySelector("#moreBtn"); if(mb) mb.onclick=()=>{ const menu=[
     {label:"Все в папку… ("+items.length+")", icon:"📁", onClick:allFolder},
-    {label:"Остановить входы всем", icon:"⏹", onClick:allStop} ];
-    if(ME.role==="admin") menu.push({label:"Удалить заявку", icon:"🗑", danger:true, onClick:delTicket});
+    {label:"Остановить входы всем", icon:"⏹", onClick:allStop},
+    {label:"Удалить заявку", icon:"🗑", danger:true, onClick:delTicket} ];
     openMenu(mb, menu); };
   wireDetRows(box);
   wireDrafts(box);
