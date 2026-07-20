@@ -417,7 +417,7 @@ def api_account_shots(name: str = "", u: dict = Depends(require("admin", "issuer
                               "step": f.name[len(prefix):-4].replace("_", " ")})
     except Exception:
         return {"shots": []}
-    shots.sort(key=lambda s: s["ts"], reverse=True)
+    shots.sort(key=lambda s: s["file"])   # по номеру шага: 01 → 01b → 03 → 05
     return {"shots": shots}
 
 

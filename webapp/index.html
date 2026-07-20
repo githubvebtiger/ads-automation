@@ -609,12 +609,9 @@ function openAccountLog(name){
   ]).then(([d,sd])=>{
     const items=d.items||[], shots=(sd&&sd.shots)||[];
     if(!items.length){ body.innerHTML='<div class="empty">Событий пока нет.</div>'; return; }
-    // привязываем каждый скрин к ближайшему по времени статусу (окно 30 мин)
-    const attach={};
-    items.forEach((e,i)=>{ if(e.kind==="status"){ e._i=i; } });
-    shots.forEach(s=>{ let best=-1,bd=1e18;
-      items.forEach((e,i)=>{ if(e.kind!=="status") return; const t=Date.parse(e.ts)/1000; const dd=Math.abs(t-s.ts); if(dd<bd){ bd=dd; best=i; } });
-      if(best>=0 && bd<1800){ (attach[best]=attach[best]||[]).push(s); } });
+    // скрины — это ШАГИ последней попытки входа; вешаем их набором на самый свежий статус
+    const firstStatus=items.findIndex(e=>e.kind==="status");
+    const attach={}; if(firstStatus>=0 && shots.length) attach[firstStatus]=shots;
     body.innerHTML=items.map((e,i)=>logRow(e,attach[i])).join("");
     body.querySelectorAll("[data-shot]").forEach(b=>b.onclick=()=>openShot(b.dataset.shot, name+" · "+b.dataset.cap));
   }).catch(e=>{ body.innerHTML='<div class="empty">'+esc(e.message)+'</div>'; });
@@ -640,8 +637,8 @@ function logRow(e, shots){
     : (e.detail||e.kind);
   // для ошибок показываем САМ текст ошибки (error: Тип: сообщение) — чтобы понять причину
   const extra=isErr?'<div class="mono" style="font-size:11px;color:#c23b3b;margin-top:2px;word-break:break-all">'+esc(st)+'</div>':'';
-  // скриншоты этого шага — чипы (картинка грузится только по клику)
-  const shotsHtml=(shots&&shots.length)?'<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:7px">'+shots.map(s=>'<button class="btn sm" data-shot="'+esc(s.file)+'" data-cap="'+esc(s.step)+'" style="font-size:11px;padding:4px 8px">🖼 '+esc(s.step)+'</button>').join("")+'</div>':'';
+  // скриншоты последней попытки входа (шаги 01→05) — чипы; картинка грузится по клику
+  const shotsHtml=(shots&&shots.length)?'<div style="margin-top:7px"><div style="font-size:10px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin-bottom:5px">Шаги входа</div><div style="display:flex;flex-wrap:wrap;gap:6px">'+shots.map(s=>'<button class="btn sm" data-shot="'+esc(s.file)+'" data-cap="'+esc(s.step)+'" style="font-size:11px;padding:4px 8px">🖼 '+esc(s.step)+'</button>').join("")+'</div></div>':'';
   return '<div style="display:flex;gap:12px;padding:10px 22px;border-bottom:1px solid var(--line2)">'+
     '<span style="width:8px;height:8px;border-radius:50%;background:'+dot+';flex:none;margin-top:5px"></span>'+
     '<div style="min-width:0"><div style="font-size:13px;font-weight:600">'+esc(text)+'</div>'+extra+
