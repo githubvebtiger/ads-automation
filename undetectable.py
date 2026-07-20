@@ -154,12 +154,54 @@ def _folder_of(p: dict) -> str:
     return (p.get("cloud_group") or p.get("folder") or "")
 
 
+def _names_from_payload(data) -> list[str]:
+    """Достаёт имена групп/папок из ответа /groupslist|/folderslist, терпимо к форме:
+    список строк, список словарей {name/title}, или словарь id→(имя/объект)."""
+    out: list[str] = []
+    if isinstance(data, dict):
+        for k in ("groups", "folders", "data", "list", "items"):
+            if isinstance(data.get(k), list):
+                data = data[k]
+                break
+        else:
+            for v in data.values():
+                if isinstance(v, dict) and v.get("name"):
+                    out.append(str(v["name"]))
+                elif isinstance(v, str):
+                    out.append(v)
+            return out
+    if isinstance(data, list):
+        for it in data:
+            if isinstance(it, dict):
+                n = it.get("name") or it.get("title") or it.get("group")
+                if n:
+                    out.append(str(n))
+            elif isinstance(it, str):
+                out.append(it)
+    return out
+
+
+def list_group_names() -> list[str]:
+    """Все облачные группы/папки из антика (включая ПУСТЫЕ) через /groupslist и
+    /folderslist. Пусто, если эндпоинты недоступны — тогда сработает фолбэк из /list."""
+    names: list[str] = []
+    for path in ("/groupslist", "/folderslist"):
+        try:
+            names += _names_from_payload(_get(path).get("data"))
+        except Exception:
+            pass
+    return names
+
+
 def list_folders() -> dict[str, int]:
-    """Облачные папки (группы) и число профилей в них. Отдельного API нет —
-    собираем из /list по полю cloud_group. Ключ "" означает «без группы».
-    """
+    """Облачные папки (группы) и число профилей в них. Берём реальный список из
+    /groupslist|/folderslist (чтобы показывались и ПУСТЫЕ, только что созданные
+    папки), и добавляем счётчики по профилям из /list. Ключ "" — «без группы»."""
     folders: dict[str, int] = {}
-    for p in list_profiles():
+    for name in list_group_names():          # реальные папки, включая пустые
+        if name:
+            folders.setdefault(name, 0)
+    for p in list_profiles():                # + число профилей в каждой
         if isinstance(p, dict):
             name = _folder_of(p)
             folders[name] = folders.get(name, 0) + 1

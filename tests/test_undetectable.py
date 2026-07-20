@@ -88,6 +88,38 @@ def test_list_profiles_injects_id_from_key(monkeypatch):
     assert {p["name"] for p in profs} == {"alpha", "beta"}
 
 
+def test_names_from_payload_shapes():
+    assert u._names_from_payload([{"name": "A"}, "B"]) == ["A", "B"]
+    assert u._names_from_payload({"groups": [{"name": "A"}]}) == ["A"]
+    assert sorted(u._names_from_payload({"1": {"name": "A"}, "2": "B"})) == ["A", "B"]
+    assert u._names_from_payload(None) == []
+
+
+def test_list_folders_includes_empty_groups(monkeypatch):
+    def fake_get(path, params=None):
+        if path == "/groupslist":
+            return {"data": [{"name": "Пустая"}, {"name": "Фред"}]}
+        if path == "/folderslist":
+            return {"data": []}
+        if path == "/list":
+            return {"data": {"P1": {"name": "a", "cloud_group": "Фред"}}}
+        return {"data": {}}
+    monkeypatch.setattr(u, "_get", fake_get)
+    f = u.list_folders()
+    assert f.get("Пустая") == 0     # только что созданная пустая папка — показана
+    assert f.get("Фред") == 1       # непустая — со счётчиком профилей
+
+
+def test_list_folders_degrades_without_group_endpoint(monkeypatch):
+    # /groupslist недоступен → фолбэк на папки из профилей (как раньше)
+    def fake_get(path, params=None):
+        if path == "/list":
+            return {"data": {"P1": {"name": "a", "cloud_group": "Фред"}}}
+        raise u.UndetectableError("нет эндпоинта")
+    monkeypatch.setattr(u, "_get", fake_get)
+    assert u.list_folders().get("Фред") == 1
+
+
 def test_started_profiles(monkeypatch):
     _patch_list(monkeypatch)
     started = u.started_profiles()
