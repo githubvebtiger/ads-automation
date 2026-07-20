@@ -73,6 +73,7 @@
 const tg = window.Telegram && window.Telegram.WebApp;
 let ME=null, SECTION="employees", ACC=[], PERSON=null;
 const PXCACHE={};   // имя аккаунта → прокси с профиля (чтобы не мигало «проверяю…» при перерисовке)
+let DETMENU={};     // имя аккаунта → пункты меню «⋯» строки (Повтор/Стоп/Удалить)
 let EMPQ="", ITAB="all", IQ="", SELTICKET="";          // выбранная заявка (тикет)
 let ACCTAB="all", ACCQ="", ASEL=new Set();
 let CACHE={accounts:null, at:0}, ROSTER=null, FOLDERS=null, POLL=null;
@@ -305,7 +306,7 @@ function drawDetBody(p,tickets){
     return okT && (!iq || (a.name||"").toLowerCase().includes(iq)); });
   vis.sort((a,b)=>GORDER[bucket(a)]-GORDER[bucket(b)] || natCmp(a.name,b.name));
   const headRow='<div style="display:grid;grid-template-columns:1.2fr 0.7fr 2.0fr 230px;gap:14px;padding:11px 24px;background:#fafafb;border-bottom:1px solid var(--line);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);position:sticky;top:0;z-index:2"><div>аккаунт</div><div>статус</div><div>логин : пароль&nbsp;&nbsp;·&nbsp;&nbsp;прокси</div><div></div></div>';
-  let body="", lastG=null;
+  let body="", lastG=null; DETMENU={};
   vis.forEach(a=>{ const g=bucket(a);
     if(g!==lastG){ body+='<div style="padding:8px 24px;background:var(--soft);font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:#9b9797;border-bottom:1px solid var(--accent-bg)">'+GRP[g]+'</div>'; lastG=g; }
     body+=detRow(a); });
@@ -352,14 +353,19 @@ function detRow(a){
   else px=shownPx?'<span class="mono" style="font-size:11px;color:#a0a0aa;word-break:break-all">'+esc(shownPx)+'</span>'+guessHint:'<span class="mono" data-pxlive="'+esc(a.name)+'" style="font-size:11px;color:#c9c9d0;word-break:break-all">проверяю…</span>';
   const credCell='<div style="min-width:0;display:flex;gap:10px;align-items:flex-start;flex-wrap:wrap"><div style="flex:1;min-width:150px">'+cred+'</div><div style="flex:1;min-width:150px">'+px+'</div></div>';
   const paused=a.status==="paused";
-  // «Стоп» — прекратить попытки входа/пересоздания (в работе и проблемных)
-  const stopBtn='<button class="btn sm ghost" data-stop="'+esc(a.name)+'" title="Остановить попытки входа" style="padding:7px 11px;border:1px solid var(--line);color:var(--faint)">Стоп</button>';
-  let act="";
-  if(paused) act='<button class="btn sm pri" data-resume="'+esc(a.name)+'" title="Вернуть в очередь на вход">Продолжить</button> <button class="btn sm" data-give="'+esc(a.name)+'" title="Пересоздать профиль">Заменить</button>';
-  else if(b==="waiting") act='<button class="btn sm pri" data-give="'+esc(a.name)+'" style="padding:7px 15px">Выдать</button> <button class="btn sm dgr" data-del="'+esc(a.name)+'" title="Удалить заявку" style="width:34px;height:34px;padding:0;display:inline-flex;align-items:center;justify-content:center;font-size:16px;line-height:1;color:var(--muted)">✕</button>';
-  else if(b==="problem") act='<button class="btn sm pri" data-give="'+esc(a.name)+'">Заменить</button> <button class="btn sm" data-retry="'+esc(a.name)+'">Повтор</button> '+stopBtn;
-  else if(b==="progress") act='<button class="btn sm" data-give="'+esc(a.name)+'">Заменить</button> '+stopBtn;
-  else if(b==="ready") act='<a class="lnk" data-copy="'+esc((a.login||"")+":"+(a.password||""))+'" style="font-size:12px;color:var(--muted)">копир.</a>';
+  // второстепенные действия строки — в меню «⋯» (Удалить есть у всех: и админ, и выдающий)
+  const DEL={label:"Удалить из заявки",icon:"🗑",act:"del",danger:true};
+  const RETRY={label:"Повторить вход",icon:"↻",act:"retry"};
+  const STOP={label:"Остановить вход",icon:"⏹",act:"stop"};
+  let act="", menu=[];
+  if(paused){ act='<button class="btn sm pri" data-resume="'+esc(a.name)+'" title="Вернуть в очередь на вход">Продолжить</button> <button class="btn sm" data-give="'+esc(a.name)+'" title="Пересоздать профиль">Заменить</button>'; menu=[DEL]; }
+  else if(b==="waiting"){ act='<button class="btn sm pri" data-give="'+esc(a.name)+'" style="padding:7px 15px">Выдать</button>'; menu=[DEL]; }
+  else if(b==="problem"){ act='<button class="btn sm pri" data-give="'+esc(a.name)+'">Заменить</button>'; menu=[RETRY,STOP,DEL]; }
+  else if(b==="progress"){ act='<button class="btn sm" data-give="'+esc(a.name)+'">Заменить</button>'; menu=[STOP,DEL]; }
+  else if(b==="ready"){ act='<a class="lnk" data-copy="'+esc((a.login||"")+":"+(a.password||""))+'" style="font-size:12px;color:var(--muted)">копир.</a>'; menu=[DEL]; }
+  else menu=[DEL];
+  DETMENU[a.name]=menu;
+  if(menu.length) act+=' <button class="btn sm ghost" data-rmenu="'+esc(a.name)+'" title="Ещё" style="width:32px;height:32px;padding:0;display:inline-flex;align-items:center;justify-content:center;font-size:18px;line-height:1;color:var(--muted)">⋯</button>';
   // папку показываем сразу из основного ответа: живая облачная папка → иначе целевая из БД.
   // формат единый: 🗂 Имя папки (имя папки впереди, без «облако»)
   const fldtxt=a.cloud_folder?fldChip(a.cloud_folder):(a.folder?fldChip(a.folder,a.folder_guess):'');
@@ -419,15 +425,19 @@ async function issueItems(items){
   try{ const res=await api("/api/replace",{method:"POST",body:JSON.stringify({items})});
   toast("В очередь на замену: "+res.done.length+(res.bad.length?", пропущено: "+res.bad.length:"")); refresh(); }catch(e){ toast(e.message); } }
 function cssq(s){ return String(s).replace(/["\\]/g,"\\$&"); }
+async function doRetry(name){ try{ const r=await api("/api/retry",{method:"POST",body:JSON.stringify({names:[name]})}); toast(r.retried.length?"Повтор запущен":"Нечего повторять"); refresh(); }catch(e){ toast(e.message); } }
+async function doStop(name){ if(!await confirmModal({danger:true,title:"Остановить вход?",okText:"Остановить",message:"Попытки входа и авто-повтор для «"+esc(name)+"» будут остановлены. Вернуть — «Продолжить»."})) return;
+  try{ const r=await api("/api/pause",{method:"POST",body:JSON.stringify({names:[name]})}); toast(r.paused.length?"Остановлен":"Уже завершён — останавливать нечего"); refresh(); }catch(e){ toast(e.message); } }
+async function doDel(name){ if(!await confirmModal({danger:true,icon:"🗑",title:"Удалить аккаунт из заявки?",okText:"Удалить",message:"«"+esc(name)+"» будет снят с доски заявки (аккаунт и профиль остаются в «Аккаунтах»)."})) return;
+  try{ const r=await api("/api/request/delete",{method:"POST",body:JSON.stringify({names:[name]})}); toast((r.deleted.length+r.cancelled.length)?"Удалён из заявки":"Не удалось"); refresh(); }catch(e){ toast(e.message); } }
+const ROWACT={retry:doRetry, stop:doStop, del:doDel};
 function wireDetRows(box){
   box.querySelectorAll("[data-give]").forEach(b=>b.onclick=async()=>{ const inp=document.querySelector('.cr[data-name="'+cssq(b.dataset.give)+'"]');
     const cr=inp&&parseCred(inp.value); if(!cr) return toast("Впишите логин:пароль"); b.disabled=true; try{ await issueItems([{name:b.dataset.give,login:cr.login,password:cr.password}]); } finally { b.disabled=false; } });
-  box.querySelectorAll("[data-retry]").forEach(b=>b.onclick=async()=>{ b.disabled=true; try{ const r=await api("/api/retry",{method:"POST",body:JSON.stringify({names:[b.dataset.retry]})}); toast(r.retried.length?"Повтор запущен":"Нечего повторять"); refresh(); }catch(e){ toast(e.message); b.disabled=false; } });
-  box.querySelectorAll("[data-del]").forEach(b=>b.onclick=async()=>{ if(!await confirmModal({danger:true,icon:"🗑",title:"Удалить заявку?",okText:"Удалить",message:"Заявка «"+esc(b.dataset.del)+"» будет снята с доски."})) return; b.disabled=true; try{ const r=await api("/api/request/delete",{method:"POST",body:JSON.stringify({names:[b.dataset.del]})}); toast((r.deleted.length+r.cancelled.length)?"Заявка удалена":"Не удалось"); refresh(); }catch(e){ toast(e.message); b.disabled=false; } });
+  box.querySelectorAll("[data-rmenu]").forEach(b=>b.onclick=()=>{ const spec=DETMENU[b.dataset.rmenu]||[];
+    openMenu(b, spec.map(s=>({label:s.label, icon:s.icon, danger:s.danger, onClick:()=>ROWACT[s.act](b.dataset.rmenu)}))); });
   box.querySelectorAll("[data-copy]").forEach(b=>b.onclick=()=>{ try{ navigator.clipboard.writeText(b.dataset.copy); }catch(e){} toast("Скопировано"); });
   box.querySelectorAll("[data-log]").forEach(b=>b.onclick=()=>openAccountLog(b.dataset.log));
-  box.querySelectorAll("[data-stop]").forEach(b=>b.onclick=async()=>{ if(!await confirmModal({danger:true,title:"Остановить вход?",okText:"Остановить",message:"Попытки входа и авто-повтор для «"+esc(b.dataset.stop)+"» будут остановлены. Вернуть — «Продолжить»."})) return; b.disabled=true;
-    try{ const r=await api("/api/pause",{method:"POST",body:JSON.stringify({names:[b.dataset.stop]})}); toast(r.paused.length?"Остановлен":"Уже завершён — останавливать нечего"); refresh(); }catch(e){ toast(e.message); b.disabled=false; } });
   box.querySelectorAll("[data-resume]").forEach(b=>b.onclick=async()=>{ b.disabled=true;
     try{ const r=await api("/api/resume",{method:"POST",body:JSON.stringify({names:[b.dataset.resume]})}); toast(r.resumed.length?"Возвращён в очередь":"Не удалось"); refresh(); }catch(e){ toast(e.message); b.disabled=false; } });
   // «в папку…» — всегда доступна (работает и для «нет профиля»: выбор ляжет в БД)
