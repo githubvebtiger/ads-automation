@@ -396,6 +396,7 @@ STATUS_LABELS = {
     "needs_2fa": "📲 нужен код из SMS",
     "captcha": "🧩 капча",
     "no_account": "🚫 аккаунт не найден",
+    "wrong_password": "🔑 неверный пароль",
     "bad_proxy": "🔌 прокси не работает",
     "flood_control": "⏳ лимит VK, ждёт",
     "failed": "❌ не вышло",
@@ -417,7 +418,8 @@ def _status_class(status: str | None) -> str:
     s = status or ""
     if s in ("logged_in", "already_logged_in"):
         return "ok"
-    if (s in ("failed", "captcha", "needs_2fa", "no_account", "bad_proxy", "paused")
+    if (s in ("failed", "captcha", "needs_2fa", "no_account", "wrong_password",
+              "bad_proxy", "paused")
             or s.startswith("error")):
         return "problem"        # needs_2fa/captcha/paused ждут ручного действия — это «проблема», не «ждёт»
     if s in ("deleted", "cancelled"):

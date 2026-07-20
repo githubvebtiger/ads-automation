@@ -47,6 +47,7 @@ RESULT_MESSAGES = {
     VkLoginResult.FLOOD: "⏳ VK ограничил частые попытки входа (flood control) — подожди и повтори позже",
     VkLoginResult.CAPTCHA: "🧩 VK показал капчу — в MVP не обрабатывается (смотри скриншоты в logs/)",
     VkLoginResult.NO_ACCOUNT: "🚫 VK не нашёл аккаунт (ушёл на регистрацию) — проверь логин/пароль",
+    VkLoginResult.WRONG_PASSWORD: "🔑 Неверный пароль VK ID — проверь креды аккаунта",
     "bad_proxy": "🔌 Прокси не отвечает — замени прокси",
     VkLoginResult.FAILED: "❌ Не удалось войти (смотри скриншоты в logs/)",
     # Батч-статус (не VkLoginResult): профиль не найден в Undetectable.

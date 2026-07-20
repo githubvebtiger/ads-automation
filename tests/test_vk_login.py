@@ -382,6 +382,20 @@ def test_ensure_registration_is_no_account(monkeypatch):
     assert v.ensure_logged_in(ctx_anon(), page, LOGIN, PWD) == v.VkLoginResult.NO_ACCOUNT
 
 
+def test_wait_auth_wrong_password():
+    page = FakePage(body="incorrect password")
+    assert v._wait_for_auth(page, ctx_anon()) == "wrong_password"
+
+
+def test_ensure_wrong_password(monkeypatch):
+    # после пароля VK ответил «Incorrect password» → отдельный статус, без авто-ретрая
+    monkeypatch.setattr(v, "_wait_for_next_step", lambda p, c: "password")
+    monkeypatch.setattr(v, "_wait_for_auth", lambda p, c: "wrong_password")
+    page = FakePage(visible={'input[name="login"]', 'input[name="password"]',
+                             'button[type="submit"]'})
+    assert v.ensure_logged_in(ctx_anon(), page, LOGIN, PWD) == v.VkLoginResult.WRONG_PASSWORD
+
+
 def test_wait_next_step_timeout():
     page = FakePage(body="")
     assert v._wait_for_next_step(page, ctx_anon(), attempts=2) == "timeout"
@@ -408,7 +422,8 @@ def test_wait_auth_2fa():
 
 
 def test_wait_auth_failed():
-    assert v._wait_for_auth(FakePage(body="wrong password"), ctx_anon(), attempts=2) == "failed"
+    # нейтральный экран без маркеров и без cookie → таймаут = failed
+    assert v._wait_for_auth(FakePage(body="загрузка…"), ctx_anon(), attempts=2) == "failed"
 
 
 # --- ensure_logged_in: ветки результата ---------------------------------------

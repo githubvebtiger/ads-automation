@@ -192,6 +192,13 @@ PASSWORD_METHOD_SELECTORS = [
     '[role="button"]:has-text("Пароль")',
     'text=Пароль',
 ]
+# Неверный пароль VK ID — не ретраим тем же паролем, просим поправить креды.
+WRONG_PW_MARKERS = (
+    "incorrect password",
+    "wrong password",
+    "неверный пароль",
+    "неправильный пароль",
+)
 FLOOD_MARKERS = (
     "flood control",
     "too many requests",
@@ -211,6 +218,7 @@ class VkLoginResult:
     FLOOD = "flood_control"        # VK временно ограничил частые попытки входа
     CAPTCHA = "captcha"            # VK показал капчу — в MVP не обрабатываем
     NO_ACCOUNT = "no_account"      # VK не нашёл аккаунт, ушёл на регистрацию (неверные креды)
+    WRONG_PASSWORD = "wrong_password"  # VK: «Incorrect password» — пароль не подошёл
     FAILED = "failed"
 
 
@@ -475,6 +483,8 @@ def _poll(page, context, attempts: int, interval_ms: int, check_password: bool,
             return "flood"
         if any(w in body for w in CAPTCHA_MARKERS):   # раньше 2fa: «код с картинки»
             return "captcha"
+        if any(w in body for w in WRONG_PW_MARKERS):   # «Incorrect password»
+            return "wrong_password"
         # экран доп. подтверждения (MAX/выбор способа) — раньше 2fa, т.к. его текст
         # содержит «confirmation». Обрабатываем сами (переключимся на пароль).
         if any(w in body for w in VERIFY_MARKERS):
@@ -641,6 +651,9 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = 
         return VkLoginResult.FLOOD
     if step == "captcha":
         return VkLoginResult.CAPTCHA
+    if step == "wrong_password":
+        shot("03_wrong_password")
+        return VkLoginResult.WRONG_PASSWORD
     if step == "registration":
         # VK не нашёл аккаунт и ушёл на создание нового — это НЕ вход.
         shot("03_registration")
@@ -669,5 +682,6 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = 
         "registration": VkLoginResult.NO_ACCOUNT,
         "2fa": VkLoginResult.NEEDS_2FA,
         "verify": VkLoginResult.NEEDS_2FA,   # доп. подтверждение после пароля — человеку
+        "wrong_password": VkLoginResult.WRONG_PASSWORD,
         "failed": VkLoginResult.FAILED,
     }[result]
