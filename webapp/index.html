@@ -73,7 +73,6 @@
 const tg = window.Telegram && window.Telegram.WebApp;
 let ME=null, SECTION="employees", ACC=[], PERSON=null;
 const PXCACHE={};   // имя аккаунта → прокси с профиля (чтобы не мигало «проверяю…» при перерисовке)
-let DETMENU={};     // имя аккаунта → пункты меню «⋯» строки (Повтор/Стоп/Удалить)
 let EMPQ="", ITAB="all", IQ="", SELTICKET="";          // выбранная заявка (тикет)
 let ACCTAB="all", ACCQ="", ASEL=new Set();
 let CACHE={accounts:null, at:0}, ROSTER=null, FOLDERS=null, POLL=null;
@@ -305,8 +304,8 @@ function drawDetBody(p,tickets){
   let vis=items.filter(a=>{ const okT= ITAB==="waiting"?a.status==="requested" : ITAB==="problem"?a.cls==="problem" : ITAB==="ready"?a.cls==="ok" : true;
     return okT && (!iq || (a.name||"").toLowerCase().includes(iq)); });
   vis.sort((a,b)=>GORDER[bucket(a)]-GORDER[bucket(b)] || natCmp(a.name,b.name));
-  const headRow='<div style="display:grid;grid-template-columns:1.2fr 0.7fr 2.0fr 230px;gap:14px;padding:11px 24px;background:#fafafb;border-bottom:1px solid var(--line);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);position:sticky;top:0;z-index:2"><div>аккаунт</div><div>статус</div><div>логин : пароль&nbsp;&nbsp;·&nbsp;&nbsp;прокси</div><div></div></div>';
-  let body="", lastG=null; DETMENU={};
+  const headRow='<div style="display:grid;grid-template-columns:1.2fr 0.7fr 2.0fr 236px;gap:14px;padding:11px 24px;background:#fafafb;border-bottom:1px solid var(--line);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);position:sticky;top:0;z-index:2"><div>аккаунт</div><div>статус</div><div>логин : пароль&nbsp;&nbsp;·&nbsp;&nbsp;прокси</div><div></div></div>';
+  let body="", lastG=null;
   vis.forEach(a=>{ const g=bucket(a);
     if(g!==lastG){ body+='<div style="padding:8px 24px;background:var(--soft);font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:#9b9797;border-bottom:1px solid var(--accent-bg)">'+GRP[g]+'</div>'; lastG=g; }
     body+=detRow(a); });
@@ -334,6 +333,8 @@ function drawDetBody(p,tickets){
 }
 // подпись папки под именем: 🗂 Имя папки (имя впереди). guess=true — жёлтым «проверить»
 function fldChip(name, guess){ return '<span style="color:'+(guess?"#a86a12":"var(--muted)")+'">🗂 '+esc(name)+(guess?' · проверить':'')+'</span>'; }
+// одинаковая иконка-кнопка второстепенного действия строки (name уже экранирован)
+function iconAct(name, act, glyph, title, danger){ return '<button class="btn sm'+(danger?" dgr":"")+'" data-act="'+act+'" data-name="'+name+'" title="'+title+'" style="width:34px;height:34px;padding:0;display:inline-flex;align-items:center;justify-content:center;font-size:15px;line-height:1;color:var(--faint)">'+glyph+'</button>'; }
 function detRow(a){
   const b=bucket(a), editable=(b==="waiting"||b==="problem"||b==="progress");
   let cred;
@@ -352,24 +353,22 @@ function detRow(a){
     px='<input class="f px" data-name="'+esc(a.name)+'" value="'+esc(shownPx)+'" placeholder="прокси — host:port:логин:пароль" style="width:100%;padding:8px 11px;font-family:var(--mono);font-size:11.5px;color:'+(a.proxy?"inherit":"#6b6b76")+';border-color:'+(a.proxy_guess?"#e6c17a":"#ececf1")+'">'+(a.proxy_guess?'<div style="font-size:10.5px;color:#a86a12;margin-top:2px">⚠ прокси из пачки — проверь</div>':'')+pxHint; }
   else px=shownPx?'<span class="mono" style="font-size:11px;color:#a0a0aa;word-break:break-all">'+esc(shownPx)+'</span>'+guessHint:'<span class="mono" data-pxlive="'+esc(a.name)+'" style="font-size:11px;color:#c9c9d0;word-break:break-all">проверяю…</span>';
   const credCell='<div style="min-width:0;display:flex;gap:10px;align-items:flex-start;flex-wrap:wrap"><div style="flex:1;min-width:150px">'+cred+'</div><div style="flex:1;min-width:150px">'+px+'</div></div>';
-  const paused=a.status==="paused";
-  // второстепенные действия строки — в меню «⋯» (Удалить есть у всех: и админ, и выдающий)
-  const DEL={label:"Удалить из заявки",icon:"🗑",act:"del",danger:true};
-  const RETRY={label:"Повторить вход",icon:"↻",act:"retry"};
-  const STOP={label:"Остановить вход",icon:"⏹",act:"stop"};
-  let act="", menu=[];
-  if(paused){ act='<button class="btn sm pri" data-resume="'+esc(a.name)+'" title="Вернуть в очередь на вход">Продолжить</button> <button class="btn sm" data-give="'+esc(a.name)+'" title="Пересоздать профиль">Заменить</button>'; menu=[DEL]; }
-  else if(b==="waiting"){ act='<button class="btn sm pri" data-give="'+esc(a.name)+'" style="padding:7px 15px">Выдать</button>'; menu=[DEL]; }
-  else if(b==="problem"){ act='<button class="btn sm pri" data-give="'+esc(a.name)+'">Заменить</button>'; menu=[RETRY,STOP,DEL]; }
-  else if(b==="progress"){ act='<button class="btn sm" data-give="'+esc(a.name)+'">Заменить</button>'; menu=[STOP,DEL]; }
-  else if(b==="ready"){ act='<a class="lnk" data-copy="'+esc((a.login||"")+":"+(a.password||""))+'" style="font-size:12px;color:var(--muted)">копир.</a>'; menu=[DEL]; }
-  else menu=[DEL];
-  DETMENU[a.name]=menu;
-  if(menu.length) act+=' <button class="btn sm ghost" data-rmenu="'+esc(a.name)+'" title="Ещё" style="width:32px;height:32px;padding:0;display:inline-flex;align-items:center;justify-content:center;font-size:18px;line-height:1;color:var(--muted)">⋯</button>';
+  const paused=a.status==="paused", nm=esc(a.name);
+  // второстепенные действия — одинаковые иконки-кнопки (Повтор/Стоп/Удалить), без «⋯»
+  const retryIc=iconAct(nm,"retry","↻","Повторить вход");
+  const stopIc=iconAct(nm,"stop","⏸","Остановить вход");
+  const delIc=iconAct(nm,"del","✕","Удалить из заявки",true);   // 🗑 у всех, admin+issuer
+  let act="";
+  if(paused) act='<button class="btn sm pri" data-give="'+nm+'" title="Пересоздать профиль" style="padding:7px 14px">Заменить</button> <button class="btn sm" data-resume="'+nm+'" title="Вернуть в очередь на вход">Продолжить</button> '+delIc;
+  else if(b==="waiting") act='<button class="btn sm pri" data-give="'+nm+'" style="padding:7px 16px">Выдать</button> '+delIc;
+  else if(b==="problem") act='<button class="btn sm pri" data-give="'+nm+'" style="padding:7px 14px">Заменить</button> '+retryIc+stopIc+delIc;
+  else if(b==="progress") act='<button class="btn sm" data-give="'+nm+'" style="padding:7px 14px">Заменить</button> '+stopIc+delIc;
+  else if(b==="ready") act='<button class="btn sm" data-copy="'+esc((a.login||"")+":"+(a.password||""))+'" title="Скопировать логин:пароль" style="padding:7px 13px">Копир.</button> '+delIc;
+  else act=delIc;
   // папку показываем сразу из основного ответа: живая облачная папка → иначе целевая из БД.
   // формат единый: 🗂 Имя папки (имя папки впереди, без «облако»)
   const fldtxt=a.cloud_folder?fldChip(a.cloud_folder):(a.folder?fldChip(a.folder,a.folder_guess):'');
-  return '<div class="drow" style="display:grid;grid-template-columns:1.2fr 0.7fr 2.0fr 230px;gap:14px;align-items:start;padding:10px 24px;border-bottom:1px solid var(--line2)">'+
+  return '<div class="drow" style="display:grid;grid-template-columns:1.2fr 0.7fr 2.0fr 236px;gap:14px;align-items:center;padding:10px 24px;border-bottom:1px solid var(--line2)">'+
     '<div style="min-width:0"><div class="lnk" data-log="'+esc(a.name)+'" title="Открыть лог аккаунта" style="font-size:13px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer">'+esc(a.name)+'</div>'+
       '<div data-fld="'+esc(a.name)+'" style="font-size:11px;margin-top:2px;display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span class="fldtxt" style="color:var(--faint)">'+fldtxt+'</span><span class="lnk fassign" data-assign="'+esc(a.name)+'" style="font-size:11px">'+((a.cloud_folder||a.folder)?'сменить':'в папку…')+'</span></div></div>'+
     '<div>'+stChip(a)+(b==="progress"&&a.updated_at?'<div style="font-size:11px;color:var(--faint);margin-top:3px">'+esc(ago(a.updated_at))+' в работе</div>':"")+'</div>'+
@@ -434,8 +433,7 @@ const ROWACT={retry:doRetry, stop:doStop, del:doDel};
 function wireDetRows(box){
   box.querySelectorAll("[data-give]").forEach(b=>b.onclick=async()=>{ const inp=document.querySelector('.cr[data-name="'+cssq(b.dataset.give)+'"]');
     const cr=inp&&parseCred(inp.value); if(!cr) return toast("Впишите логин:пароль"); b.disabled=true; try{ await issueItems([{name:b.dataset.give,login:cr.login,password:cr.password}]); } finally { b.disabled=false; } });
-  box.querySelectorAll("[data-rmenu]").forEach(b=>b.onclick=()=>{ const spec=DETMENU[b.dataset.rmenu]||[];
-    openMenu(b, spec.map(s=>({label:s.label, icon:s.icon, danger:s.danger, onClick:()=>ROWACT[s.act](b.dataset.rmenu)}))); });
+  box.querySelectorAll("[data-act]").forEach(b=>b.onclick=()=>ROWACT[b.dataset.act](b.dataset.name));
   box.querySelectorAll("[data-copy]").forEach(b=>b.onclick=()=>{ try{ navigator.clipboard.writeText(b.dataset.copy); }catch(e){} toast("Скопировано"); });
   box.querySelectorAll("[data-log]").forEach(b=>b.onclick=()=>openAccountLog(b.dataset.log));
   box.querySelectorAll("[data-resume]").forEach(b=>b.onclick=async()=>{ b.disabled=true;
