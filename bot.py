@@ -699,8 +699,9 @@ def _menu_markup(role: str | None):
     # «Открыть сайт» — автологин в обычном браузере (удобно на ПК/Desktop);
     # «Открыть приложение» — Mini App прямо в Telegram (удобно на телефоне).
     if WEBAPP_URL and role in ("admin", "issuer", "user"):   # сотрудник теперь тоже подаёт заявки на сайте
-        rows = [[KeyboardButton("🚀 Открыть приложение",
-                                web_app=WebAppInfo(url=WEBAPP_URL))]] + rows
+        if role != "user":      # сотруднику хватает «Открыть сайт» — Mini App его дублирует
+            rows = [[KeyboardButton("🚀 Открыть приложение",
+                                    web_app=WebAppInfo(url=WEBAPP_URL))]] + rows
         rows = [[BTN_SITE]] + rows
     return ReplyKeyboardMarkup(rows, resize_keyboard=True)
 
