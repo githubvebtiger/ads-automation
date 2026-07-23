@@ -892,21 +892,23 @@ async function showLogin(){ let cfg={}; try{ cfg=await (await fetch("/api/config
 // --- КАБИНЕТ СОТРУДНИКА (роль user): форма заявки + свои заявки со статусом --------
 async function userHome(){
   const logout=(tg&&tg.initData)?"":' · <a href="/auth/logout" class="lnk">выйти</a>';
+  const ini=((ME&&(ME.name||ME.username))||"?").replace(/[^0-9A-Za-zА-Яа-яЁё]/g,"").charAt(0).toUpperCase()||"?";
+  const lbl='font-size:12.5px;font-weight:600;color:var(--sub)';   // sentence-case подпись поля (стиль Dub/Literal)
   document.getElementById("root").innerHTML=
-    '<div style="max-width:600px;margin:0 auto;padding:22px 16px 60px">'+
-      '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:18px">'+
-        '<div><div style="font-size:20px;font-weight:700;letter-spacing:-.02em">Заявки на замену</div>'+
-          '<div style="font-size:12.5px;color:var(--muted);margin-top:2px">'+esc(meLabel())+logout+'</div></div>'+
-        '<div class="avatar" style="width:38px;height:38px">'+esc((meLabel()[0]||"?").toUpperCase())+'</div>'+
+    '<div style="max-width:560px;margin:0 auto;padding:28px 18px 64px">'+
+      '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:22px">'+
+        '<div><div style="font-size:22px;font-weight:700;letter-spacing:-.02em">Заявки на замену</div>'+
+          '<div style="font-size:12.5px;color:var(--muted);margin-top:3px">'+esc(meLabel())+logout+'</div></div>'+
+        '<div class="avatar" style="width:40px;height:40px">'+esc(ini)+'</div>'+
       '</div>'+
-      '<section style="background:#fff;border:1px solid var(--line);border-radius:14px;padding:18px 18px 16px;margin-bottom:22px">'+
-        '<div style="font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin-bottom:6px">Причина замены</div>'+
+      '<section style="background:#fff;border:1px solid var(--line);border-radius:16px;padding:22px">'+
+        '<div style="'+lbl+';margin-bottom:7px">Причина замены</div>'+
         reasonPickHtml()+
-        '<div style="font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin:14px 0 6px">Имена профилей — по одному в строке</div>'+
-        '<textarea id="uta" placeholder="1.1.2 Виктор Дмитриевич&#10;vk-79990000000&#10;…" style="width:100%;height:120px;resize:vertical;padding:12px 14px;border:1px solid #e4e4e9;border-radius:10px;font-family:var(--mono);font-size:12.5px;line-height:1.6;background:var(--soft)"></textarea>'+
-        '<button class="btn pri" id="usend" style="width:100%;justify-content:center;margin-top:12px;padding:12px">Отправить заявку</button>'+
+        '<div style="'+lbl+';margin:16px 0 7px">Имена профилей <span style="color:var(--muted);font-weight:400">— по одному в строке</span></div>'+
+        '<textarea id="uta" placeholder="1.1.2 Виктор Дмитриевич&#10;vk-79990000000&#10;…" style="width:100%;height:130px;resize:vertical;padding:12px 14px;border:1px solid var(--line);border-radius:8px;font-family:var(--mono);font-size:12.5px;line-height:1.6;background:var(--soft);color:var(--text)"></textarea>'+
+        '<button class="btn pri" id="usend" style="width:100%;justify-content:center;margin-top:16px;padding:13px">Отправить заявку</button>'+
       '</section>'+
-      '<div style="font-size:13px;font-weight:700;color:var(--muted);margin-bottom:10px">Мои заявки</div>'+
+      '<div style="font-size:14px;font-weight:600;color:var(--text);margin:26px 0 12px">Мои заявки</div>'+
       '<div id="mylist"><div class="empty">Загрузка…</div></div>'+
     '</div>';
   const root=document.getElementById("root");
