@@ -241,15 +241,41 @@ def api_me(u: dict = Depends(current_user)):
     return u
 
 
+def _board_bucket(status) -> str:
+    """Бакет заявки для сводки (то же деление, что на фронте): waiting/progress/
+    problem/ready/cancelled."""
+    cls = bot._status_class(status)
+    if cls == "ok":
+        return "ready"
+    if cls == "problem":
+        return "problem"
+    if cls == "deleted":
+        return "cancelled"
+    return "waiting" if (status or "") == "requested" else "progress"
+
+
 @app.get("/api/board")
-def api_board(u: dict = Depends(require("admin", "issuer", "user"))):
+def api_board(scope: str = "open", limit: int = 50,
+              u: dict = Depends(require("admin", "issuer", "user"))):
     """Заявки текущего пользователя (его «доска») — по его chat_id, так что сотрудник
-    видит только свои."""
+    видит только свои. По умолчанию отдаём ТОЛЬКО АКТИВНЫЕ (готовые/отменённые не тянем),
+    чтобы ответ не рос бесконечно; scope=all — вместе с завершёнными. counts считаются
+    всегда по ВСЕМ заявкам, чтобы сводка была честной."""
     with db.connect() as conn:
         accs = db.accounts_for_requester(conn, str(u["chat_id"]))
         names = db.list_names(conn)
         req = db.latest_requested_at(conn)      # чтобы фронт сгруппировал по заявкам (пачкам)
-    return {"items": [_acc_view(a, names, req) for a in accs]}
+    counts = {"waiting": 0, "progress": 0, "problem": 0,
+              "ready": 0, "cancelled": 0, "total": len(accs)}
+    for a in accs:
+        counts[_board_bucket(a.get("status"))] += 1
+    if scope != "all":                          # активные = не готовые и не отменённые
+        accs = [a for a in accs
+                if _board_bucket(a.get("status")) not in ("ready", "cancelled")]
+    limit = max(1, min(int(limit or 50), 500))
+    has_more = len(accs) > limit
+    return {"items": [_acc_view(a, names, req) for a in accs[:limit]],
+            "counts": counts, "has_more": has_more, "scope": scope}
 
 
 def _norm_reason(reason: str) -> str | None:

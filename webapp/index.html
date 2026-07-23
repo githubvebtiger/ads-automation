@@ -913,13 +913,14 @@ async function userHome(){
     catch(e){ toast(e.message); } finally{ ev.target.disabled=false; } };
   await drawMyRequests();
 }
+let MYSCOPE="open", MYLIMIT=50;   // «Мои заявки»: показывать активные / все, сколько тянуть
 async function drawMyRequests(){
   const box=document.getElementById("mylist"); if(!box) return;
-  let items; try{ items=(await api("/api/board")).items||[]; }catch(e){ box.innerHTML='<div class="empty">'+esc(e.message)+'</div>'; return; }
-  if(!items.length){ box.innerHTML='<div class="empty">Заявок пока нет — создайте первую выше.</div>'; return; }
-  // сводка по всем аккаунтам — видно состояние одним взглядом, не листая список
-  const cnt={waiting:0,progress:0,ready:0,problem:0,cancelled:0};
-  items.forEach(a=>{ const b=bucket(a); if(cnt[b]!==undefined) cnt[b]++; });
+  let d; try{ d=await api("/api/board?scope="+MYSCOPE+"&limit="+MYLIMIT); }
+  catch(e){ box.innerHTML='<div class="empty">'+esc(e.message)+'</div>'; return; }
+  // сводка считается сервером по ВСЕМ заявкам, а список по умолчанию — только активные
+  const items=d.items||[], cnt=d.counts||{}, done=(cnt.ready||0)+(cnt.cancelled||0);
+  if(!cnt.total){ box.innerHTML='<div class="empty">Заявок пока нет — создайте первую выше.</div>'; return; }
   const pill=(n,label,color)=>n?'<span style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)"><span style="width:7px;height:7px;border-radius:50%;background:'+color+'"></span><b style="color:var(--text)">'+n+'</b> '+label+'</span>':'';
   const summary='<div style="display:flex;gap:14px;flex-wrap:wrap;margin-bottom:11px">'+
     pill(cnt.waiting,"ждут","#dda43f")+pill(cnt.progress,"в работе","#8b7cf0")+
@@ -942,7 +943,15 @@ async function drawMyRequests(){
         '<span class="tkarrow" style="color:var(--faint);font-size:11px">'+(open?"▾":"▸")+'</span></div>'+
       '<div class="tkbody" data-tkb="'+i+'"'+(open?'':' style="display:none"')+'>'+rows+'</div></section>';
   };
-  box.innerHTML=summary+tickets.map(card).join("");
+  const listHtml=items.length?tickets.map(card).join("")
+    :'<div class="empty" style="padding:22px">'+(MYSCOPE==="open"?"Активных заявок нет — всё закрыто.":"Заявок нет.")+'</div>';
+  const ctl=[];
+  if(done) ctl.push('<span class="lnk" id="myscope" style="font-size:12.5px">'+(MYSCOPE==="open"?("показать завершённые ("+done+")"):"показать только активные")+'</span>');
+  if(d.has_more) ctl.push('<span class="lnk" id="mymore" style="font-size:12.5px">показать ещё</span>');
+  box.innerHTML=summary+listHtml+(ctl.length?'<div style="display:flex;gap:16px;margin-top:6px">'+ctl.join("")+'</div>':'');
+  const sc=box.querySelector("#myscope");
+  if(sc) sc.onclick=()=>{ MYSCOPE=(MYSCOPE==="open"?"all":"open"); MYLIMIT=50; drawMyRequests(); };
+  const mm=box.querySelector("#mymore"); if(mm) mm.onclick=()=>{ MYLIMIT+=50; drawMyRequests(); };
   box.querySelectorAll(".tkhead").forEach(h=>h.onclick=()=>{
     const b=box.querySelector('[data-tkb="'+h.dataset.tk+'"]'); if(!b) return;
     const hidden=(b.style.display==="none");

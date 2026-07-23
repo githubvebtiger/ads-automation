@@ -409,6 +409,27 @@ def test_take_unsent_and_mark_sent(client):
         assert db.take_unsent(c) == []
 
 
+def test_board_scope_limit_and_counts(client):
+    """Доска: по умолчанию только активные заявки, counts — по ВСЕМ; scope=all
+    добавляет завершённые; limit обрезает и выставляет has_more."""
+    with db.connect() as c:
+        db.set_role(c, "555", "user")
+        db.request_replacement(c, "a1", requested_by="@u", requested_chat="555", reason="ban_hook")
+        db.request_replacement(c, "a2", requested_by="@u", requested_chat="555", reason="ban_hook")
+        db.fulfill_request(c, "a2", "+79990000000", "p")
+        db.set_status(c, "a2", "logged_in")            # завершена
+    h = _hdr({"id": 555})
+    d = client.get("/api/board", headers=h).json()
+    assert {i["name"] for i in d["items"]} == {"a1"}    # завершённую не тянем
+    assert d["counts"]["total"] == 2
+    assert d["counts"]["ready"] == 1 and d["counts"]["waiting"] == 1
+    assert d["has_more"] is False
+    d_all = client.get("/api/board", params={"scope": "all"}, headers=h).json()
+    assert {i["name"] for i in d_all["items"]} == {"a1", "a2"}
+    d_lim = client.get("/api/board", params={"scope": "all", "limit": 1}, headers=h).json()
+    assert len(d_lim["items"]) == 1 and d_lim["has_more"] is True
+
+
 def test_status_includes_reasons(client):
     """/api/status отдаёт разбивку по причинам."""
     with db.connect() as c:
