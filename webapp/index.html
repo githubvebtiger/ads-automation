@@ -7,17 +7,20 @@
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
   :root {
-    --accent:#5b4be0; --accent-hover:#4a3ad0; --accent-bg:#f0edff; --accent-line:#ddd6ff; --accent-ink:#4535c9;
-    --bg:#f5f5f7; --surface:#ffffff; --soft:#fbfbfc; --line:#ececef; --line2:#f4f4f6;
-    --text:#1c1c22; --muted:#9b9ba6; --faint:#b4b4bf; --sub:#63636e;
-    --r:10px; --mono:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace;
+    /* стиль Dub (refero styles): электрик-блю акцент, deep sapphire — главное действие, hairline-границы */
+    --accent:#2563eb; --accent-hover:#1d4ed8; --accent-bg:#eef4ff; --accent-line:#cddcfb; --accent-ink:#1e40af;
+    --primary:#1e40af; --primary-hover:#17357f;
+    --bg:#fafafa; --surface:#ffffff; --soft:#f5f5f5; --line:#e5e5e5; --line2:#eeeeef;
+    --text:#171717; --muted:#737373; --faint:#a3a3a3; --sub:#404040;
+    --r:12px; --r-btn:8px; --r-input:6px; --r-pill:9999px;
+    --mono:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace;
   }
   * { box-sizing:border-box; }
   html,body { margin:0; padding:0; height:100%; }
-  body { font-family:'Manrope',system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; color:var(--text);
+  body { font-family:'Inter',system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; color:var(--text);
          background:var(--bg); -webkit-font-smoothing:antialiased; font-size:14px; }
   a { color:var(--accent); text-decoration:none; } a:hover { color:var(--accent-hover); }
   input,button,textarea,select { font-family:inherit; }
@@ -27,18 +30,18 @@
   ::-webkit-scrollbar-thumb { background:#dcdce2; border-radius:20px; border:3px solid var(--bg); }
   .mono { font-family:var(--mono); }
   .btn { display:inline-flex; align-items:center; gap:7px; padding:8px 15px; border:1px solid var(--line);
-         border-radius:var(--r); background:var(--surface); color:var(--text); font-size:13px; font-weight:700;
+         border-radius:var(--r-btn); background:var(--surface); color:var(--text); font-size:13px; font-weight:600;
          cursor:pointer; white-space:nowrap; }
   .btn:hover { background:var(--soft); }
-  .btn.pri { background:var(--accent); border-color:transparent; color:#fff; }
-  .btn.pri:hover { background:var(--accent-hover); }
+  .btn.pri { background:var(--primary); border-color:transparent; color:#fff; }
+  .btn.pri:hover { background:var(--primary-hover); }
   .btn.sm { padding:7px 13px; font-size:12px; }
   .btn.ghost { border:none; background:transparent; }
   .btn.dgr:hover { border-color:#e35555; color:#c23b3b; background:#fdecec; }
   .btn:disabled { opacity:.5; cursor:default; }
-  .f { padding:9px 13px; border:1px solid var(--line); border-radius:var(--r); font-size:13px; background:var(--soft); color:var(--text); }
-  .f:focus { border-color:var(--text); background:#fff; box-shadow:0 0 0 3px rgba(91,75,224,.1); }
-  .chip { display:inline-flex; align-items:center; gap:6px; padding:4px 9px; border-radius:var(--r);
+  .f { padding:9px 13px; border:1px solid var(--line); border-radius:var(--r-input); font-size:13px; background:var(--soft); color:var(--text); }
+  .f:focus { border-color:var(--accent); background:#fff; box-shadow:0 0 0 3px rgba(37,99,235,.12); }
+  .chip { display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:var(--r-pill);
           font-size:11.5px; font-weight:600; white-space:nowrap; }
   .chip.lg { gap:7px; padding:5px 11px; font-size:12.5px; }
   .chip .dot { width:6px; height:6px; border-radius:50%; flex:none; }
@@ -59,7 +62,7 @@
            border-radius:var(--r); overflow:hidden; box-shadow:0 24px 60px rgba(0,0,0,.28); }
   .empty { padding:44px; text-align:center; color:var(--muted); font-size:13.5px; }
   .seg { display:inline-flex; gap:4px; padding:4px; background:#f6f6f8; border-radius:var(--r); }
-  .seg button { display:inline-flex; align-items:center; gap:8px; padding:8px 14px; border:none; border-radius:10px;
+  .seg button { display:inline-flex; align-items:center; gap:8px; padding:8px 14px; border:none; border-radius:var(--r-btn);
                 font-size:13px; font-weight:600; cursor:pointer; background:transparent; color:var(--sub); }
   .seg button.on { background:var(--accent-bg); color:var(--accent-ink); }
   .seg .n { min-width:18px; padding:0 5px; border-radius:10px; font-size:11px; font-weight:700; background:var(--line); color:var(--muted); text-align:center; }
@@ -106,7 +109,7 @@ async function apiBlob(path){ const h={}; if(tg&&tg.initData) h["X-Telegram-Init
 
 // статус аккаунта → бакет+цвета (по нашим cls/status)
 const STCOL={ waiting:{bg:"#fdf3e3",fg:"#a86a12",dot:"#e9a13b"}, problem:{bg:"#fdecec",fg:"#c23b3b",dot:"#e35555"},
-  ready:{bg:"#eaf6ee",fg:"#2f7d4d",dot:"#4cae6e"}, progress:{bg:"#f0edff",fg:"#4535c9",dot:"#5b4be0"},
+  ready:{bg:"#eaf6ee",fg:"#2f7d4d",dot:"#4cae6e"}, progress:{bg:"#ede9fe",fg:"#6d28d9",dot:"#7c3aed"},
   cancelled:{bg:"#f1f1f4",fg:"#8a8a94",dot:"#babac2"} };
 const GRP={ waiting:"Ждут выдачи", problem:"Проблемы", progress:"В работе", ready:"Выдано", cancelled:"Отменены" };
 const GORDER={ waiting:0, problem:1, progress:2, ready:3, cancelled:4 };
@@ -120,8 +123,8 @@ function bucket(a){
 // капча/нет-аккаунта/прокси/не-вышло различались с одного взгляда
 const STATUS_STYLE={
   requested:{bg:"#fdf3e3",fg:"#a86a12",dot:"#e9a13b"},
-  fulfilled:{bg:"#f0edff",fg:"#4535c9",dot:"#5b4be0"}, created:{bg:"#f0edff",fg:"#4535c9",dot:"#5b4be0"},
-  replaced:{bg:"#f0edff",fg:"#4535c9",dot:"#5b4be0"}, created_no_cloud_id:{bg:"#f0edff",fg:"#4535c9",dot:"#5b4be0"}, replaced_no_cloud_id:{bg:"#f0edff",fg:"#4535c9",dot:"#5b4be0"},
+  fulfilled:{bg:"#ede9fe",fg:"#6d28d9",dot:"#7c3aed"}, created:{bg:"#ede9fe",fg:"#6d28d9",dot:"#7c3aed"},
+  replaced:{bg:"#ede9fe",fg:"#6d28d9",dot:"#7c3aed"}, created_no_cloud_id:{bg:"#ede9fe",fg:"#6d28d9",dot:"#7c3aed"}, replaced_no_cloud_id:{bg:"#ede9fe",fg:"#6d28d9",dot:"#7c3aed"},
   logged_in:{bg:"#eaf6ee",fg:"#2f7d4d",dot:"#4cae6e"}, already_logged_in:{bg:"#eaf6ee",fg:"#2f7d4d",dot:"#4cae6e"},
   flood_control:{bg:"#fdf3e3",fg:"#a86a12",dot:"#e9a13b"},
   captcha:{bg:"#fdf0e6",fg:"#b7671a",dot:"#ef8f3c"}, needs_2fa:{bg:"#fdf0e6",fg:"#b7671a",dot:"#ef8f3c"},
@@ -196,7 +199,7 @@ function shell(inner){
   const secs=[["employees","Сотрудники"],["accounts","Аккаунты"],["stats","Статистика"]];
   if(ME.role==="admin") secs.push(["access","Доступы"]);
   const rail='<aside style="width:64px;flex:none;background:#fff;border-right:1px solid var(--line);display:flex;flex-direction:column;align-items:center;padding:22px 0">'+
-    '<div style="width:34px;height:34px;border-radius:10px;background:var(--accent);display:flex;align-items:center;justify-content:center;box-shadow:0 4px 12px rgba(91,75,224,.32);margin-bottom:22px"><div style="width:15px;height:15px;border:2.5px solid #fff;border-radius:50%;border-right-color:transparent;transform:rotate(-45deg)"></div></div>'+
+    '<div style="width:34px;height:34px;border-radius:10px;background:var(--accent);display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(30,64,175,.20);margin-bottom:22px"><div style="width:15px;height:15px;border:2.5px solid #fff;border-radius:50%;border-right-color:transparent;transform:rotate(-45deg)"></div></div>'+
     '<nav style="display:flex;flex-direction:column;gap:6px;align-items:center">'+secs.map(s=>railBtn(s[0],s[1])).join("")+'</nav>'+
     '<div class="avatar" title="'+esc(meLabel())+' · '+ROLE_NAME[ME.role]+'" style="margin-top:auto;width:34px;height:34px;cursor:pointer" id="meAvatar">'+esc((meLabel()[0]||"?").toUpperCase())+'</div>'+
     '</aside>';
@@ -230,7 +233,7 @@ function drawEmpList(list){
   const openTotal=window._openTotal||0;
   let l=list; const q=EMPQ.trim().toLowerCase();
   if(q) l=list.filter(p=>((p.name||"")+" "+rosterNick(p.chat)).toLowerCase().includes(q));
-  col.innerHTML='<div style="padding:20px 18px 12px"><h1 style="margin:0 0 4px;font-size:19px;font-weight:800;letter-spacing:-.02em">Сотрудники</h1>'+
+  col.innerHTML='<div style="padding:20px 18px 12px"><h1 style="margin:0 0 4px;font-size:19px;font-weight:700;letter-spacing:-.02em">Сотрудники</h1>'+
     '<div style="font-size:12px;color:var(--muted);margin-bottom:13px">'+openTotal+' '+plural(openTotal,"открытая заявка","открытые заявки","открытых заявок")+'</div>'+
     searchField("empq",EMPQ,"поиск сотрудника","","width:100%;padding:9px 13px 9px 33px")+
     '<button class="btn pri" id="reqAny" style="width:100%;justify-content:center;margin-top:10px"><span style="font-size:15px;line-height:1">+</span> Запросить замену</button></div>'+
@@ -258,8 +261,8 @@ async function drawEmpDetail(list){
   const openT=tickets.filter(t=>t.open).length, closedT=tickets.length-openT;
   const header='<header style="flex:none;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:13px 24px;border-bottom:1px solid var(--line);background:var(--bg)">'+
     '<div style="display:flex;align-items:center;gap:11px;min-width:0">'+
-      '<div class="avatar" style="width:32px;height:32px;border-radius:10px;font-size:14px;font-weight:800">'+esc((p.name[0]||"?").toUpperCase())+'</div>'+
-      '<span style="font-size:17px;font-weight:800;letter-spacing:-.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(p.name)+'</span>'+
+      '<div class="avatar" style="width:32px;height:32px;border-radius:10px;font-size:14px;font-weight:700">'+esc((p.name[0]||"?").toUpperCase())+'</div>'+
+      '<span style="font-size:17px;font-weight:700;letter-spacing:-.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(p.name)+'</span>'+
       '<span style="font-size:12.5px;color:var(--muted)" class="lnk" id="nickwrap" title="ник в антике"></span>'+
     '</div>'+
     '<div style="display:flex;align-items:center;gap:16px;flex:none">'+
@@ -301,7 +304,7 @@ function editNick(chat,w){
 }
 function ticketChip(tk){ const on=tk.key===SELTICKET, n=tk.items.length;
   const hasProb=tk.items.some(a=>a.cls==="problem"), hasWork=tk.items.some(a=>bucket(a)==="progress");
-  const dot=hasProb?"#e35555":hasWork?"#5b4be0":tk.open?"#e9a13b":"#4cae6e";
+  const dot=hasProb?"#e35555":hasWork?"#7c3aed":tk.open?"#e9a13b":"#4cae6e";
   return '<div data-tk="'+esc(tk.key)+'" style="flex:none;min-width:150px;padding:9px 13px;border:1px solid '+(on?"var(--accent)":"var(--line)")+';border-radius:10px;cursor:pointer;background:'+(on?"var(--soft)":"#fff")+'">'+
     '<div style="display:flex;align-items:center;gap:8px"><span class="mono" style="font-size:11.5px;color:var(--muted)">'+esc(ago(tk.at)||"давно")+'</span><span style="width:7px;height:7px;border-radius:50%;background:'+dot+'"></span></div>'+
     '<div style="font-size:13px;font-weight:700;white-space:nowrap;margin-top:3px">'+n+' '+plural(n,"аккаунт","аккаунта","аккаунтов")+' на замену</div>'+
@@ -329,7 +332,10 @@ function drawDetBody(p,tickets){
   vis.forEach(a=>{ const g=bucket(a);
     if(g!==lastG){ body+='<div style="padding:8px 24px;background:var(--soft);font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:#9b9797;border-bottom:1px solid var(--accent-bg)">'+GRP[g]+'</div>'; lastG=g; }
     body+=detRow(a); });
-  box.innerHTML=chips+toolbar+'<div style="flex:1;overflow-y:auto">'+headRow+(vis.length?body:'<div class="empty">Нет аккаунтов по этому фильтру.</div>')+'</div>';
+  // причина замены — на уровне ЗАЯВКИ (одна на пачку), а не в каждой строке
+  const rlab=(items.find(a=>a.reason_label)||{}).reason_label||"";
+  const rbanner=rlab?'<div style="flex:none;display:flex;align-items:center;gap:10px;padding:9px 24px;border-bottom:1px solid var(--line);background:var(--soft);font-size:12px;color:var(--muted)">'+reasonChip(rlab)+'<span>причина замены · вся заявка</span></div>':'';
+  box.innerHTML=chips+toolbar+rbanner+'<div style="flex:1;overflow-y:auto">'+headRow+(vis.length?body:'<div class="empty">Нет аккаунтов по этому фильтру.</div>')+'</div>';
   box.querySelectorAll("[data-tk]").forEach(e=>e.onclick=()=>{ SELTICKET=e.dataset.tk; ITAB="all"; IQ=""; drawDetBody(p,tickets); });
   box.querySelectorAll("[data-itab]").forEach(e=>e.onclick=()=>{ ITAB=e.dataset.itab; drawDetBody(p,tickets); });
   const iqi=box.querySelector("#iq"); iqi.oninput=()=>{ IQ=iqi.value; const s=iqi.selectionStart; drawDetBody(p,tickets); const ni=document.getElementById("iq"); if(ni){ ni.focus(); ni.setSelectionRange(s,s); } };
@@ -400,7 +406,6 @@ function detRow(a){
     :'<span class="lnk fassign" data-assign="'+esc(a.name)+'" style="font-size:11px">'+fLabel+'</span>';
   return '<div class="drow" style="display:grid;grid-template-columns:1.05fr 0.6fr 2.35fr 236px;gap:14px;align-items:start;padding:10px 24px;border-bottom:1px solid var(--line2)">'+
     '<div style="min-width:0"><div class="lnk" data-log="'+esc(a.name)+'" title="Открыть лог аккаунта" style="font-size:13px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer">'+esc(a.name)+'</div>'+
-      (a.reason_label?'<div style="margin-top:3px">'+reasonChip(a.reason_label)+'</div>':'')+
       '<div data-fld="'+esc(a.name)+'" style="font-size:11px;margin-top:2px;display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span class="fldtxt" style="color:var(--faint)">'+fldtxt+'</span>'+fassign+'</div></div>'+
     '<div>'+stChip(a)+(b==="progress"&&a.updated_at?'<div style="font-size:11px;color:var(--faint);margin-top:3px">'+esc(ago(a.updated_at))+' в работе</div>':"")+'</div>'+
     credCell+
@@ -422,7 +427,7 @@ function confirmModal(opt){ return new Promise(resolve=>{
   const o=document.createElement("div"); o.className="over";
   const acc=opt.danger?"#e35555":"var(--accent)";
   o.innerHTML='<div class="modal" style="width:420px"><div style="padding:22px 24px">'+
-    '<div style="display:flex;align-items:center;gap:11px;margin-bottom:8px"><span style="width:34px;height:34px;border-radius:9px;background:'+(opt.danger?"#fdecec":"var(--accent-bg)")+';display:flex;align-items:center;justify-content:center;font-size:18px;flex:none">'+(opt.icon||(opt.danger?"⏹":"▶"))+'</span><div style="font-size:16.5px;font-weight:800">'+esc(opt.title||"Подтверждение")+'</div></div>'+
+    '<div style="display:flex;align-items:center;gap:11px;margin-bottom:8px"><span style="width:34px;height:34px;border-radius:9px;background:'+(opt.danger?"#fdecec":"var(--accent-bg)")+';display:flex;align-items:center;justify-content:center;font-size:18px;flex:none">'+(opt.icon||(opt.danger?"⏹":"▶"))+'</span><div style="font-size:16.5px;font-weight:700">'+esc(opt.title||"Подтверждение")+'</div></div>'+
     '<div style="font-size:13.5px;color:var(--muted);line-height:1.55;padding-left:45px">'+(opt.message||"")+'</div></div>'+
     '<div style="padding:14px 24px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:8px"><button class="btn" id="cmNo">'+esc(opt.cancelText||"Отмена")+'</button><button class="btn" id="cmYes" style="background:'+acc+';border-color:transparent;color:#fff">'+esc(opt.okText||"Подтвердить")+'</button></div></div>';
   const done=v=>{ document.removeEventListener("keydown",onKey); o.remove(); resolve(v); };
@@ -533,7 +538,7 @@ async function openFolderPicker(names){
     :('<b style="color:var(--sub)">'+targets.length+'</b> профил'+plural(targets.length,"ь","я","ей"));
   const rows=list.length?list.map(f=>'<div class="fpick" data-f="'+esc(f)+'" style="padding:11px 22px;border-top:1px solid var(--line2);cursor:pointer;font-size:14px;font-weight:600" title="Назначить эту папку">'+esc(f)+'</div>').join(""):'<div class="empty">Папок нет — создай папку в Undetectable.</div>';
   const o=document.createElement("div"); o.className="over";
-  o.innerHTML='<div class="modal" style="width:420px"><div style="padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:800">В какую папку?</div><div style="font-size:12.5px;color:var(--muted);margin-top:3px">'+who+' → одна облачная папка.</div></div><div style="max-height:60vh;overflow-y:auto">'+rows+'</div><div style="padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:flex-end"><button class="btn" id="fpclose">Отмена</button></div></div>';
+  o.innerHTML='<div class="modal" style="width:420px"><div style="padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:700">В какую папку?</div><div style="font-size:12.5px;color:var(--muted);margin-top:3px">'+who+' → одна облачная папка.</div></div><div style="max-height:60vh;overflow-y:auto">'+rows+'</div><div style="padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:flex-end"><button class="btn" id="fpclose">Отмена</button></div></div>';
   o.onclick=e=>{ if(e.target===o) o.remove(); };
   o.querySelector("#fpclose").onclick=()=>o.remove();
   o.querySelectorAll(".fpick").forEach(el=>{ el.onmouseenter=()=>el.style.background="var(--soft)"; el.onmouseleave=()=>el.style.background="";
@@ -554,7 +559,7 @@ function openPaste(box){
   const capStyle="font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin:0 0 6px";
   const o=document.createElement("div"); o.className="over";
   o.innerHTML='<div class="modal">'+
-    '<div style="padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:800;letter-spacing:-.01em">Массовая вставка</div><div style="font-size:12.5px;color:var(--muted);margin-top:3px">По строке на аккаунт, сверху вниз. Прокси — необязательно.</div></div>'+
+    '<div style="padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:700;letter-spacing:-.01em">Массовая вставка</div><div style="font-size:12.5px;color:var(--muted);margin-top:3px">По строке на аккаунт, сверху вниз. Прокси — необязательно.</div></div>'+
     '<div style="padding:18px 22px;overflow-y:auto">'+
       '<div style="'+capStyle+'">Логины : пароли</div>'+
       '<textarea id="pta" placeholder="+79161234567:Qw34RtY&#10;+380671234567:Zx9CvBn&#10;…" style="'+taStyle+'"></textarea>'+
@@ -569,7 +574,7 @@ function openPaste(box){
     lab.textContent="Предпросмотр · "+matched+" из "+slots.length;
     lst.innerHTML=slots.map((name,i)=>{ const cv=lines[i]||"", pv=plines[i]||"";
       const cell=(v,col)=>v?'<span class="mono" style="font-size:11.5px;color:'+col+';white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(v)+'</span>':'<span style="font-size:11.5px;color:#c3c3cb">пусто</span>';
-      return '<div style="display:grid;grid-template-columns:1fr 1.2fr 1.2fr;gap:10px;align-items:center;padding:9px 14px;border-top:1px solid var(--line2)"><span style="font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(name)+'</span>'+cell(cv,"#2f7d4d")+cell(pv,"#4535c9")+'</div>'; }).join("");
+      return '<div style="display:grid;grid-template-columns:1fr 1.2fr 1.2fr;gap:10px;align-items:center;padding:9px 14px;border-top:1px solid var(--line2)"><span style="font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(name)+'</span>'+cell(cv,"#2f7d4d")+cell(pv,"#6d28d9")+'</div>'; }).join("");
     applyBtn.textContent="Заполнить"+(matched?" "+matched:""); }
   ta.oninput=render; taP.oninput=render; render();
   o.onclick=e=>{ if(e.target===o) o.remove(); };
@@ -594,7 +599,7 @@ function openRequest(person){
       return '<option value="'+esc(p.chat)+'">'+esc(p.name)+(nick?" (@"+esc(nick)+")":"")+'</option>'; }).join("");
   const o=document.createElement("div"); o.className="over";
   o.innerHTML='<div class="modal">'+
-    '<div style="padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:800;letter-spacing:-.01em">Запросить замену</div><div style="font-size:12.5px;color:var(--muted);margin-top:3px">Строка: <b style="color:var(--sub)">имя_профиля прокси</b> — прокси необязателен (host:port:логин:пароль). Профиль создастся с ним.</div></div>'+
+    '<div style="padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:700;letter-spacing:-.01em">Запросить замену</div><div style="font-size:12.5px;color:var(--muted);margin-top:3px">Строка: <b style="color:var(--sub)">имя_профиля прокси</b> — прокси необязателен (host:port:логин:пароль). Профиль создастся с ним.</div></div>'+
     '<div style="padding:18px 22px"><div style="font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin-bottom:6px">Для кого</div>'+
       '<select class="f" id="rtarget" style="width:100%;padding:10px 12px;border-color:#e4e4e9;cursor:pointer;margin-bottom:12px">'+opts+'</select>'+
       '<div style="font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin-bottom:6px">Причина замены</div>'+
@@ -619,7 +624,7 @@ function openAccountLog(name){
   const o=document.createElement("div"); o.className="over"; o.style.justifyContent="flex-end"; o.style.padding="0";
   o.innerHTML='<div style="width:440px;max-width:100%;height:100%;background:#fff;display:flex;flex-direction:column;box-shadow:-8px 0 30px rgba(0,0,0,.14)">'+
     '<div style="padding:18px 22px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:12px">'+
-      '<div style="min-width:0"><div style="font-size:15px;font-weight:800">Лог аккаунта</div><div class="mono" style="font-size:12px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(name)+'</div></div>'+
+      '<div style="min-width:0"><div style="font-size:15px;font-weight:700">Лог аккаунта</div><div class="mono" style="font-size:12px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(name)+'</div></div>'+
       '<button class="btn sm" id="lclose">Закрыть</button></div>'+
     '<div id="logbody" style="flex:1;overflow-y:auto;padding:6px 0"><div class="empty">Загрузка…</div></div></div>';
   o.onclick=e=>{ if(e.target===o) o.remove(); };
@@ -689,7 +694,7 @@ function openLegend(){
   const o=document.createElement("div"); o.className="over";
   const rows=LEGEND.map(x=>{ const c=STATUS_STYLE[x[0]]||{dot:"#9b9ba6"};
     return '<div style="display:flex;align-items:flex-start;gap:10px;padding:9px 22px;border-top:1px solid var(--line2)"><span style="width:9px;height:9px;border-radius:50%;background:'+c.dot+';flex:none;margin-top:4px"></span><div style="font-size:13px;color:var(--text)">'+esc(x[1])+'</div></div>'; }).join("");
-  o.innerHTML='<div class="modal" style="width:460px"><div style="padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:800">Статусы — что означают</div></div><div style="max-height:70vh;overflow-y:auto">'+rows+'</div><div style="padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:flex-end"><button class="btn" id="lgclose">Закрыть</button></div></div>';
+  o.innerHTML='<div class="modal" style="width:460px"><div style="padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:700">Статусы — что означают</div></div><div style="max-height:70vh;overflow-y:auto">'+rows+'</div><div style="padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:flex-end"><button class="btn" id="lgclose">Закрыть</button></div></div>';
   o.onclick=e=>{ if(e.target===o) o.remove(); };
   o.querySelector("#lgclose").onclick=()=>o.remove();
   document.body.appendChild(o);
@@ -700,7 +705,7 @@ function openProxyPaste(names){
   const targets=(Array.isArray(names)?names:[names]).filter(Boolean).sort(natCmp);
   if(!targets.length) return toast("Ничего не выбрано");
   const o=document.createElement("div"); o.className="over";
-  o.innerHTML='<div class="modal"><div style="padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:800">Назначить прокси пачкой</div><div style="font-size:12.5px;color:var(--muted);margin-top:3px">Строки <b style="color:var(--sub)">host:port:логин:пароль</b> — по одной на аккаунт, сверху вниз.</div></div>'+
+  o.innerHTML='<div class="modal"><div style="padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:700">Назначить прокси пачкой</div><div style="font-size:12.5px;color:var(--muted);margin-top:3px">Строки <b style="color:var(--sub)">host:port:логин:пароль</b> — по одной на аккаунт, сверху вниз.</div></div>'+
     '<div style="padding:18px 22px;overflow-y:auto"><textarea id="pxa" placeholder="1.2.3.4:8000:user:pass&#10;5.6.7.8:8000:user:pass&#10;…" style="width:100%;height:120px;resize:vertical;padding:12px 14px;border:1px solid #e4e4e9;border-radius:10px;font-family:var(--mono);font-size:12.5px;line-height:1.6;background:var(--soft)"></textarea>'+
       '<div id="pxlabel" style="font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin:16px 0 8px"></div>'+
       '<div id="pxlist" style="border:1px solid #f0f0f2;border-radius:10px;overflow:hidden"></div></div>'+
@@ -726,7 +731,7 @@ function openProxyPaste(names){
 
 // --- ЭКРАН: Аккаунты ---------------------------------------------------------
 async function renderAccounts(){
-  shell('<header style="flex:none;display:flex;align-items:center;justify-content:space-between;gap:20px;padding:20px 32px;border-bottom:1px solid var(--line);background:var(--bg)"><div style="display:flex;align-items:center;gap:18px;flex:1"><h1 style="margin:0;font-size:21px;font-weight:800;letter-spacing:-.02em">Аккаунты</h1>'+searchField("accq",ACCQ,"поиск по профилю","flex:1;max-width:380px","width:100%;padding:10px 14px 10px 34px;background:#fff")+'</div><div style="display:flex;align-items:center;gap:16px"><span class="lnk" id="legendBtn" style="font-size:13px;color:var(--muted)">легенда статусов</span><span style="font-size:13px;color:var(--muted)">обновлено '+esc(ago(new Date(CACHE.at||Date.now()).toISOString())||"только что")+'</span><button class="btn pri" id="bulkRepl" style="padding:11px 18px;font-size:14px"><span style="font-size:16px;line-height:1">+</span> Заменить пачкой</button></div></header><div id="accbody" style="flex:1;overflow-y:auto;padding:22px 32px 40px"></div>');
+  shell('<header style="flex:none;display:flex;align-items:center;justify-content:space-between;gap:20px;padding:20px 32px;border-bottom:1px solid var(--line);background:var(--bg)"><div style="display:flex;align-items:center;gap:18px;flex:1"><h1 style="margin:0;font-size:21px;font-weight:700;letter-spacing:-.02em">Аккаунты</h1>'+searchField("accq",ACCQ,"поиск по профилю","flex:1;max-width:380px","width:100%;padding:10px 14px 10px 34px;background:#fff")+'</div><div style="display:flex;align-items:center;gap:16px"><span class="lnk" id="legendBtn" style="font-size:13px;color:var(--muted)">легенда статусов</span><span style="font-size:13px;color:var(--muted)">обновлено '+esc(ago(new Date(CACHE.at||Date.now()).toISOString())||"только что")+'</span><button class="btn pri" id="bulkRepl" style="padding:11px 18px;font-size:14px"><span style="font-size:16px;line-height:1">+</span> Заменить пачкой</button></div></header><div id="accbody" style="flex:1;overflow-y:auto;padding:22px 32px 40px"></div>');
   try{ await loadAccounts(); }catch(e){ document.getElementById("accbody").innerHTML='<div class="empty">'+esc(e.message)+'</div>'; return; }
   const q=document.getElementById("accq"); q.oninput=()=>{ ACCQ=q.value; const s=q.selectionStart; drawAcc(); const ni=document.getElementById("accq"); if(ni){ ni.focus(); ni.setSelectionRange(s,s); } };
   document.getElementById("bulkRepl").onclick=openBulkReplace;
@@ -779,7 +784,7 @@ function drawAcc(){
 async function bulkAcc(path,key,msg){ const names=[...ASEL]; try{ const r=await api(path,{method:"POST",body:JSON.stringify({names})}); toast((r[key]||[]).length?msg:"Нет подходящих"); ASEL.clear(); refresh(); }catch(e){ toast(e.message); } }
 function openBulkReplace(){
   const o=document.createElement("div"); o.className="over";
-  o.innerHTML='<div class="modal"><div style="padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:800">Заменить пачкой</div><div style="font-size:12.5px;color:var(--muted);margin-top:3px">Строки <b style="color:var(--sub)">имя логин:пароль</b> — сразу в очередь на пересоздание и вход.</div></div>'+
+  o.innerHTML='<div class="modal"><div style="padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:700">Заменить пачкой</div><div style="font-size:12.5px;color:var(--muted);margin-top:3px">Строки <b style="color:var(--sub)">имя логин:пароль</b> — сразу в очередь на пересоздание и вход.</div></div>'+
     '<div style="padding:18px 22px"><textarea id="bta" style="width:100%;height:130px;resize:vertical;padding:12px 14px;border:1px solid #e4e4e9;border-radius:10px;font-family:var(--mono);font-size:12.5px;line-height:1.6;background:var(--soft)" placeholder="vk-79990000000 79991112222:pass"></textarea></div>'+
     '<div style="padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:10px"><button class="btn" id="bcancel">Отмена</button><button class="btn pri" id="bapply">Заменить</button></div></div>';
   o.onclick=e=>{ if(e.target===o) o.remove(); };
@@ -794,16 +799,16 @@ function parseBulk(text){ const out=[]; (text||"").split(/\r?\n/).forEach(line=>
 
 // --- ЭКРАН: Статистика -------------------------------------------------------
 async function renderStats(){
-  shell('<header style="flex:none;display:flex;align-items:center;justify-content:space-between;padding:22px 32px;border-bottom:1px solid var(--line);background:var(--bg)"><h1 style="margin:0;font-size:21px;font-weight:800;letter-spacing:-.02em">Статистика</h1></header><div id="statbody" style="flex:1;overflow-y:auto;padding:26px 32px 40px"><div class="empty">Загрузка…</div></div>');
+  shell('<header style="flex:none;display:flex;align-items:center;justify-content:space-between;padding:22px 32px;border-bottom:1px solid var(--line);background:var(--bg)"><h1 style="margin:0;font-size:21px;font-weight:700;letter-spacing:-.02em">Статистика</h1></header><div id="statbody" style="flex:1;overflow-y:auto;padding:26px 32px 40px"><div class="empty">Загрузка…</div></div>');
   let s; try{ s=await api("/api/status"); }catch(e){ document.getElementById("statbody").innerHTML='<div class="empty">'+esc(e.message)+'</div>'; return; }
-  const kpi=(v,l,ac)=>'<div style="background:#fff;border:1px solid var(--line);border-radius:10px;padding:20px 22px;border-top:3px solid '+ac+'"><div style="font-size:32px;font-weight:800;letter-spacing:-.02em;line-height:1">'+v+'</div><div style="font-size:13px;color:var(--muted);margin-top:8px">'+l+'</div></div>';
+  const kpi=(v,l,ac)=>'<div style="background:#fff;border:1px solid var(--line);border-radius:10px;padding:20px 22px;border-top:3px solid '+ac+'"><div style="font-size:32px;font-weight:700;letter-spacing:-.02em;line-height:1">'+v+'</div><div style="font-size:13px;color:var(--muted);margin-top:8px">'+l+'</div></div>';
   const maxP=Math.max(1,...s.problems_by_type.map(p=>p.count)), maxL=Math.max(1,...s.load_by_person.map(p=>p.count)), maxS=Math.max(1,...s.by_status.map(x=>x.count));
   const reasons=s.reasons||[], maxR=Math.max(1,...reasons.map(r=>r.count));
   const reasonDot=l=>{ l=(l||"").toLowerCase(); if(l.includes("хук")) return "#e35555"; if(l.includes("подозр")) return "#ef8f3c"; return "#9b9ba6"; };
-  const barRow=(label,count,w,dot)=>'<div style="padding:15px 18px;border-top:1px solid var(--line2)"><div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:9px"><span style="display:inline-flex;align-items:center;gap:9px;font-size:14px;font-weight:600">'+(dot?'<span style="width:8px;height:8px;border-radius:50%;background:'+dot+'"></span>':"")+esc(label)+'</span><b style="font-size:15px;font-weight:800">'+count+'</b></div><div style="height:6px;border-radius:4px;background:#f1f1f4;overflow:hidden"><div style="height:100%;width:'+w+';background:'+(dot||"var(--accent)")+';border-radius:4px"></div></div></div>';
+  const barRow=(label,count,w,dot)=>'<div style="padding:15px 18px;border-top:1px solid var(--line2)"><div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:9px"><span style="display:inline-flex;align-items:center;gap:9px;font-size:14px;font-weight:600">'+(dot?'<span style="width:8px;height:8px;border-radius:50%;background:'+dot+'"></span>':"")+esc(label)+'</span><b style="font-size:15px;font-weight:700">'+count+'</b></div><div style="height:6px;border-radius:4px;background:#f1f1f4;overflow:hidden"><div style="height:100%;width:'+w+';background:'+(dot||"var(--accent)")+';border-radius:4px"></div></div></div>';
   // «Все статусы» — строка-грид (метка | бар | число), как в макете
   const stColor=l=>{ l=(l||"").toLowerCase(); if(l.includes("готов")||l.includes("выдан")) return "#4cae6e"; if(l.includes("sms")||l.includes("код")) return "#ef8f3c"; if(l.includes("отмен")) return "#babac2"; if(l.includes("не выш")||l.includes("проблем")||l.includes("ошиб")||l.includes("не удал")) return "#e35555"; if(l.includes("жд")||l.includes("выдач")||l.includes("очеред")) return "#e9a13b"; return "#9b9ba6"; };
-  const barRowGrid=(label,count,w,dot)=>'<div style="padding:15px 18px;border-top:1px solid var(--line2);display:grid;grid-template-columns:220px 1fr 40px;gap:18px;align-items:center"><span style="display:inline-flex;align-items:center;gap:9px;font-size:14px;font-weight:600"><span style="width:8px;height:8px;border-radius:50%;background:'+dot+'"></span>'+esc(label)+'</span><div style="height:6px;border-radius:4px;background:#f1f1f4;overflow:hidden"><div style="height:100%;width:'+w+';background:'+dot+';border-radius:4px"></div></div><b style="font-size:15px;font-weight:800;text-align:right">'+count+'</b></div>';
+  const barRowGrid=(label,count,w,dot)=>'<div style="padding:15px 18px;border-top:1px solid var(--line2);display:grid;grid-template-columns:220px 1fr 40px;gap:18px;align-items:center"><span style="display:inline-flex;align-items:center;gap:9px;font-size:14px;font-weight:600"><span style="width:8px;height:8px;border-radius:50%;background:'+dot+'"></span>'+esc(label)+'</span><div style="height:6px;border-radius:4px;background:#f1f1f4;overflow:hidden"><div style="height:100%;width:'+w+';background:'+dot+';border-radius:4px"></div></div><b style="font-size:15px;font-weight:700;text-align:right">'+count+'</b></div>';
   const sect=inner=>'<section style="background:#fff;border:1px solid var(--line);border-radius:10px;overflow:hidden">'+inner+'</section>';
   const cap=t=>'<div style="font-size:13px;font-weight:700;color:var(--muted);margin-bottom:10px">'+t+'</div>';
   document.getElementById("statbody").innerHTML='<div style="max-width:1180px;margin:0 auto;display:flex;flex-direction:column;gap:22px">'+
@@ -811,13 +816,13 @@ async function renderStats(){
       kpi(s.total,"всего аккаунтов","#201e1d")+kpi(s.issued_today,"выдано сегодня","#4cae6e")+kpi(s.requested_week!=null?s.requested_week:"—","заявок за неделю","#e35555")+kpi(s.pending_actions,"в очереди действий","#e9a13b")+'</div>'+
     '<div style="display:grid;grid-template-columns:1fr 1fr;gap:22px"><div>'+cap("Причины замен (баны)")+sect(reasons.length?reasons.map(r=>barRow(r.label,r.count,Math.round(r.count/maxR*100)+"%",reasonDot(r.label))).join(""):'<div class="empty">Пока нет замен.</div>')+'</div>'+
     '<div>'+cap("Проблемы по типам")+sect(s.problems_by_type.length?s.problems_by_type.map(p=>barRow(p.label,p.count,Math.round(p.count/maxP*100)+"%","#e35555")).join(""):'<div class="empty">Пусто.</div>')+'</div></div>'+
-    '<div>'+cap("Нагрузка по сотрудникам")+sect(s.load_by_person.length?s.load_by_person.map(p=>barRow(p.name,p.count,Math.round(p.count/maxL*100)+"%","#5b4be0")).join(""):'<div class="empty">Пусто.</div>')+'</div>'+
+    '<div>'+cap("Нагрузка по сотрудникам")+sect(s.load_by_person.length?s.load_by_person.map(p=>barRow(p.name,p.count,Math.round(p.count/maxL*100)+"%","#2563eb")).join(""):'<div class="empty">Пусто.</div>')+'</div>'+
     '<div>'+cap("Все статусы")+sect(s.by_status.map(x=>barRowGrid(x.label,x.count,Math.round(x.count/maxS*100)+"%",stColor(x.label))).join(""))+'</div></div>';
 }
 
 // --- ЭКРАН: Доступы ----------------------------------------------------------
 async function renderAccess(){
-  shell('<header style="flex:none;display:flex;align-items:center;justify-content:space-between;padding:22px 32px;border-bottom:1px solid var(--line);background:var(--bg)"><h1 style="margin:0;font-size:21px;font-weight:800;letter-spacing:-.02em">Доступы</h1></header><div id="accessbody" style="flex:1;overflow-y:auto;padding:26px 32px 40px"><div class="empty">Загрузка…</div></div>');
+  shell('<header style="flex:none;display:flex;align-items:center;justify-content:space-between;padding:22px 32px;border-bottom:1px solid var(--line);background:var(--bg)"><h1 style="margin:0;font-size:21px;font-weight:700;letter-spacing:-.02em">Доступы</h1></header><div id="accessbody" style="flex:1;overflow-y:auto;padding:26px 32px 40px"><div class="empty">Загрузка…</div></div>');
   let d; try{ d=await api("/api/roles"); }catch(e){ document.getElementById("accessbody").innerHTML='<div class="empty">'+esc(e.message)+'</div>'; return; }
   const owners=d.owners.length?d.owners.map(esc).join(", "):"—";
   const rowsHtml=d.items.length?d.items.map(i=>'<div style="display:flex;align-items:center;gap:16px;padding:16px 20px;border-top:1px solid var(--line2)"><div class="avatar" style="width:34px;height:34px;font-size:13px">'+esc((i.display.replace("@","")[0]||"?").toUpperCase())+'</div><span style="flex:1;font-size:14.5px;font-weight:600" class="mono">'+esc(i.display)+'</span><span style="padding:4px 11px;border-radius:10px;background:#f1f1f4;color:var(--sub);font-size:12px;font-weight:600">'+esc(i.role_title)+'</span><button class="btn sm" data-rm="'+esc(i.subject)+'" style="padding:8px 16px;font-size:13px;font-weight:600;border-color:#f2d9d9;color:#c23b3b">Убрать</button></div>').join(""):'<div class="empty">Доступ пока никому не выдан.</div>';
@@ -835,17 +840,17 @@ async function renderAccess(){
 async function showLogin(){ let cfg={}; try{ cfg=await (await fetch("/api/config")).json(); }catch(e){}
   const root=document.getElementById("root");
   if(!cfg.bot_username){ root.innerHTML='<div class="empty">Вход не настроен. Сообщите администратору.</div>'; return; }
-  root.innerHTML='<div style="max-width:360px;margin:12vh auto 0;padding:0 16px"><div style="background:#fff;border:1px solid var(--line);border-radius:16px;text-align:center;padding:30px 24px"><div style="width:46px;height:46px;border-radius:13px;background:var(--accent);margin:0 auto 16px"></div><div style="font-weight:800;font-size:18px;margin-bottom:6px">Замены аккаунтов</div><div style="color:var(--muted);margin-bottom:20px;font-size:13.5px">Вход — через бота. Откройте и нажмите «Открыть сайт».</div><a class="btn pri" href="https://t.me/'+esc(cfg.bot_username)+'" target="_blank" rel="noopener" style="width:100%;justify-content:center">Открыть бота @'+esc(cfg.bot_username)+'</a></div></div>'; }
+  root.innerHTML='<div style="max-width:360px;margin:12vh auto 0;padding:0 16px"><div style="background:#fff;border:1px solid var(--line);border-radius:16px;text-align:center;padding:30px 24px"><div style="width:46px;height:46px;border-radius:13px;background:var(--accent);margin:0 auto 16px"></div><div style="font-weight:700;font-size:18px;margin-bottom:6px">Замены аккаунтов</div><div style="color:var(--muted);margin-bottom:20px;font-size:13.5px">Вход — через бота. Откройте и нажмите «Открыть сайт».</div><a class="btn pri" href="https://t.me/'+esc(cfg.bot_username)+'" target="_blank" rel="noopener" style="width:100%;justify-content:center">Открыть бота @'+esc(cfg.bot_username)+'</a></div></div>'; }
 async function showEmployeeNotice(){ let cfg={}; try{ cfg=await (await fetch("/api/config")).json(); }catch(e){}
   const uname=cfg.bot_username?"@"+cfg.bot_username:"боте", url=cfg.bot_username?"https://t.me/"+cfg.bot_username:"";
-  document.getElementById("root").innerHTML='<div style="max-width:360px;margin:12vh auto 0;padding:0 16px"><div style="background:#fff;border:1px solid var(--line);border-radius:16px;text-align:center;padding:30px 24px"><div style="width:46px;height:46px;border-radius:13px;background:var(--accent);margin:0 auto 16px"></div><div style="font-weight:800;font-size:18px;margin-bottom:6px">Заявки — в боте</div><div style="color:var(--muted);margin-bottom:20px;font-size:13.5px">Замены запрашиваются в чате с ботом '+esc(uname)+': напишите имена профилей.</div>'+(url?'<a class="btn pri" href="'+url+'" target="_blank" rel="noopener" style="width:100%;justify-content:center">Открыть бота '+esc(uname)+'</a>':"")+((tg&&tg.initData)?"":'<div style="margin-top:14px"><a href="/auth/logout" class="lnk">выйти</a></div>')+'</div></div>'; }
+  document.getElementById("root").innerHTML='<div style="max-width:360px;margin:12vh auto 0;padding:0 16px"><div style="background:#fff;border:1px solid var(--line);border-radius:16px;text-align:center;padding:30px 24px"><div style="width:46px;height:46px;border-radius:13px;background:var(--accent);margin:0 auto 16px"></div><div style="font-weight:700;font-size:18px;margin-bottom:6px">Заявки — в боте</div><div style="color:var(--muted);margin-bottom:20px;font-size:13.5px">Замены запрашиваются в чате с ботом '+esc(uname)+': напишите имена профилей.</div>'+(url?'<a class="btn pri" href="'+url+'" target="_blank" rel="noopener" style="width:100%;justify-content:center">Открыть бота '+esc(uname)+'</a>':"")+((tg&&tg.initData)?"":'<div style="margin-top:14px"><a href="/auth/logout" class="lnk">выйти</a></div>')+'</div></div>'; }
 // --- КАБИНЕТ СОТРУДНИКА (роль user): форма заявки + свои заявки со статусом --------
 async function userHome(){
   const logout=(tg&&tg.initData)?"":' · <a href="/auth/logout" class="lnk">выйти</a>';
   document.getElementById("root").innerHTML=
     '<div style="max-width:600px;margin:0 auto;padding:22px 16px 60px">'+
       '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:18px">'+
-        '<div><div style="font-size:20px;font-weight:800;letter-spacing:-.02em">Заявки на замену</div>'+
+        '<div><div style="font-size:20px;font-weight:700;letter-spacing:-.02em">Заявки на замену</div>'+
           '<div style="font-size:12.5px;color:var(--muted);margin-top:2px">'+esc(meLabel())+logout+'</div></div>'+
         '<div class="avatar" style="width:38px;height:38px">'+esc((meLabel()[0]||"?").toUpperCase())+'</div>'+
       '</div>'+
