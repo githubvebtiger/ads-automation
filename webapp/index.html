@@ -327,7 +327,7 @@ function drawDetBody(p,tickets){
   let vis=items.filter(a=>{ const okT= ITAB==="waiting"?a.status==="requested" : ITAB==="problem"?a.cls==="problem" : ITAB==="ready"?a.cls==="ok" : true;
     return okT && (!iq || (a.name||"").toLowerCase().includes(iq)); });
   vis.sort((a,b)=>GORDER[bucket(a)]-GORDER[bucket(b)] || natCmp(a.name,b.name));
-  const headRow='<div style="display:grid;grid-template-columns:1.05fr 0.6fr 2.35fr 236px;gap:14px;padding:11px 24px;background:#fafafb;border-bottom:1px solid var(--line);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);position:sticky;top:0;z-index:2"><div>аккаунт</div><div>статус</div><div>логин : пароль&nbsp;&nbsp;·&nbsp;&nbsp;прокси</div><div></div></div>';
+  const headRow='<div style="display:grid;grid-template-columns:1.05fr 0.6fr 2.35fr 236px;gap:14px;padding:11px 24px;background:#fafafb;border-bottom:1px solid var(--line);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);position:sticky;top:0;z-index:2"><div style="display:flex;align-items:center;gap:10px"><input type="checkbox" id="selall" title="Выбрать все" style="width:15px;height:15px;cursor:pointer;accent-color:var(--accent)">аккаунт</div><div>статус</div><div>логин : пароль&nbsp;&nbsp;·&nbsp;&nbsp;прокси</div><div></div></div>';
   let body="", lastG=null;
   vis.forEach(a=>{ const g=bucket(a);
     if(g!==lastG){ body+='<div style="padding:8px 24px;background:var(--soft);font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:#9b9797;border-bottom:1px solid var(--accent-bg)">'+GRP[g]+'</div>'; lastG=g; }
@@ -341,7 +341,14 @@ function drawDetBody(p,tickets){
   const iqi=box.querySelector("#iq"); iqi.oninput=()=>{ IQ=iqi.value; const s=iqi.selectionStart; drawDetBody(p,tickets); const ni=document.getElementById("iq"); if(ni){ ni.focus(); ni.setSelectionRange(s,s); } };
   const lg2=box.querySelector("#legendBtn2"); if(lg2) lg2.onclick=openLegend;
   box.querySelector("#paste").onclick=()=>openPaste(box);
-  box.querySelector("#giveAll").onclick=()=>{ const its=gatherCreds(box); if(!its.length) return toast("Заполните логин:пароль хотя бы у одного"); issueItems(its); };
+  box.querySelector("#giveAll").onclick=()=>{ const sel=selectedNames(box);
+    const its=gatherCreds(box, sel.size?sel:null);
+    if(!its.length) return toast(sel.size?"У выбранных не заполнен логин:пароль":"Заполните логин:пароль хотя бы у одного");
+    issueItems(its); };
+  // чекбоксы строк + «выбрать все» → меняют подпись кнопки на «Выдать выбранные · K»
+  box.querySelectorAll(".rowsel").forEach(cb=>cb.onchange=()=>updateGiveBtn(box, waitN));
+  const selall=box.querySelector("#selall");
+  if(selall) selall.onchange=()=>{ box.querySelectorAll(".rowsel").forEach(cb=>cb.checked=selall.checked); updateGiveBtn(box, waitN); };
   const names=()=>items.map(a=>a.name);
   const allFolder=()=>openFolderPicker(names());
   const allStop=async()=>{ if(!await confirmModal({danger:true,icon:"⏹",title:"Остановить входы у всей заявки?",okText:"Остановить всем",message:"У всех аккаунтов заявки (<b>"+items.length+"</b>) попытки входа и авто-повтор будут остановлены. Вернуть — «Продолжить» на строке аккаунта."})) return;
@@ -386,6 +393,8 @@ function detRow(a){
     (pxNote?'<div style="display:flex;gap:10px;margin-top:3px"><div style="flex:1;min-width:0"></div><div style="flex:1.7;min-width:0;font-size:10.5px">'+pxNote+'</div></div>':'')+
     '</div>';
   const paused=a.status==="paused", nm=esc(a.name);
+  const selectable=(b==="waiting"||b==="problem");   // строки под массовую выдачу
+  const selbox=selectable?'<input type="checkbox" class="rowsel" data-name="'+nm+'" title="выбрать" style="margin-top:3px;width:15px;height:15px;flex:none;cursor:pointer;accent-color:var(--accent)">':'';
   // второстепенные действия — одинаковые иконки-кнопки (Повтор/Стоп/Удалить), без «⋯»
   const retryIc=iconAct(nm,"retry","↻","Повторить вход");
   const stopIc=iconAct(nm,"stop","⏸","Остановить вход");
@@ -405,15 +414,21 @@ function detRow(a){
   const fassign=(b==="ready")?'<span style="font-size:11px;color:#c9c9d0" title="Аккаунт выдан — смена папки недоступна">'+fLabel+'</span>'
     :'<span class="lnk fassign" data-assign="'+esc(a.name)+'" style="font-size:11px">'+fLabel+'</span>';
   return '<div class="drow" style="display:grid;grid-template-columns:1.05fr 0.6fr 2.35fr 236px;gap:14px;align-items:start;padding:14px 24px;border-bottom:1px solid var(--line2)">'+
-    '<div style="min-width:0"><div class="lnk" data-log="'+esc(a.name)+'" title="Открыть лог аккаунта" style="font-size:13px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer">'+esc(a.name)+'</div>'+
-      '<div data-fld="'+esc(a.name)+'" style="font-size:11px;margin-top:2px;display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span class="fldtxt" style="color:var(--faint)">'+fldtxt+'</span>'+fassign+'</div></div>'+
+    '<div style="min-width:0;display:flex;gap:10px;align-items:flex-start">'+selbox+'<div style="min-width:0"><div class="lnk" data-log="'+esc(a.name)+'" title="Открыть лог аккаунта" style="font-size:13px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer">'+esc(a.name)+'</div>'+
+      '<div data-fld="'+esc(a.name)+'" style="font-size:11px;margin-top:2px;display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span class="fldtxt" style="color:var(--faint)">'+fldtxt+'</span>'+fassign+'</div></div></div>'+
     '<div>'+stChip(a)+(b==="progress"&&a.updated_at?'<div style="font-size:11px;color:var(--faint);margin-top:3px">'+esc(ago(a.updated_at))+' в работе</div>':"")+'</div>'+
     credCell+
     '<div style="display:flex;justify-content:flex-end;gap:6px;align-items:center">'+act+'</div></div>';
 }
 // «Выдать всё» — только строки, ждущие выдачи/проблемные; строки «в работе» (data-prog)
 // не трогаем, чтобы массовая выдача не перезапускала уже идущие замены.
-function gatherCreds(box){ const its=[]; box.querySelectorAll(".cr:not([data-prog])").forEach(inp=>{ const cr=parseCred(inp.value); if(cr) its.push({name:inp.dataset.name,login:cr.login,password:cr.password}); }); return its; }
+function gatherCreds(box, only){ const its=[]; box.querySelectorAll(".cr:not([data-prog])").forEach(inp=>{ if(only && !only.has(inp.dataset.name)) return; const cr=parseCred(inp.value); if(cr) its.push({name:inp.dataset.name,login:cr.login,password:cr.password}); }); return its; }
+// имена выбранных чекбоксами строк
+function selectedNames(box){ return new Set([...box.querySelectorAll(".rowsel:checked")].map(c=>c.dataset.name)); }
+// подпись кнопки выдачи: «Выдать выбранные · K» если что-то отмечено, иначе «Выдать всё · N»
+function updateGiveBtn(box, waitN){ const gb=box.querySelector("#giveAll"); if(!gb) return;
+  const k=box.querySelectorAll(".rowsel:checked").length;
+  gb.textContent=k?("Выдать выбранные · "+k):("Выдать всё · "+waitN); }
 // --- черновики кредов (автосохранение, видны всем выдающим) ---
 function splitDraft(s){ s=(s||"").trim(); const i=s.indexOf(":"); if(i<0) return {login:s,password:""}; return {login:s.slice(0,i).trim(),password:s.slice(i+1).trim()}; }
 function saveDraft(name,login,password){ api("/api/draft",{method:"POST",body:JSON.stringify({items:[{name,login,password}]})}).catch(()=>{}); }
