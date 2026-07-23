@@ -248,7 +248,8 @@ def api_board(u: dict = Depends(require("admin", "issuer", "user"))):
     with db.connect() as conn:
         accs = db.accounts_for_requester(conn, str(u["chat_id"]))
         names = db.list_names(conn)
-    return {"items": [_acc_view(a, names) for a in accs]}
+        req = db.latest_requested_at(conn)      # чтобы фронт сгруппировал по заявкам (пачкам)
+    return {"items": [_acc_view(a, names, req) for a in accs]}
 
 
 def _norm_reason(reason: str) -> str | None:

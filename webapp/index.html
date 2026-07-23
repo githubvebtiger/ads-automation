@@ -239,7 +239,8 @@ function drawEmpList(list){
     '<button class="btn pri" id="reqAny" style="width:100%;justify-content:center;margin-top:10px"><span style="font-size:15px;line-height:1">+</span> Запросить замену</button></div>'+
     '<div style="flex:1;overflow-y:auto;padding:0 10px 16px;display:flex;flex-direction:column;gap:2px">'+
     (l.length?l.map(empRow).join(""):'<div class="empty" style="padding:24px 14px">Никого не найдено.</div>')+'</div>';
-  const rqa=col.querySelector("#reqAny"); if(rqa) rqa.onclick=()=>openRequest();
+  // единственная кнопка заявки: предвыбирает открытого сотрудника, если он выбран
+  const rqa=col.querySelector("#reqAny"); if(rqa) rqa.onclick=()=>openRequest(PERSON);
   const inp=col.querySelector("#empq"); inp.oninput=()=>{ EMPQ=inp.value; const s=inp.selectionStart; drawEmpList(list); const ni=document.getElementById("empq"); if(ni){ ni.focus(); ni.setSelectionRange(s,s); } };
   col.querySelectorAll("[data-emp]").forEach(e=>e.onclick=()=>{ PERSON=e.dataset.emp; ITAB="all"; IQ=""; SELTICKET=""; drawEmpList(list); drawEmpDetail(list); });
 }
@@ -270,10 +271,8 @@ async function drawEmpDetail(list){
         '<span style="display:inline-flex;align-items:center;gap:6px"><span style="width:6px;height:6px;border-radius:50%;background:#e9a13b"></span><b style="color:var(--text)">'+openT+'</b> открыто</span>'+
         '<span style="display:inline-flex;align-items:center;gap:6px"><span style="width:6px;height:6px;border-radius:50%;background:#4cae6e"></span><b style="color:var(--text)">'+closedT+'</b> закрыто</span>'+
       '</div>'+
-      '<button class="btn pri" id="reqBtn" style="padding:9px 15px"><span style="font-size:15px;line-height:1">+</span> Запросить замену</button>'+
-    '</div></header>';
+    '</div></header>';   // «Запросить замену» — одна кнопка в левой колонке (всегда доступна)
   box.innerHTML=header+'<div id="detbody" style="flex:1;display:flex;flex-direction:column;overflow:hidden"></div>';
-  const rq=document.getElementById("reqBtn"); if(rq) rq.onclick=()=>openRequest(p);
   loadNick(p.chat);
   drawDetBody(p,tickets);
 }
@@ -609,9 +608,10 @@ function openRequest(person){
   const ppl=people();
   // «Себя» (value="" → бэкенд оформит на текущего пользователя) + все заявители.
   // По умолчанию выбран текущий пользователь, если он в списке, иначе «Себя».
+  const pchat=person?String(person.chat||person):"";   // предвыбор — открытый сейчас сотрудник
   const opts='<option value="">Себя — '+esc(meLabel())+'</option>'+
     ppl.map(p=>{ const nick=rosterNick(p.chat);
-      return '<option value="'+esc(p.chat)+'">'+esc(p.name)+(nick?" (@"+esc(nick)+")":"")+'</option>'; }).join("");
+      return '<option value="'+esc(p.chat)+'"'+(String(p.chat)===pchat?" selected":"")+'>'+esc(p.name)+(nick?" (@"+esc(nick)+")":"")+'</option>'; }).join("");
   const o=document.createElement("div"); o.className="over";
   o.innerHTML='<div class="modal">'+
     '<div style="padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:700;letter-spacing:-.01em">Запросить замену</div><div style="font-size:12.5px;color:var(--muted);margin-top:3px">Строка: <b style="color:var(--sub)">имя_профиля прокси</b> — прокси необязателен (host:port:логин:пароль). Профиль создастся с ним.</div></div>'+
@@ -917,13 +917,38 @@ async function drawMyRequests(){
   const box=document.getElementById("mylist"); if(!box) return;
   let items; try{ items=(await api("/api/board")).items||[]; }catch(e){ box.innerHTML='<div class="empty">'+esc(e.message)+'</div>'; return; }
   if(!items.length){ box.innerHTML='<div class="empty">Заявок пока нет — создайте первую выше.</div>'; return; }
-  items.sort((a,b)=>String(b.updated_at||"").localeCompare(String(a.updated_at||"")));
-  box.innerHTML='<section style="background:#fff;border:1px solid var(--line);border-radius:12px;overflow:hidden">'+
-    items.map(a=>'<div style="display:flex;align-items:center;gap:12px;padding:13px 16px;border-top:1px solid var(--line2)">'+
-      '<div style="flex:1;min-width:0"><div style="font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(a.name)+'</div>'+
-        '<div style="margin-top:4px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">'+(a.reason_label?reasonChip(a.reason_label):"")+
-          (a.updated_at?'<span style="font-size:11px;color:var(--faint)">'+esc(ago(a.updated_at))+'</span>':"")+'</div></div>'+
-      stChip(a)+'</div>').join("")+'</section>';
+  // сводка по всем аккаунтам — видно состояние одним взглядом, не листая список
+  const cnt={waiting:0,progress:0,ready:0,problem:0,cancelled:0};
+  items.forEach(a=>{ const b=bucket(a); if(cnt[b]!==undefined) cnt[b]++; });
+  const pill=(n,label,color)=>n?'<span style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)"><span style="width:7px;height:7px;border-radius:50%;background:'+color+'"></span><b style="color:var(--text)">'+n+'</b> '+label+'</span>':'';
+  const summary='<div style="display:flex;gap:14px;flex-wrap:wrap;margin-bottom:11px">'+
+    pill(cnt.waiting,"ждут","#dda43f")+pill(cnt.progress,"в работе","#8b7cf0")+
+    pill(cnt.problem,"проблемы","#e35555")+pill(cnt.ready,"готово","#4cae6e")+'</div>';
+  // группируем по ЗАЯВКАМ (пачкам), чтобы список не разрастался: причина — одна на пачку,
+  // свежая раскрыта, остальные свёрнуты
+  const tickets=ticketsOf(items);
+  const card=(t,i)=>{
+    const n=t.items.length, open=(i===0);
+    const rlab=(t.items.find(a=>a.reason_label)||{}).reason_label||"";
+    const rows=t.items.map(a=>'<div style="display:flex;align-items:center;gap:10px;padding:10px 14px;border-top:1px solid var(--line2)">'+
+        '<span style="flex:1;min-width:0;font-size:13.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(a.name)+'</span>'+
+        stChip(a)+'</div>').join("");
+    return '<section style="background:#fff;border:1px solid var(--line);border-radius:12px;overflow:hidden;margin-bottom:10px">'+
+      '<div class="tkhead" data-tk="'+i+'" style="display:flex;align-items:center;gap:12px;padding:13px 14px;cursor:pointer">'+
+        '<div style="flex:1;min-width:0">'+
+          '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span style="font-size:14px;font-weight:600">'+n+' '+plural(n,"аккаунт","аккаунта","аккаунтов")+'</span>'+(rlab?reasonChip(rlab):"")+'</div>'+
+          '<div style="font-size:11.5px;color:var(--muted);margin-top:3px">'+esc(ago(t.at)||"давно")+' · '+t.done+'/'+n+' готово</div>'+
+        '</div>'+
+        '<span class="tkarrow" style="color:var(--faint);font-size:11px">'+(open?"▾":"▸")+'</span></div>'+
+      '<div class="tkbody" data-tkb="'+i+'"'+(open?'':' style="display:none"')+'>'+rows+'</div></section>';
+  };
+  box.innerHTML=summary+tickets.map(card).join("");
+  box.querySelectorAll(".tkhead").forEach(h=>h.onclick=()=>{
+    const b=box.querySelector('[data-tkb="'+h.dataset.tk+'"]'); if(!b) return;
+    const hidden=(b.style.display==="none");
+    b.style.display=hidden?"":"none";
+    const ar=h.querySelector(".tkarrow"); if(ar) ar.textContent=hidden?"▾":"▸";
+  });
 }
 async function init(){
   const inTg=!!(tg&&tg.initData); if(tg){ try{ tg.ready(); tg.expand(); }catch(e){} }
