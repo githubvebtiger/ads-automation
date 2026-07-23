@@ -103,6 +103,7 @@ def require(*roles):
 class RequestBody(BaseModel):
     names: str = ""                 # имена через пробел/запятую/строки
     target: str = ""                # chat_id сотрудника, на кого оформить (пусто = на себя)
+    reason: str = ""                # причина замены: ban_hook | suspicious | other:<текст>
 
 
 class FulfillItem(BaseModel):
@@ -201,6 +202,8 @@ def _acc_view(a: dict, names: dict | None = None, req: dict | None = None,
         "folder_guess": bool(a.get("folder_guess")),            # папка угадана по пачке — проверить
         "cloud_folder": (folders or {}).get(a.get("name")) or "",  # облачная папка живого профиля (сразу)
         "requested_at": (req or {}).get(a.get("name")) or "",   # для группировки в тикеты
+        "reason": a.get("reason") or "",                        # причина замены (код/other:текст)
+        "reason_label": bot.reason_label(a.get("reason")),      # человеко-понятная причина
     }
 
 
@@ -239,13 +242,27 @@ def api_me(u: dict = Depends(current_user)):
 
 
 @app.get("/api/board")
-def api_board(u: dict = Depends(require("admin", "issuer"))):
-    """Заявки текущего пользователя (его «доска»). Только админ/выдающий —
-    у сотрудника доска живёт в боте."""
+def api_board(u: dict = Depends(require("admin", "issuer", "user"))):
+    """Заявки текущего пользователя (его «доска») — по его chat_id, так что сотрудник
+    видит только свои."""
     with db.connect() as conn:
         accs = db.accounts_for_requester(conn, str(u["chat_id"]))
         names = db.list_names(conn)
     return {"items": [_acc_view(a, names) for a in accs]}
+
+
+def _norm_reason(reason: str) -> str | None:
+    """Валидирует/нормализует причину замены. Возвращает код (`ban_hook`/`suspicious`)
+    или `other:<текст>`; None — если причина не задана/некорректна."""
+    r = (reason or "").strip()
+    if not r:
+        return None
+    if r in ("ban_hook", "suspicious"):
+        return r
+    if r == "other" or r.startswith("other:"):
+        txt = r[len("other:"):].strip() if r.startswith("other:") else ""
+        return ("other:" + txt) if txt else None      # «Другое» без текста — невалидно
+    return None
 
 
 def _split_name_proxy(line: str):
@@ -262,18 +279,23 @@ def _split_name_proxy(line: str):
 
 
 @app.post("/api/request")
-def api_request(body: RequestBody, u: dict = Depends(require("admin", "issuer"))):
+def api_request(body: RequestBody, u: dict = Depends(require("admin", "issuer", "user"))):
     """Создать заявки на замену. Каждая строка: `имя_профиля [прокси]` — прокси
     (host:port[:login:pass]) необязателен, сохраняется на аккаунт, чтобы профиль
-    создался С НИМ при замене. По умолчанию заявка на себя; target — на сотрудника.
-    Сайт — только для админа/выдающего; сотрудник делает заявки в боте."""
+    создался С НИМ при замене. Причина замены обязательна. Сотрудник (user) оформляет
+    заявку только на себя (target игнорируется); админ/выдающий могут указать target."""
+    reason = _norm_reason(body.reason)
+    if not reason:
+        raise HTTPException(status_code=400, detail="Укажите причину замены.")
     target = (body.target or "").strip()
-    created, seen = 0, set()
+    if u["role"] == "user":                         # сотрудник — всегда на себя
+        target = ""
+    created, seen, names_made = 0, set(), []
     with db.connect() as conn:
         if target:                                  # на конкретного сотрудника
             chat = target
             who = db.get_name(conn, target) or ("id " + target)
-        else:                                       # на себя (выдающий)
+        else:                                       # на себя
             chat = str(u["chat_id"])
             who = u["username"] or str(u["chat_id"])
         for raw in (body.names or "").split("\n"):
@@ -281,10 +303,17 @@ def api_request(body: RequestBody, u: dict = Depends(require("admin", "issuer"))
             if not name or name in seen:
                 continue
             seen.add(name)
-            if db.request_replacement(conn, name, requested_by=who, requested_chat=chat):
+            if db.request_replacement(conn, name, requested_by=who,
+                                      requested_chat=chat, reason=reason):
                 created += 1
+                names_made.append(name)
                 if proxy:
                     db.set_proxy(conn, name, proxy)     # указан явно → подтверждён (guess=0)
+        if names_made:                              # уведомить выдающих/админов через outbox
+            txt = ("🆕 Новая заявка на замену от %s (%s): %s"
+                   % (who, bot.reason_label(reason), ", ".join(names_made)))
+            for cid in bot._staff_ids():
+                db.enqueue_notify(conn, cid, txt)
     if not seen:
         raise HTTPException(status_code=400, detail="Не разобрал имена профилей.")
     return {"created": created}
@@ -357,6 +386,9 @@ def api_status(u: dict = Depends(require("admin", "issuer"))):
         issued_today = db.count_fulfilled_since(conn, today0)   # «выдано» = креды вписаны (fulfilled_at)
         issued_week = db.count_fulfilled_since(conn, week0)
         load = db.load_by_requester(conn)
+        reasons_all = db.reasons_since(conn)                    # разбивка замен по причине (всего)
+        requested_today = db.count_requested_since(conn, today0)
+        requested_week = db.count_requested_since(conn, week0)
     by = Counter(a.get("status") or "—" for a in accs)
     pending = sum(1 for a in accs if (a.get("action") or "").strip())
     prob = Counter(a.get("status") for a in accs if bot._status_class(a.get("status")) == "problem")
@@ -374,6 +406,12 @@ def api_status(u: dict = Depends(require("admin", "issuer"))):
         "load_by_person": load_by_person,
         "by_status": [{"status": s, "label": bot.status_label(s), "count": n}
                       for s, n in by.most_common()],
+        "requested_today": requested_today,
+        "requested_week": requested_week,
+        "reasons": [{"reason": r["reason"] or "",
+                     "label": bot.reason_label(r["reason"]) or "— без причины",
+                     "count": r["count"]}
+                    for r in reasons_all],
     }
 
 

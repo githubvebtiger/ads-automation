@@ -76,14 +76,28 @@ def test_config_returns_bot_username(client, monkeypatch):
     assert client.get("/api/config").json()["bot_username"] == "zamenaakkovbot"
 
 
-def test_user_role_has_no_web_access(client):
-    """Сотрудник (user) на сайте не работает: заявки и доска — 403 (он в боте).
-    Но /api/me отдаёт роль, чтобы фронт показал экран «заявки в боте»."""
+def test_user_role_can_request_and_see_own_board(client):
+    """Сотрудник (user) подаёт заявку на сайте (на себя) и видит только свои заявки;
+    аккаунты/статистика ему закрыты (403)."""
     with db.connect() as c:
         db.set_role(c, "555", "user")
+        db.set_role(c, "900", "user")
+        db.request_replacement(c, "vk-other", requested_by="@other", requested_chat="900")
     h = _hdr({"id": 555, "username": "ivan"})
-    assert client.post("/api/request", json={"names": "vk-1"}, headers=h).status_code == 403
-    assert client.get("/api/board", headers=h).status_code == 403
+    # заявка требует причину — без неё 400
+    assert client.post("/api/request", json={"names": "vk-1"}, headers=h).status_code == 400
+    r = client.post("/api/request",
+                    json={"names": "vk-1", "reason": "ban_hook", "target": "900"}, headers=h)
+    assert r.status_code == 200 and r.json()["created"] == 1
+    board = client.get("/api/board", headers=h).json()["items"]
+    # target проигнорирован — заявка на себя; чужую (vk-other) не видит
+    assert {i["name"] for i in board} == {"vk-1"}
+    with db.connect() as c:
+        acc = db.get_account(c, "vk-1")
+    assert acc["requested_chat"] == "555" and acc["reason"] == "ban_hook"
+    # закрытые для сотрудника разделы
+    assert client.get("/api/accounts", headers=h).status_code == 403
+    assert client.get("/api/status", headers=h).status_code == 403
     me = client.get("/api/me", headers=h)
     assert me.status_code == 200 and me.json()["role"] == "user"
 
@@ -94,7 +108,7 @@ def test_issuer_request_and_board_flow(client):
         db.set_role(c, "555", "issuer")
     h = _hdr({"id": 555, "username": "ivan"})
     # по одному имени в строке (имя может содержать пробелы)
-    r = client.post("/api/request", json={"names": "vk-1\nvk-2"}, headers=h)
+    r = client.post("/api/request", json={"names": "vk-1\nvk-2", "reason": "ban_hook"}, headers=h)
     assert r.status_code == 200 and r.json()["created"] == 2
     board = client.get("/api/board", headers=h).json()["items"]
     assert {i["name"] for i in board} == {"vk-1", "vk-2"}
@@ -107,7 +121,8 @@ def test_request_keeps_names_with_spaces(client):
         db.set_role(c, "555", "issuer")
     h = _hdr({"id": 555, "username": "ivan"})
     r = client.post("/api/request",
-                    json={"names": "1.1.1 Виктор Антонович\n1.1.2 Виктор Дмитриевич"}, headers=h)
+                    json={"names": "1.1.1 Виктор Антонович\n1.1.2 Виктор Дмитриевич",
+                          "reason": "suspicious"}, headers=h)
     assert r.status_code == 200 and r.json()["created"] == 2
     board = {i["name"] for i in client.get("/api/board", headers=h).json()["items"]}
     assert board == {"1.1.1 Виктор Антонович", "1.1.2 Виктор Дмитриевич"}
@@ -144,7 +159,7 @@ def test_name_from_tg_shown_instead_of_username(client):
     me = client.get("/api/me", headers=h)
     assert me.status_code == 200 and me.json()["name"] == "Иван П"
     # заявка → в списке аккаунтов заявитель показан именем, а не @ником
-    client.post("/api/request", json={"names": "vk-nm"}, headers=h)
+    client.post("/api/request", json={"names": "vk-nm", "reason": "ban_hook"}, headers=h)
     accs = client.get("/api/accounts", headers=h).json()["items"]
     row = next(i for i in accs if i["name"] == "vk-nm")
     assert row["requested_by"] == "Иван П" and row["requested_chat"] == "555"
@@ -173,7 +188,8 @@ def test_request_on_behalf_of_employee(client):
         db.set_role(c, "900", "user")
         db.set_name(c, "900", "Иван Иванов")
     h = _hdr({"id": 555, "username": "iss"})
-    r = client.post("/api/request", json={"names": "vk-x", "target": "900"}, headers=h)
+    r = client.post("/api/request",
+                    json={"names": "vk-x", "target": "900", "reason": "ban_hook"}, headers=h)
     assert r.status_code == 200 and r.json()["created"] == 1
     accs = client.get("/api/accounts", headers=h).json()["items"]
     row = next(i for i in accs if i["name"] == "vk-x")
@@ -186,7 +202,8 @@ def test_request_with_proxy_sets_account_proxy(client):
     with db.connect() as c:
         db.set_role(c, "777", "issuer")
     r = client.post("/api/request",
-                    json={"names": "1.1.2 Виктор Дмитриевич 1.2.3.4:8000:u:p"},
+                    json={"names": "1.1.2 Виктор Дмитриевич 1.2.3.4:8000:u:p",
+                          "reason": "suspicious"},
                     headers=_hdr({"id": 777}))
     assert r.status_code == 200 and r.json()["created"] == 1
     with db.connect() as c:
@@ -198,7 +215,7 @@ def test_request_with_proxy_sets_account_proxy(client):
 def test_request_without_proxy_still_works(client):
     with db.connect() as c:
         db.set_role(c, "777", "issuer")
-    r = client.post("/api/request", json={"names": "1.1.2 Виктор Дмитриевич"},
+    r = client.post("/api/request", json={"names": "1.1.2 Виктор Дмитриевич", "reason": "ban_hook"},
                     headers=_hdr({"id": 777}))
     assert r.json()["created"] == 1
     with db.connect() as c:
@@ -212,7 +229,7 @@ def test_issuer_orders_and_fulfills_own(client):
         db.set_role(c, "777", "issuer")
     h = _hdr({"id": 777, "username": "iss"})
     # заказ на себя
-    r = client.post("/api/request", json={"names": "vk-self"}, headers=h)
+    r = client.post("/api/request", json={"names": "vk-self", "reason": "ban_hook"}, headers=h)
     assert r.status_code == 200 and r.json()["created"] == 1
     # заявка числится за ним самим (его chat_id) и ждёт выдачи
     accs = client.get("/api/accounts", headers=h).json()["items"]
@@ -234,7 +251,7 @@ def test_draft_saves_creds_without_issuing(client):
     with db.connect() as c:
         db.set_role(c, "777", "issuer")
     h = _hdr({"id": 777, "username": "iss"})
-    client.post("/api/request", json={"names": "vk-d"}, headers=h)
+    client.post("/api/request", json={"names": "vk-d", "reason": "ban_hook"}, headers=h)
     r = client.post("/api/draft",
                     json={"items": [{"name": "vk-d", "login": "79990000000", "password": "pw"}]},
                     headers=h)
@@ -266,7 +283,7 @@ def test_account_log_records_events(client):
     with db.connect() as c:
         db.set_role(c, "777", "issuer")
     h = _hdr({"id": 777})
-    client.post("/api/request", json={"names": "vk-log"}, headers=h)
+    client.post("/api/request", json={"names": "vk-log", "reason": "ban_hook"}, headers=h)
     client.post("/api/fulfill",
                 json={"items": [{"name": "vk-log", "login": "79990000000", "password": "p"}]},
                 headers=h)
@@ -318,6 +335,91 @@ def test_proxy_autofill_from_same_number_other_pack(client, monkeypatch):
     with db.connect() as c:
         row = db.get_account(c, "1.1.2 Пётр")
     assert row["proxy"] == "1.2.3.4:8000:u:p" and row["proxy_guess"] == 1   # флаг «проверить»
+
+
+# --- причина замены + очередь уведомлений ------------------------------------
+
+def test_request_rejects_missing_or_bad_reason(client):
+    """Причина обязательна: пусто/«Другое без текста» → 400."""
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+    h = _hdr({"id": 777})
+    assert client.post("/api/request", json={"names": "vk-1"}, headers=h).status_code == 400
+    assert client.post("/api/request", json={"names": "vk-1", "reason": ""},
+                       headers=h).status_code == 400
+    assert client.post("/api/request", json={"names": "vk-1", "reason": "other"},
+                       headers=h).status_code == 400          # «Другое» без текста
+    assert client.post("/api/request", json={"names": "vk-1", "reason": "wat"},
+                       headers=h).status_code == 400          # неизвестный код
+
+
+def test_reason_saved_to_account_and_replacement(client):
+    """Причина пишется и в accounts, и в replacements; «Другое» — с текстом."""
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+    h = _hdr({"id": 777})
+    client.post("/api/request", json={"names": "vk-r", "reason": "suspicious"}, headers=h)
+    client.post("/api/request", json={"names": "vk-o", "reason": "other:залил не то"}, headers=h)
+    with db.connect() as c:
+        assert db.get_account(c, "vk-r")["reason"] == "suspicious"
+        assert db.get_account(c, "vk-o")["reason"] == "other:залил не то"
+        rr = db.replacements_for(c, "vk-r")
+    assert rr and rr[0]["reason"] == "suspicious"
+    # человекочитаемая подпись в ворклисте
+    accs = client.get("/api/accounts", headers=h).json()["items"]
+    assert next(i for i in accs if i["name"] == "vk-r")["reason_label"] == bot.reason_label("suspicious")
+
+
+def test_request_enqueues_staff_notification(client):
+    """Новая заявка на сайте кладёт уведомление штату в очередь notifications."""
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")          # штат = он сам (issuer)
+    h = _hdr({"id": 777})
+    client.post("/api/request", json={"names": "vk-n", "reason": "ban_hook"}, headers=h)
+    with db.connect() as c:
+        pend = db.take_unsent(c)
+    assert any("777" == n["chat_id"] and "vk-n" in n["text"] for n in pend)
+
+
+def test_fulfill_and_login_enqueue_requester_notifications(client):
+    """«Взято в работу» (fulfill) и «замена готова» (logged_in) уведомляют заявителя."""
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        db.request_replacement(c, "vk-f", requested_by="@u", requested_chat="555", reason="ban_hook")
+    # выдача → уведомление заявителю (555)
+    client.post("/api/fulfill",
+                json={"items": [{"name": "vk-f", "login": "79990000000", "password": "p"}]},
+                headers=_hdr({"id": 777}))
+    with db.connect() as c:
+        pend = db.take_unsent(c)
+        assert any(n["chat_id"] == "555" and "работу" in n["text"] for n in pend)
+        db.mark_sent(c, [n["id"] for n in pend])          # очистили очередь
+        db.set_status(c, "vk-f", "logged_in")             # успешный вход
+        pend2 = db.take_unsent(c)
+    assert any(n["chat_id"] == "555" and "готова" in n["text"] for n in pend2)
+
+
+def test_take_unsent_and_mark_sent(client):
+    """mark_sent убирает из очереди неотправленных."""
+    with db.connect() as c:
+        db.enqueue_notify(c, "555", "hi")
+        first = db.take_unsent(c)
+        assert len(first) == 1
+        db.mark_sent(c, [first[0]["id"]])
+        assert db.take_unsent(c) == []
+
+
+def test_status_includes_reasons(client):
+    """/api/status отдаёт разбивку по причинам."""
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+    h = _hdr({"id": 777})
+    client.post("/api/request", json={"names": "a\nb", "reason": "ban_hook"}, headers=h)
+    client.post("/api/request", json={"names": "c", "reason": "suspicious"}, headers=h)
+    s = client.get("/api/status", headers=h).json()
+    by = {r["reason"]: r["count"] for r in s["reasons"]}
+    assert by.get("ban_hook") == 2 and by.get("suspicious") == 1
+    assert s["requested_week"] >= 3
 
 
 def test_proxy_autofill_nofound_other_number(client, monkeypatch):

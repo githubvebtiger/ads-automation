@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS accounts (
     request      TEXT,   -- заявка на замену: 'requested' или NULL
     requested_by TEXT,   -- кто запросил замену (username для отображения)
     requested_chat TEXT, -- chat_id заявителя (для финального уведомления)
+    reason       TEXT,   -- причина замены: ban_hook | suspicious | other:<текст>|NULL
     attempts     INTEGER DEFAULT 0,  -- число попыток входа (для авто-ретрая с бэк-оффом)
     proxy_guess  INTEGER DEFAULT 0,  -- 1 = прокси взят из пачки (догадка), надо перепроверить
     updated_at   TEXT
@@ -75,6 +76,7 @@ CREATE TABLE IF NOT EXISTS replacements (
     name           TEXT,           -- профиль, который меняют
     requested_by   TEXT,           -- кто запросил (для отображения)
     requested_chat TEXT,           -- chat_id заявителя
+    reason         TEXT,           -- причина: ban_hook | suspicious | other:<текст>|NULL
     requested_at   TEXT,           -- когда запрошена
     fulfilled_at   TEXT,           -- когда выданы креды
     finished_at    TEXT,           -- когда завершилась (вход/отмена); NULL пока идёт
@@ -90,6 +92,14 @@ CREATE TABLE IF NOT EXISTS account_log (
     detail TEXT             -- значение (для status — сам статус)
 );
 CREATE INDEX IF NOT EXISTS idx_log_name ON account_log(name);
+CREATE TABLE IF NOT EXISTS notifications (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id    TEXT,            -- кому отправить
+    text       TEXT,            -- текст сообщения
+    created_at TEXT,            -- когда поставлено в очередь
+    sent_at    TEXT             -- когда отправлено ботом; NULL = ещё не отправлено
+);
+CREATE INDEX IF NOT EXISTS idx_notif_unsent ON notifications(sent_at);
 """
 
 # Колонки, добавленные позже (имя, тип) — для миграции старых БД.
@@ -101,11 +111,21 @@ _LATER_COLUMNS = (
     ("proxy_guess", "INTEGER DEFAULT 0"),
     ("folder", "TEXT"),
     ("folder_guess", "INTEGER DEFAULT 0"),
+    ("reason", "TEXT"),
+)
+
+# Колонки, добавленные позже в таблицу replacements (для миграции старых БД).
+_LATER_COLUMNS_REPL = (
+    ("reason", "TEXT"),
 )
 
 # Статусы «профиль пересоздан/создан, но ещё не залогинен» (кандидаты на вход).
 NEEDS_LOGIN_STATUSES = ("created", "replaced",
                         "created_no_cloud_id", "replaced_no_cloud_id")
+
+# Шаблоны уведомлений заявителю (кладутся в очередь notifications, шлёт бот).
+NOTIFY_FULFILLED = "\U0001F6E0 Заявка взята в работу: {name}"
+NOTIFY_DONE = "✅ Замена готова: {name}"
 
 
 def _now() -> str:
@@ -143,6 +163,10 @@ def init(conn) -> None:
     for col, coltype in _LATER_COLUMNS:
         if col not in cols:
             conn.execute(f"ALTER TABLE accounts ADD COLUMN {col} {coltype}")
+    rcols = {r[1] for r in conn.execute("PRAGMA table_info(replacements)").fetchall()}
+    for col, coltype in _LATER_COLUMNS_REPL:
+        if col not in rcols:
+            conn.execute(f"ALTER TABLE replacements ADD COLUMN {col} {coltype}")
 
 
 def upsert_account(conn, account: dict, now: str | None = None) -> None:
@@ -212,13 +236,51 @@ def account_log(conn, name: str, limit: int = 200) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+# --- очередь уведомлений (outbox) --------------------------------------------
+# webapp/worker не умеют слать в Telegram — кладут сюда, бот раз в N секунд
+# разгребает (см. _job_notify в bot.py) и отправляет.
+
+def enqueue_notify(conn, chat_id, text: str, now: str | None = None) -> None:
+    """Ставит уведомление в очередь на отправку. Пустой chat_id/text игнорируется."""
+    chat_id = str(chat_id or "").strip()
+    text = (text or "").strip()
+    if not chat_id or not text:
+        return
+    conn.execute(
+        "INSERT INTO notifications(chat_id, text, created_at) VALUES(?,?,?)",
+        (chat_id, text, now or _now()))
+
+
+def take_unsent(conn, limit: int = 50) -> list[dict]:
+    """Неотправленные уведомления (старые сверху), для разгребания ботом."""
+    rows = conn.execute(
+        "SELECT id, chat_id, text FROM notifications WHERE sent_at IS NULL "
+        "ORDER BY id LIMIT ?", (limit,)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def mark_sent(conn, ids, now: str | None = None) -> None:
+    """Помечает уведомления как отправленные."""
+    ids = [int(i) for i in (ids or [])]
+    if not ids:
+        return
+    now = now or _now()
+    conn.executemany("UPDATE notifications SET sent_at=? WHERE id=?",
+                     [(now, i) for i in ids])
+
+
 def set_status(conn, name: str, status: str, now: str | None = None) -> None:
-    prev = conn.execute("SELECT status FROM accounts WHERE name=?", (name,)).fetchone()
+    prev = conn.execute(
+        "SELECT status, requested_chat FROM accounts WHERE name=?", (name,)).fetchone()
     _set_field(conn, name, "status", status, now)
-    if not prev or (prev["status"] or "") != (status or ""):   # логируем только смену
+    changed = not prev or (prev["status"] or "") != (status or "")
+    if changed:                                          # логируем только смену
         log_event(conn, name, "status", status or "", now)
     if status in ("logged_in", "already_logged_in"):     # успешный вход завершает замену
         repl_finish(conn, name, status, now)
+        if changed and prev and (prev["requested_chat"] or ""):
+            enqueue_notify(conn, prev["requested_chat"],
+                           NOTIFY_DONE.format(name=name), now)
 
 
 def set_cloud_id(conn, name: str, cloud_id: str, now: str | None = None) -> None:
@@ -294,20 +356,23 @@ def reset_attempts(conn, name: str, now: str | None = None) -> None:
 # --- конвейер замен (заявки) --------------------------------------------------
 
 def request_replacement(conn, name: str, requested_by: str | None = None,
-                        requested_chat: str | None = None, now: str | None = None) -> bool:
+                        requested_chat: str | None = None, now: str | None = None,
+                        reason: str | None = None) -> bool:
     """Сотрудник просит замену профиля по имени. Создаёт строку, если её нет.
-    Пустое имя игнорируется (возвращает False). requested_chat — chat_id для уведомления."""
+    Пустое имя игнорируется (возвращает False). requested_chat — chat_id для уведомления.
+    reason — причина замены (ban_hook | suspicious | other:<текст>)."""
     name = (name or "").strip()
     if not name:
         return False
     now = now or _now()
+    reason = (reason or "").strip() or None
     conn.execute("INSERT OR IGNORE INTO accounts (name, updated_at) VALUES (?, ?)", (name, now))
     conn.execute(
         "UPDATE accounts SET request='requested', requested_by=?, requested_chat=?, "
-        "status='requested', updated_at=? WHERE name=?",
-        (requested_by, requested_chat, now, name),
+        "reason=?, status='requested', updated_at=? WHERE name=?",
+        (requested_by, requested_chat, reason, now, name),
     )
-    repl_start(conn, name, requested_by, requested_chat, now)
+    repl_start(conn, name, requested_by, requested_chat, now, reason)
     log_event(conn, name, "request", requested_by or "", now)
     return True
 
@@ -518,6 +583,9 @@ def fulfill_request(conn, name: str, vk_login: str, vk_password: str,
     """Выдающий вписывает новые креды под заявку: ставит логин/пароль и action='replace',
     снимает заявку. Возвращает 1, если заявка была (и обновлена), иначе 0."""
     now = now or _now()
+    row = conn.execute(
+        "SELECT requested_chat FROM accounts WHERE name=? AND request='requested'",
+        (name,)).fetchone()
     cur = conn.execute(
         "UPDATE accounts SET vk_login=?, vk_password=?, action='replace', "
         "request=NULL, status='fulfilled', updated_at=? WHERE name=? AND request='requested'",
@@ -526,6 +594,9 @@ def fulfill_request(conn, name: str, vk_login: str, vk_password: str,
     if cur.rowcount:
         repl_fulfilled(conn, name, now)
         log_event(conn, name, "fulfilled", "креды выданы", now)
+        if row and (row["requested_chat"] or ""):
+            enqueue_notify(conn, row["requested_chat"],
+                           NOTIFY_FULFILLED.format(name=name), now)
     return cur.rowcount
 
 
@@ -582,14 +653,15 @@ def _repl_open(conn, name: str):
         (name,)).fetchone()
 
 
-def repl_start(conn, name: str, requested_by=None, requested_chat=None, now: str | None = None) -> None:
+def repl_start(conn, name: str, requested_by=None, requested_chat=None,
+               now: str | None = None, reason=None) -> None:
     """Открывает запись замены (заявка). Если открытая уже есть — не плодим дубли."""
     if _repl_open(conn, name):
         return
     now = now or _now()
     conn.execute(
-        "INSERT INTO replacements(name, requested_by, requested_chat, requested_at, updated_at) "
-        "VALUES(?,?,?,?,?)", (name, requested_by, requested_chat, now, now))
+        "INSERT INTO replacements(name, requested_by, requested_chat, reason, requested_at, updated_at) "
+        "VALUES(?,?,?,?,?,?)", (name, requested_by, requested_chat, reason, now, now))
 
 
 def repl_fulfilled(conn, name: str, now: str | None = None) -> None:
@@ -640,6 +712,29 @@ def count_fulfilled_since(conn, since_iso: str) -> int:
         "SELECT COUNT(*) AS c FROM replacements "
         "WHERE fulfilled_at IS NOT NULL AND fulfilled_at >= ?",
         (since_iso,)).fetchone()
+    return row["c"]
+
+
+def reasons_since(conn, since_iso: str | None = None) -> list[dict]:
+    """Разбивка замен по причине (для статистики банов). Опц. фильтр по requested_at.
+    Возвращает [{reason, count}] (больше сверху); reason=None → «без причины»."""
+    if since_iso:
+        rows = conn.execute(
+            "SELECT reason, COUNT(*) AS count FROM replacements "
+            "WHERE requested_at IS NOT NULL AND requested_at >= ? "
+            "GROUP BY reason ORDER BY count DESC", (since_iso,)).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT reason, COUNT(*) AS count FROM replacements "
+            "GROUP BY reason ORDER BY count DESC").fetchall()
+    return [{"reason": r["reason"], "count": r["count"]} for r in rows]
+
+
+def count_requested_since(conn, since_iso: str) -> int:
+    """Сколько замен ЗАПРОШЕНО начиная с since_iso (по requested_at)."""
+    row = conn.execute(
+        "SELECT COUNT(*) AS c FROM replacements "
+        "WHERE requested_at IS NOT NULL AND requested_at >= ?", (since_iso,)).fetchone()
     return row["c"]
 
 

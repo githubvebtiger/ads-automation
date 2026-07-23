@@ -131,6 +131,23 @@ const STATUS_STYLE={
 function stStyle(a){ const s=a.status||""; if(STATUS_STYLE[s]) return STATUS_STYLE[s]; if(s.indexOf("error")===0) return STATUS_STYLE.failed; return STCOL[bucket(a)]; }
 function stChip(a,lg){ const c=stStyle(a), live=bucket(a)==="progress"?" live":"";
   return '<span class="chip'+(lg?" lg":"")+'" style="background:'+c.bg+';color:'+c.fg+'"><span class="dot'+live+'" style="background:'+c.dot+'"></span>'+esc(a.label||GRP[bucket(a)])+'</span>'; }
+// причины замены (для формы заявки и статистики). Подпись на показ берём с сервера
+// (a.reason_label), а этот список — для выпадашки при создании заявки.
+const REASONS=[["ban_hook","🪝 Бан за хук"],["suspicious","⚠️ Подозрительная активность"],["other","✍️ Другое (свой текст)"]];
+function reasonChip(label){ label=(label||"").trim(); if(!label) return "";
+  return '<span title="причина замены" style="font-size:11px;color:#7a6a3a;background:#f7efdc;padding:1px 8px;border-radius:8px;white-space:nowrap">'+esc(label)+'</span>'; }
+// разметка выбора причины (селект + поле «своё»); readReason() собирает код/other:текст
+function reasonPickHtml(){
+  return '<select class="f" id="rreason" style="width:100%;padding:10px 12px;border-color:#e4e4e9;cursor:pointer">'+
+      '<option value="">— причина замены —</option>'+
+      REASONS.map(r=>'<option value="'+r[0]+'">'+esc(r[1])+'</option>').join("")+'</select>'+
+      '<input class="f" id="rother" placeholder="Опишите причину" style="display:none;width:100%;margin-top:8px;padding:10px 12px;border:1px solid #e4e4e9;border-radius:10px">'; }
+function wireReasonPick(root){ const sel=root.querySelector("#rreason"), oth=root.querySelector("#rother");
+  if(sel&&oth) sel.onchange=()=>{ oth.style.display=sel.value==="other"?"block":"none"; if(sel.value==="other") oth.focus(); }; }
+function readReason(root){ const sel=root.querySelector("#rreason"), oth=root.querySelector("#rother");
+  const v=sel?sel.value:""; if(!v) return {ok:false,reason:""};
+  if(v==="other"){ const t=(oth&&oth.value||"").trim(); return t?{ok:true,reason:"other:"+t}:{ok:false,reason:"",need:"текст причины"}; }
+  return {ok:true,reason:v}; }
 
 // --- данные ------------------------------------------------------------------
 async function loadAccounts(force){ if(force||!CACHE.accounts){ CACHE.accounts=(await api("/api/accounts")).items; CACHE.at=Date.now(); } ACC=CACHE.accounts; return ACC; }
@@ -383,6 +400,7 @@ function detRow(a){
     :'<span class="lnk fassign" data-assign="'+esc(a.name)+'" style="font-size:11px">'+fLabel+'</span>';
   return '<div class="drow" style="display:grid;grid-template-columns:1.05fr 0.6fr 2.35fr 236px;gap:14px;align-items:start;padding:10px 24px;border-bottom:1px solid var(--line2)">'+
     '<div style="min-width:0"><div class="lnk" data-log="'+esc(a.name)+'" title="Открыть лог аккаунта" style="font-size:13px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer">'+esc(a.name)+'</div>'+
+      (a.reason_label?'<div style="margin-top:3px">'+reasonChip(a.reason_label)+'</div>':'')+
       '<div data-fld="'+esc(a.name)+'" style="font-size:11px;margin-top:2px;display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span class="fldtxt" style="color:var(--faint)">'+fldtxt+'</span>'+fassign+'</div></div>'+
     '<div>'+stChip(a)+(b==="progress"&&a.updated_at?'<div style="font-size:11px;color:var(--faint);margin-top:3px">'+esc(ago(a.updated_at))+' в работе</div>':"")+'</div>'+
     credCell+
@@ -579,13 +597,18 @@ function openRequest(person){
     '<div style="padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:800;letter-spacing:-.01em">Запросить замену</div><div style="font-size:12.5px;color:var(--muted);margin-top:3px">Строка: <b style="color:var(--sub)">имя_профиля прокси</b> — прокси необязателен (host:port:логин:пароль). Профиль создастся с ним.</div></div>'+
     '<div style="padding:18px 22px"><div style="font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin-bottom:6px">Для кого</div>'+
       '<select class="f" id="rtarget" style="width:100%;padding:10px 12px;border-color:#e4e4e9;cursor:pointer;margin-bottom:12px">'+opts+'</select>'+
-      '<textarea id="rta" placeholder="1.1.2 Виктор Дмитриевич 1.2.3.4:8000:user:pass&#10;vk-79990000000 5.6.7.8:8000:user:pass&#10;…" style="width:100%;height:130px;resize:vertical;padding:12px 14px;border:1px solid #e4e4e9;border-radius:10px;font-family:var(--mono);font-size:12.5px;line-height:1.6;background:var(--soft)"></textarea></div>'+
+      '<div style="font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin-bottom:6px">Причина замены</div>'+
+      reasonPickHtml()+
+      '<textarea id="rta" placeholder="1.1.2 Виктор Дмитриевич 1.2.3.4:8000:user:pass&#10;vk-79990000000 5.6.7.8:8000:user:pass&#10;…" style="width:100%;height:130px;resize:vertical;margin-top:12px;padding:12px 14px;border:1px solid #e4e4e9;border-radius:10px;font-family:var(--mono);font-size:12.5px;line-height:1.6;background:var(--soft)"></textarea></div>'+
     '<div style="padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:10px"><button class="btn" id="rcancel" style="color:var(--sub);font-weight:600">Отмена</button><button class="btn pri" id="rapply">Запросить</button></div></div>';
   o.onclick=e=>{ if(e.target===o) o.remove(); };
   o.querySelector("#rcancel").onclick=()=>o.remove();
+  wireReasonPick(o);
   o.querySelector("#rapply").onclick=async ev=>{ const names=o.querySelector("#rta").value, target=o.querySelector("#rtarget").value;
-    if(!names.trim()) return toast("Впишите имена аккаунтов"); ev.target.disabled=true;
-    try{ const r=await api("/api/request",{method:"POST",body:JSON.stringify({names,target})}); toast("Заявок создано: "+r.created); o.remove(); refresh(); }catch(e){ toast(e.message); ev.target.disabled=false; } };
+    if(!names.trim()) return toast("Впишите имена аккаунтов");
+    const rr=readReason(o); if(!rr.ok) return toast(rr.need?("Впишите "+rr.need):"Выберите причину замены");
+    ev.target.disabled=true;
+    try{ const r=await api("/api/request",{method:"POST",body:JSON.stringify({names,target,reason:rr.reason})}); toast("Заявок создано: "+r.created); o.remove(); refresh(); }catch(e){ toast(e.message); ev.target.disabled=false; } };
   document.body.appendChild(o); o.querySelector("#rta").focus();
 }
 
@@ -775,6 +798,8 @@ async function renderStats(){
   let s; try{ s=await api("/api/status"); }catch(e){ document.getElementById("statbody").innerHTML='<div class="empty">'+esc(e.message)+'</div>'; return; }
   const kpi=(v,l,ac)=>'<div style="background:#fff;border:1px solid var(--line);border-radius:10px;padding:20px 22px;border-top:3px solid '+ac+'"><div style="font-size:32px;font-weight:800;letter-spacing:-.02em;line-height:1">'+v+'</div><div style="font-size:13px;color:var(--muted);margin-top:8px">'+l+'</div></div>';
   const maxP=Math.max(1,...s.problems_by_type.map(p=>p.count)), maxL=Math.max(1,...s.load_by_person.map(p=>p.count)), maxS=Math.max(1,...s.by_status.map(x=>x.count));
+  const reasons=s.reasons||[], maxR=Math.max(1,...reasons.map(r=>r.count));
+  const reasonDot=l=>{ l=(l||"").toLowerCase(); if(l.includes("хук")) return "#e35555"; if(l.includes("подозр")) return "#ef8f3c"; return "#9b9ba6"; };
   const barRow=(label,count,w,dot)=>'<div style="padding:15px 18px;border-top:1px solid var(--line2)"><div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:9px"><span style="display:inline-flex;align-items:center;gap:9px;font-size:14px;font-weight:600">'+(dot?'<span style="width:8px;height:8px;border-radius:50%;background:'+dot+'"></span>':"")+esc(label)+'</span><b style="font-size:15px;font-weight:800">'+count+'</b></div><div style="height:6px;border-radius:4px;background:#f1f1f4;overflow:hidden"><div style="height:100%;width:'+w+';background:'+(dot||"var(--accent)")+';border-radius:4px"></div></div></div>';
   // «Все статусы» — строка-грид (метка | бар | число), как в макете
   const stColor=l=>{ l=(l||"").toLowerCase(); if(l.includes("готов")||l.includes("выдан")) return "#4cae6e"; if(l.includes("sms")||l.includes("код")) return "#ef8f3c"; if(l.includes("отмен")) return "#babac2"; if(l.includes("не выш")||l.includes("проблем")||l.includes("ошиб")||l.includes("не удал")) return "#e35555"; if(l.includes("жд")||l.includes("выдач")||l.includes("очеред")) return "#e9a13b"; return "#9b9ba6"; };
@@ -783,9 +808,10 @@ async function renderStats(){
   const cap=t=>'<div style="font-size:13px;font-weight:700;color:var(--muted);margin-bottom:10px">'+t+'</div>';
   document.getElementById("statbody").innerHTML='<div style="max-width:1180px;margin:0 auto;display:flex;flex-direction:column;gap:22px">'+
     '<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:16px">'+
-      kpi(s.total,"всего аккаунтов","#201e1d")+kpi(s.issued_today,"выдано сегодня","#4cae6e")+kpi(s.issued_week,"выдано за неделю","#201e1d")+kpi(s.pending_actions,"в очереди действий","#e9a13b")+'</div>'+
-    '<div style="display:grid;grid-template-columns:1fr 1fr;gap:22px"><div>'+cap("Проблемы по типам")+sect(s.problems_by_type.length?s.problems_by_type.map(p=>barRow(p.label,p.count,Math.round(p.count/maxP*100)+"%","#e35555")).join(""):'<div class="empty">Пусто.</div>')+'</div>'+
-    '<div>'+cap("Нагрузка по сотрудникам")+sect(s.load_by_person.length?s.load_by_person.map(p=>barRow(p.name,p.count,Math.round(p.count/maxL*100)+"%","#5b4be0")).join(""):'<div class="empty">Пусто.</div>')+'</div></div>'+
+      kpi(s.total,"всего аккаунтов","#201e1d")+kpi(s.issued_today,"выдано сегодня","#4cae6e")+kpi(s.requested_week!=null?s.requested_week:"—","заявок за неделю","#e35555")+kpi(s.pending_actions,"в очереди действий","#e9a13b")+'</div>'+
+    '<div style="display:grid;grid-template-columns:1fr 1fr;gap:22px"><div>'+cap("Причины замен (баны)")+sect(reasons.length?reasons.map(r=>barRow(r.label,r.count,Math.round(r.count/maxR*100)+"%",reasonDot(r.label))).join(""):'<div class="empty">Пока нет замен.</div>')+'</div>'+
+    '<div>'+cap("Проблемы по типам")+sect(s.problems_by_type.length?s.problems_by_type.map(p=>barRow(p.label,p.count,Math.round(p.count/maxP*100)+"%","#e35555")).join(""):'<div class="empty">Пусто.</div>')+'</div></div>'+
+    '<div>'+cap("Нагрузка по сотрудникам")+sect(s.load_by_person.length?s.load_by_person.map(p=>barRow(p.name,p.count,Math.round(p.count/maxL*100)+"%","#5b4be0")).join(""):'<div class="empty">Пусто.</div>')+'</div>'+
     '<div>'+cap("Все статусы")+sect(s.by_status.map(x=>barRowGrid(x.label,x.count,Math.round(x.count/maxS*100)+"%",stColor(x.label))).join(""))+'</div></div>';
 }
 
@@ -813,12 +839,56 @@ async function showLogin(){ let cfg={}; try{ cfg=await (await fetch("/api/config
 async function showEmployeeNotice(){ let cfg={}; try{ cfg=await (await fetch("/api/config")).json(); }catch(e){}
   const uname=cfg.bot_username?"@"+cfg.bot_username:"боте", url=cfg.bot_username?"https://t.me/"+cfg.bot_username:"";
   document.getElementById("root").innerHTML='<div style="max-width:360px;margin:12vh auto 0;padding:0 16px"><div style="background:#fff;border:1px solid var(--line);border-radius:16px;text-align:center;padding:30px 24px"><div style="width:46px;height:46px;border-radius:13px;background:var(--accent);margin:0 auto 16px"></div><div style="font-weight:800;font-size:18px;margin-bottom:6px">Заявки — в боте</div><div style="color:var(--muted);margin-bottom:20px;font-size:13.5px">Замены запрашиваются в чате с ботом '+esc(uname)+': напишите имена профилей.</div>'+(url?'<a class="btn pri" href="'+url+'" target="_blank" rel="noopener" style="width:100%;justify-content:center">Открыть бота '+esc(uname)+'</a>':"")+((tg&&tg.initData)?"":'<div style="margin-top:14px"><a href="/auth/logout" class="lnk">выйти</a></div>')+'</div></div>'; }
+// --- КАБИНЕТ СОТРУДНИКА (роль user): форма заявки + свои заявки со статусом --------
+async function userHome(){
+  const logout=(tg&&tg.initData)?"":' · <a href="/auth/logout" class="lnk">выйти</a>';
+  document.getElementById("root").innerHTML=
+    '<div style="max-width:600px;margin:0 auto;padding:22px 16px 60px">'+
+      '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:18px">'+
+        '<div><div style="font-size:20px;font-weight:800;letter-spacing:-.02em">Заявки на замену</div>'+
+          '<div style="font-size:12.5px;color:var(--muted);margin-top:2px">'+esc(meLabel())+logout+'</div></div>'+
+        '<div class="avatar" style="width:38px;height:38px">'+esc((meLabel()[0]||"?").toUpperCase())+'</div>'+
+      '</div>'+
+      '<section style="background:#fff;border:1px solid var(--line);border-radius:14px;padding:18px 18px 16px;margin-bottom:22px">'+
+        '<div style="font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin-bottom:6px">Причина замены</div>'+
+        reasonPickHtml()+
+        '<div style="font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin:14px 0 6px">Имена профилей — по одному в строке</div>'+
+        '<textarea id="uta" placeholder="1.1.2 Виктор Дмитриевич&#10;vk-79990000000&#10;…" style="width:100%;height:120px;resize:vertical;padding:12px 14px;border:1px solid #e4e4e9;border-radius:10px;font-family:var(--mono);font-size:12.5px;line-height:1.6;background:var(--soft)"></textarea>'+
+        '<button class="btn pri" id="usend" style="width:100%;justify-content:center;margin-top:12px;padding:12px">Отправить заявку</button>'+
+      '</section>'+
+      '<div style="font-size:13px;font-weight:700;color:var(--muted);margin-bottom:10px">Мои заявки</div>'+
+      '<div id="mylist"><div class="empty">Загрузка…</div></div>'+
+    '</div>';
+  const root=document.getElementById("root");
+  wireReasonPick(root);
+  root.querySelector("#usend").onclick=async ev=>{
+    const names=root.querySelector("#uta").value;
+    if(!names.trim()) return toast("Впишите имена профилей");
+    const rr=readReason(root); if(!rr.ok) return toast(rr.need?("Впишите "+rr.need):"Выберите причину замены");
+    ev.target.disabled=true;
+    try{ const r=await api("/api/request",{method:"POST",body:JSON.stringify({names,reason:rr.reason})});
+      toast("Заявок создано: "+r.created); root.querySelector("#uta").value=""; await drawMyRequests(); }
+    catch(e){ toast(e.message); } finally{ ev.target.disabled=false; } };
+  await drawMyRequests();
+}
+async function drawMyRequests(){
+  const box=document.getElementById("mylist"); if(!box) return;
+  let items; try{ items=(await api("/api/board")).items||[]; }catch(e){ box.innerHTML='<div class="empty">'+esc(e.message)+'</div>'; return; }
+  if(!items.length){ box.innerHTML='<div class="empty">Заявок пока нет — создайте первую выше.</div>'; return; }
+  items.sort((a,b)=>String(b.updated_at||"").localeCompare(String(a.updated_at||"")));
+  box.innerHTML='<section style="background:#fff;border:1px solid var(--line);border-radius:12px;overflow:hidden">'+
+    items.map(a=>'<div style="display:flex;align-items:center;gap:12px;padding:13px 16px;border-top:1px solid var(--line2)">'+
+      '<div style="flex:1;min-width:0"><div style="font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(a.name)+'</div>'+
+        '<div style="margin-top:4px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">'+(a.reason_label?reasonChip(a.reason_label):"")+
+          (a.updated_at?'<span style="font-size:11px;color:var(--faint)">'+esc(ago(a.updated_at))+'</span>':"")+'</div></div>'+
+      stChip(a)+'</div>').join("")+'</section>';
+}
 async function init(){
   const inTg=!!(tg&&tg.initData); if(tg){ try{ tg.ready(); tg.expand(); }catch(e){} }
   try{ ME=await api("/api/me"); }catch(e){ if(inTg){ document.getElementById("root").innerHTML='<div class="empty">Нет доступа. '+esc(e.message)+'</div>'; return; } return showLogin(); }
   if(!ME.role){ const u=ME.username?"@"+esc(ME.username):"id "+esc(ME.chat_id);
     document.getElementById("root").innerHTML='<div class="empty"><div style="font-size:15px;font-weight:700;color:var(--text);margin-bottom:6px">Доступ ещё не выдан</div>Сообщите админу свой ник: <b>'+u+'</b>.'+(inTg?"":' <a href="/auth/logout" class="lnk">выйти</a>')+'</div>'; return; }
-  if(ME.role==="user") return showEmployeeNotice();
+  if(ME.role==="user") return userHome();
   go();
 }
 init();

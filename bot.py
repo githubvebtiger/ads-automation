@@ -112,6 +112,7 @@ RECREATE_INTERVAL = int(os.environ.get("VK_RECREATE_INTERVAL", "120"))   # пе�
 LOGIN_INTERVAL = int(os.environ.get("VK_LOGIN_INTERVAL", "60"))          # частота волн логина
 RETRY_INTERVAL = int(os.environ.get("VK_RETRY_INTERVAL", "600"))         # авто-ретрай failed/flood
 SWEEP_INTERVAL = int(os.environ.get("VK_SWEEP_INTERVAL", "600"))         # метёлка зависших профилей (0=выкл)
+NOTIFY_INTERVAL = int(os.environ.get("VK_NOTIFY_INTERVAL", "20"))        # разгребание очереди уведомлений
 # Публичный HTTPS-адрес Mini App (из Cloudflare Tunnel). Пусто = веб-интерфейс выключен.
 WEBAPP_URL = os.environ.get("VK_WEBAPP_URL", "").strip()
 # Профили независимы (свой аккаунт+прокси) — общего лимита VK нет; ограничивают
@@ -427,6 +428,27 @@ def _status_class(status: str | None) -> str:
     return "wait"
 
 
+# Причины замены (для заявок и статистики банов). Формат хранения в БД:
+# код (`ban_hook`/`suspicious`) либо `other:<произвольный текст>`.
+REASON_LABELS = {
+    "ban_hook": "🪝 Бан за хук",
+    "suspicious": "⚠️ Подозрительная активность",
+    "other": "✍️ Другое",
+}
+REASON_CODES = ("ban_hook", "suspicious", "other")
+
+
+def reason_label(reason: str | None) -> str:
+    """Человеко-понятная причина замены (или '' если не задана)."""
+    r = (reason or "").strip()
+    if not r:
+        return ""
+    if r.startswith("other:"):
+        txt = r[len("other:"):].strip()
+        return ("✍️ " + txt) if txt else REASON_LABELS["other"]
+    return REASON_LABELS.get(r, r)
+
+
 def my_requests_text(accounts: list[dict]) -> str:
     """Список заявок сотрудника со статусами (для «Мои заявки»)."""
     if not accounts:
@@ -670,13 +692,13 @@ def _menu_markup(role: str | None):
     elif role == "issuer":
         rows = [[BTN_REQUESTS]]
     elif role == "user":
-        rows = [[BTN_REQUEST], [BTN_MY_REQUESTS]]
+        rows = [[BTN_MY_REQUESTS]]     # заявки теперь на сайте; в боте — только «мои заявки»
     else:
         rows = [["/whoami"]]
     # Если задан адрес сайта — первыми делаем кнопки открытия веб-интерфейса.
     # «Открыть сайт» — автологин в обычном браузере (удобно на ПК/Desktop);
     # «Открыть приложение» — Mini App прямо в Telegram (удобно на телефоне).
-    if WEBAPP_URL and role in ("admin", "issuer"):   # сайт — только админ/выдающий, сотрудник в боте
+    if WEBAPP_URL and role in ("admin", "issuer", "user"):   # сотрудник теперь тоже подаёт заявки на сайте
         rows = [[KeyboardButton("🚀 Открыть приложение",
                                 web_app=WebAppInfo(url=WEBAPP_URL))]] + rows
         rows = [[BTN_SITE]] + rows
@@ -1363,6 +1385,13 @@ async def on_text(update, context):
         if role not in ("admin", "issuer", "user"):
             await update.message.reply_text("Доступ не настроен — сообщите админу свой @username.")
             return
+        if role == "user":       # сотрудник теперь подаёт заявки на сайте
+            link = ("\n" + WEBAPP_URL) if WEBAPP_URL else ""
+            await update.message.reply_text(
+                "Заявки теперь оформляются на сайте — откройте приложение кнопкой ниже "
+                "и заполните форму (имена профилей + причина)." + link,
+                reply_markup=_menu_markup(role))
+            return
         context.user_data["awaiting"] = "request"
         await _safe_reply(update.message, REQUEST_HINT, parse_mode="Markdown")
         return
@@ -1669,6 +1698,34 @@ async def _job_login(context):
                       "🧩 Капча при входе: " + ", ".join(captcha) + " — нужна ручная проверка.")
 
 
+async def _job_notify(context):
+    """Разгребает очередь уведомлений (db.notifications), которую наполняют webapp и
+    воркер (они не умеют слать в Telegram). Отправляет и помечает как sent."""
+    def take():
+        with db.connect() as conn:
+            return db.take_unsent(conn, limit=50)
+    try:
+        pending = await asyncio.to_thread(take)
+    except Exception:
+        log.exception("job notify (take) error")
+        return
+    if not pending:
+        return
+    for n in pending:
+        try:
+            await context.bot.send_message(n["chat_id"], n["text"])
+        except Exception:
+            pass  # адресат мог заблокировать бота — не копим вечно, помечаем всё как обработанное
+    ids = [n["id"] for n in pending]
+    def mark():
+        with db.connect() as conn:
+            db.mark_sent(conn, ids)
+    try:
+        await asyncio.to_thread(mark)
+    except Exception:
+        log.exception("job notify (mark) error")
+
+
 async def _job_retry(context):
     """Авто-ретрай: раз в RETRY_INTERVAL возвращает в очередь упавшие (failed/flood),
     что не исчерпали попытки и отлежали кулдаун. Их подхватит обычный логин-джоб."""
@@ -1790,6 +1847,7 @@ def main() -> None:
         app.job_queue.run_repeating(_job_recreate, interval=RECREATE_INTERVAL, first=10)
         app.job_queue.run_repeating(_job_login, interval=LOGIN_INTERVAL, first=20)
         app.job_queue.run_repeating(_job_retry, interval=RETRY_INTERVAL, first=RETRY_INTERVAL)
+        app.job_queue.run_repeating(_job_notify, interval=NOTIFY_INTERVAL, first=15)
         if SWEEP_INTERVAL > 0:
             app.job_queue.run_repeating(_job_sweep, interval=SWEEP_INTERVAL, first=SWEEP_INTERVAL)
         log.info("Воркер: пересоздание %ss, логин %ss по %d, авто-ретрай %ss, метёлка %ss",
