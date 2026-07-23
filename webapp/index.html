@@ -108,8 +108,8 @@ async function apiBlob(path){ const h={}; if(tg&&tg.initData) h["X-Telegram-Init
   const r=await fetch(path,{headers:h}); if(!r.ok) throw new Error("Ошибка "+r.status); return r.blob(); }
 
 // статус аккаунта → бакет+цвета (по нашим cls/status)
-const STCOL={ waiting:{bg:"#fdf3e3",fg:"#a86a12",dot:"#e9a13b"}, problem:{bg:"#fdecec",fg:"#c23b3b",dot:"#e35555"},
-  ready:{bg:"#eaf6ee",fg:"#2f7d4d",dot:"#4cae6e"}, progress:{bg:"#ede9fe",fg:"#6d28d9",dot:"#7c3aed"},
+const STCOL={ waiting:{bg:"#f5f1e7",fg:"#8a6d2f",dot:"#dda43f"}, problem:{bg:"#fdecec",fg:"#c23b3b",dot:"#e35555"},
+  ready:{bg:"#eaf6ee",fg:"#2f7d4d",dot:"#4cae6e"}, progress:{bg:"#f1eefb",fg:"#6a5bc0",dot:"#8b7cf0"},
   cancelled:{bg:"#f1f1f4",fg:"#8a8a94",dot:"#babac2"} };
 const GRP={ waiting:"Ждут выдачи", problem:"Проблемы", progress:"В работе", ready:"Выдано", cancelled:"Отменены" };
 const GORDER={ waiting:0, problem:1, progress:2, ready:3, cancelled:4 };
@@ -122,11 +122,11 @@ function bucket(a){
 // цвет на КАЖДЫЙ конкретный статус (а не только на грубую группу) — чтобы флуд/
 // капча/нет-аккаунта/прокси/не-вышло различались с одного взгляда
 const STATUS_STYLE={
-  requested:{bg:"#fdf3e3",fg:"#a86a12",dot:"#e9a13b"},
-  fulfilled:{bg:"#ede9fe",fg:"#6d28d9",dot:"#7c3aed"}, created:{bg:"#ede9fe",fg:"#6d28d9",dot:"#7c3aed"},
-  replaced:{bg:"#ede9fe",fg:"#6d28d9",dot:"#7c3aed"}, created_no_cloud_id:{bg:"#ede9fe",fg:"#6d28d9",dot:"#7c3aed"}, replaced_no_cloud_id:{bg:"#ede9fe",fg:"#6d28d9",dot:"#7c3aed"},
+  requested:{bg:"#f5f1e7",fg:"#8a6d2f",dot:"#dda43f"},
+  fulfilled:{bg:"#f1eefb",fg:"#6a5bc0",dot:"#8b7cf0"}, created:{bg:"#f1eefb",fg:"#6a5bc0",dot:"#8b7cf0"},
+  replaced:{bg:"#f1eefb",fg:"#6a5bc0",dot:"#8b7cf0"}, created_no_cloud_id:{bg:"#f1eefb",fg:"#6a5bc0",dot:"#8b7cf0"}, replaced_no_cloud_id:{bg:"#f1eefb",fg:"#6a5bc0",dot:"#8b7cf0"},
   logged_in:{bg:"#eaf6ee",fg:"#2f7d4d",dot:"#4cae6e"}, already_logged_in:{bg:"#eaf6ee",fg:"#2f7d4d",dot:"#4cae6e"},
-  flood_control:{bg:"#fdf3e3",fg:"#a86a12",dot:"#e9a13b"},
+  flood_control:{bg:"#f5f1e7",fg:"#8a6d2f",dot:"#dda43f"},
   captcha:{bg:"#fdf0e6",fg:"#b7671a",dot:"#ef8f3c"}, needs_2fa:{bg:"#fdf0e6",fg:"#b7671a",dot:"#ef8f3c"},
   no_account:{bg:"#fdecec",fg:"#c23b3b",dot:"#e35555"}, wrong_password:{bg:"#fdecec",fg:"#c23b3b",dot:"#e35555"}, bad_proxy:{bg:"#fdecec",fg:"#c23b3b",dot:"#e35555"}, failed:{bg:"#fdecec",fg:"#c23b3b",dot:"#e35555"},
   paused:{bg:"#eef0f4",fg:"#5c6270",dot:"#9aa2b1"},
@@ -404,7 +404,7 @@ function detRow(a){
   // выдан (готов) → смена папки недоступна (серым, без клика); иначе кликабельная ссылка
   const fassign=(b==="ready")?'<span style="font-size:11px;color:#c9c9d0" title="Аккаунт выдан — смена папки недоступна">'+fLabel+'</span>'
     :'<span class="lnk fassign" data-assign="'+esc(a.name)+'" style="font-size:11px">'+fLabel+'</span>';
-  return '<div class="drow" style="display:grid;grid-template-columns:1.05fr 0.6fr 2.35fr 236px;gap:14px;align-items:start;padding:10px 24px;border-bottom:1px solid var(--line2)">'+
+  return '<div class="drow" style="display:grid;grid-template-columns:1.05fr 0.6fr 2.35fr 236px;gap:14px;align-items:start;padding:14px 24px;border-bottom:1px solid var(--line2)">'+
     '<div style="min-width:0"><div class="lnk" data-log="'+esc(a.name)+'" title="Открыть лог аккаунта" style="font-size:13px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer">'+esc(a.name)+'</div>'+
       '<div data-fld="'+esc(a.name)+'" style="font-size:11px;margin-top:2px;display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span class="fldtxt" style="color:var(--faint)">'+fldtxt+'</span>'+fassign+'</div></div>'+
     '<div>'+stChip(a)+(b==="progress"&&a.updated_at?'<div style="font-size:11px;color:var(--faint);margin-top:3px">'+esc(ago(a.updated_at))+' в работе</div>':"")+'</div>'+
