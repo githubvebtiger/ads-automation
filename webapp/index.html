@@ -619,16 +619,41 @@ function openRequest(person){
 
 function fmtTs(iso){ const t=Date.parse(iso); if(isNaN(t)) return iso||""; const d=new Date(t);
   const p=n=>String(n).padStart(2,"0"); return p(d.getDate())+"."+p(d.getMonth()+1)+" "+p(d.getHours())+":"+p(d.getMinutes()); }
-// дровер «лог аккаунта» — по клику на имя, видно что и когда происходило
+// закреплённые действия дровера — под текущее состояние аккаунта
+function accDrawerActions(a){
+  if(!a) return "";
+  const b=bucket(a);
+  let btns="";
+  if(b==="paused") btns='<button class="btn pri" data-dgive>Заменить</button><button class="btn" data-dresume>Продолжить</button>';
+  else if(b==="problem") btns='<button class="btn pri" data-dgive>Заменить</button><button class="btn" data-dretry>Повторить вход</button>';
+  else if(b==="progress") btns='<button class="btn" data-dstop>Остановить вход</button>';
+  else if(b==="ready") btns='<button class="btn" data-dcopy>Копировать логин : пароль</button>';
+  else return "";        // ждёт выдачи / отменён — креды вписываются в строке, закреплённого действия нет
+  return '<div style="flex:none;border-top:1px solid var(--line);padding:12px 20px;display:flex;gap:8px">'+btns+'</div>';
+}
+// дровер «лог аккаунта» — по клику на имя: шапка со статусом, таймлайн, закреплённое действие снизу
 function openAccountLog(name){
+  const a=(ACC||[]).find(x=>x.name===name)||null;
   const o=document.createElement("div"); o.className="over"; o.style.justifyContent="flex-end"; o.style.padding="0";
+  const head='<div style="flex:none;padding:16px 20px;border-bottom:1px solid var(--line)">'+
+      '<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px">'+
+        '<div style="min-width:0"><div style="font-size:10.5px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.06em">Лог аккаунта</div>'+
+          '<div class="mono" style="font-size:14px;font-weight:600;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(name)+'</div></div>'+
+        '<button id="lclose" title="Закрыть" style="border:none;background:transparent;cursor:pointer;font-size:19px;line-height:1;color:var(--faint);padding:0 2px">✕</button></div>'+
+      (a?'<div style="display:flex;align-items:center;gap:8px;margin-top:11px;flex-wrap:wrap">'+stChip(a)+(a.reason_label?reasonChip(a.reason_label):'')+'</div>':'')+
+    '</div>';
   o.innerHTML='<div style="width:440px;max-width:100%;height:100%;background:#fff;display:flex;flex-direction:column;box-shadow:-8px 0 30px rgba(0,0,0,.14)">'+
-    '<div style="padding:18px 22px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:12px">'+
-      '<div style="min-width:0"><div style="font-size:15px;font-weight:700">Лог аккаунта</div><div class="mono" style="font-size:12px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(name)+'</div></div>'+
-      '<button class="btn sm" id="lclose">Закрыть</button></div>'+
-    '<div id="logbody" style="flex:1;overflow-y:auto;padding:6px 0"><div class="empty">Загрузка…</div></div></div>';
+    head+
+    '<div id="logbody" style="flex:1;overflow-y:auto;padding:6px 0"><div class="empty">Загрузка…</div></div>'+
+    accDrawerActions(a)+'</div>';
   o.onclick=e=>{ if(e.target===o) o.remove(); };
   o.querySelector("#lclose").onclick=()=>o.remove();
+  const dg=o.querySelector('[data-dgive]'); if(dg) dg.onclick=()=>{ if(!(a.login&&a.password)) return toast("Нет сохранённых кредов — впишите в строке"); o.remove(); issueItems([{name:a.name,login:a.login,password:a.password}]); };
+  const dr=o.querySelector('[data-dretry]'); if(dr) dr.onclick=()=>{ o.remove(); doRetry(a.name); };
+  const ds=o.querySelector('[data-dstop]'); if(ds) ds.onclick=()=>{ o.remove(); doStop(a.name); };
+  const dres=o.querySelector('[data-dresume]'); if(dres) dres.onclick=async()=>{ dres.disabled=true;
+    try{ const r=await api("/api/resume",{method:"POST",body:JSON.stringify({names:[a.name]})}); toast(r.resumed.length?"Возвращён в очередь":"Не удалось"); o.remove(); refresh(); }catch(e){ toast(e.message); dres.disabled=false; } };
+  const dc=o.querySelector('[data-dcopy]'); if(dc) dc.onclick=()=>{ try{ navigator.clipboard.writeText((a.login||"")+":"+(a.password||"")); }catch(e){} toast("Скопировано"); };
   document.body.appendChild(o);
   const body=o.querySelector("#logbody");
   Promise.all([
