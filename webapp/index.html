@@ -413,7 +413,9 @@ function detRow(a){
   const fassign=(b==="ready")?'<span style="font-size:11px;color:#c9c9d0" title="Аккаунт выдан — смена папки недоступна">'+fLabel+'</span>'
     :'<span class="lnk fassign" data-assign="'+esc(a.name)+'" style="font-size:11px">'+fLabel+'</span>';
   return '<div class="drow" style="display:grid;grid-template-columns:1.05fr 0.6fr 2.35fr 236px;gap:14px;align-items:start;padding:14px 24px;border-bottom:1px solid var(--line2)">'+
-    '<div style="min-width:0;display:flex;gap:10px;align-items:flex-start">'+selbox+'<div style="min-width:0"><div class="lnk" data-log="'+esc(a.name)+'" title="Открыть лог аккаунта" style="font-size:13px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer">'+esc(a.name)+'</div>'+
+    '<div style="min-width:0;display:flex;gap:10px;align-items:flex-start">'+selbox+'<div style="min-width:0">'+
+      '<div style="display:flex;align-items:center;gap:6px;min-width:0"><span class="lnk" data-log="'+esc(a.name)+'" title="Открыть лог аккаунта" style="flex:1 1 auto;min-width:0;font-size:13px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer">'+esc(a.name)+'</span>'+
+        '<button class="npcopy" data-nm="'+nm+'" title="Скопировать имя + прокси" style="flex:none;border:none;background:transparent;cursor:pointer;color:var(--faint);font-size:13px;line-height:1;padding:2px">⧉</button></div>'+
       '<div data-fld="'+esc(a.name)+'" style="font-size:11px;margin-top:2px;display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span class="fldtxt" style="color:var(--faint)">'+fldtxt+'</span>'+fassign+'</div></div></div>'+
     '<div>'+stChip(a)+(b==="progress"&&a.updated_at?'<div style="font-size:11px;color:var(--faint);margin-top:3px">'+esc(ago(a.updated_at))+' в работе</div>':"")+'</div>'+
     credCell+
@@ -485,6 +487,12 @@ function wireDetRows(box){
     const cr=inp&&parseCred(inp.value); if(!cr) return toast("Впишите логин:пароль"); b.disabled=true; try{ await issueItems([{name:b.dataset.give,login:cr.login,password:cr.password}]); } finally { b.disabled=false; } });
   box.querySelectorAll("[data-act]").forEach(b=>b.onclick=()=>ROWACT[b.dataset.act](b.dataset.name));
   box.querySelectorAll("[data-copy]").forEach(b=>b.onclick=()=>{ try{ navigator.clipboard.writeText(b.dataset.copy); }catch(e){} toast("Скопировано"); });
+  // «Скопировать имя + прокси» — прокси берём живьём (поле/кэш), таб → две колонки в таблице
+  box.querySelectorAll(".npcopy").forEach(b=>b.onclick=e=>{ e.stopPropagation(); const nm=b.dataset.nm;
+    const inp=box.querySelector('.px[data-name="'+cssq(nm)+'"]');
+    const px=((inp&&inp.value)||PXCACHE[nm]||"").trim();
+    try{ navigator.clipboard.writeText(px?(nm+"\t"+px):nm); }catch(e){}
+    toast(px?"Имя + прокси скопированы":"Имя скопировано (прокси нет)"); });
   box.querySelectorAll("[data-log]").forEach(b=>b.onclick=()=>openAccountLog(b.dataset.log));
   box.querySelectorAll("[data-resume]").forEach(b=>b.onclick=async()=>{ b.disabled=true;
     try{ const r=await api("/api/resume",{method:"POST",body:JSON.stringify({names:[b.dataset.resume]})}); toast(r.resumed.length?"Возвращён в очередь":"Не удалось"); refresh(); }catch(e){ toast(e.message); b.disabled=false; } });
