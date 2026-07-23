@@ -39,13 +39,17 @@ CDP_TIMEOUT_SEC = int(os.environ.get("VK_CDP_TIMEOUT_SEC", "60"))
 # чтобы открытые браузеры не копились на сервере. Отключить: VK_CLOSE_AFTER_LOGIN=0.
 CLOSE_AFTER_LOGIN = os.environ.get("VK_CLOSE_AFTER_LOGIN", "1") == "1"
 
+# Тип прокси аккаунтов (http/socks5) — нужен Rucaptcha, чтобы решать капчу с того
+# же IP. Берётся из accounts.json (ключ proxy_type) или из окружения.
+DEFAULT_PROXY_TYPE = os.environ.get("VK_PROXY_TYPE", "http")
+
 # Человекочитаемые подписи к результатам входа.
 RESULT_MESSAGES = {
     VkLoginResult.ALREADY: "✅ Уже был залогинен (сессия в профиле жива)",
     VkLoginResult.LOGGED_IN: "✅ Успешно залогинился",
     VkLoginResult.NEEDS_2FA: "⚠️  Требуется SMS/подтверждение — в MVP не обрабатывается",
     VkLoginResult.FLOOD: "⏳ VK ограничил частые попытки входа (flood control) — подожди и повтори позже",
-    VkLoginResult.CAPTCHA: "🧩 VK показал капчу — в MVP не обрабатывается (смотри скриншоты в logs/)",
+    VkLoginResult.CAPTCHA: "🧩 VK показал капчу и решить её не удалось — нужен ручной вход (смотри скриншоты в logs/)",
     VkLoginResult.NO_ACCOUNT: "🚫 VK не нашёл аккаунт (ушёл на регистрацию) — проверь логин/пароль",
     VkLoginResult.WRONG_PASSWORD: "🔑 Неверный пароль VK ID — проверь креды аккаунта",
     "bad_proxy": "🔌 Прокси не отвечает — замени прокси",
@@ -55,8 +59,21 @@ RESULT_MESSAGES = {
 }
 
 
+def load_accounts() -> list[dict]:
+    """Аккаунты из accounts.json. proxy_type в файле задаётся один раз на всех —
+    раскладываем его по аккаунтам, чтобы дальше по коду аккаунт был
+    самодостаточным (как строка из БД)."""
+    data = json.loads(ACCOUNTS_FILE.read_text(encoding="utf-8"))
+    accounts = data["accounts"]
+    file_proxy_type = data.get("proxy_type")
+    if file_proxy_type:
+        for acc in accounts:
+            acc.setdefault("proxy_type", file_proxy_type)
+    return accounts
+
+
 def load_account(profile_ref: str | None) -> dict:
-    accounts = json.loads(ACCOUNTS_FILE.read_text(encoding="utf-8"))["accounts"]
+    accounts = load_accounts()
     if not accounts:
         sys.exit("В accounts.json нет ни одного аккаунта.")
     if profile_ref is None:
@@ -133,7 +150,10 @@ def login_account(account: dict, verbose: bool = False, profile_id: str | None =
             t1 = time.perf_counter()
             tag = account.get("name") or str(profile_id)
             result = ensure_logged_in(context, page, account["vk_login"],
-                                      account["vk_password"], tag=tag)
+                                      account["vk_password"], tag=tag,
+                                      proxy=account.get("proxy"),
+                                      proxy_type=account.get("proxy_type")
+                                      or DEFAULT_PROXY_TYPE)
             t_login = time.perf_counter() - t1
             log(f"→ Вход в VK занял {t_login:.1f}s (старт профиля {t_start:.1f}s), итог: {result}")
             return result

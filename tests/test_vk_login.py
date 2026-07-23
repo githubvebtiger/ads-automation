@@ -535,3 +535,202 @@ def test_ensure_password_field_missing_is_failed(monkeypatch):
     monkeypatch.setattr(v, "_wait_for_next_step", lambda p, c: "password")
     page = FakePage(visible={'input[name="login"]', 'button[type="submit"]'})
     assert v.ensure_logged_in(ctx_anon(), page, LOGIN, PWD) == v.VkLoginResult.FAILED
+
+
+# --- капча: детект, авто-решение, возврат в поток входа ------------------------
+
+class FakeFrame:
+    """Фрейм Playwright: свой url, свой текст и evaluate (JS)."""
+
+    def __init__(self, url="", body="", href=None):
+        self.url = url
+        self._body = body
+        self._href = href
+        self.tokens = []            # что применяли через evaluate(js, token)
+
+    def inner_text(self, sel):
+        return self._body
+
+    def evaluate(self, script, arg=None):
+        if "location.href" in script:
+            if self._href is None:
+                raise RuntimeError("нет доступа к location")
+            return self._href
+        self.tokens.append(arg)
+
+
+class FramePage(FakePage):
+    """Страница с фреймами и evaluate — как настоящая при капче в iframe."""
+
+    def __init__(self, frames=(), user_agent="UA/1.0", **kw):
+        super().__init__(**kw)
+        self.frames = list(frames)
+        self._user_agent = user_agent
+        self.tokens = []
+
+    def evaluate(self, script, arg=None):
+        if "navigator.userAgent" in script:
+            return self._user_agent
+        self.tokens.append(arg)
+
+
+def frame_page(url="https://id.vk.com/not_robot_captcha?token=1", body=""):
+    return FramePage(frames=[FakeFrame(url=url, body=body)])
+
+
+def test_has_captcha_frame_by_url():
+    assert v._has_captcha_frame(frame_page()) is True
+
+
+def test_has_captcha_frame_ignores_other_frames():
+    page = FramePage(frames=[FakeFrame(url="https://vk.ru/widget")])
+    assert v._has_captcha_frame(page) is False
+
+
+def test_has_captcha_frame_no_frames_attr_is_false():
+    # у страницы нет .frames (фейк/старый Playwright) — не падаем, просто False
+    assert v._has_captcha_frame(FakePage()) is False
+
+
+def test_has_captcha_frame_by_iframe_src():
+    page = FramePage(frames=[], visible={'iframe[src*="captcha" i], '
+                                         'iframe[src*="not_robot" i], '
+                                         'iframe[src*="not-robot" i]'})
+    assert v._has_captcha_frame(page) is True
+
+
+def test_has_captcha_by_text_without_frames():
+    assert v._has_captcha(FakePage(body="введите код с картинки")) is True
+
+
+def test_poll_detects_captcha_iframe_without_text():
+    # капча ещё грузится: текста на странице нет, есть только фрейм not_robot.
+    # Без этого экран уходил в failed/2fa.
+    page = frame_page(body="")
+    assert v._wait_for_next_step(page, ctx_anon(), attempts=1) == "captcha"
+
+
+def test_extract_redirect_uri_from_frame_url():
+    page = frame_page()
+    assert v._extract_captcha_redirect_uri(page) == \
+        "https://id.vk.com/not_robot_captcha?token=1"
+
+
+def test_extract_redirect_uri_from_iframe_src():
+    page = FramePage(frames=[], visible={'iframe[src*="not_robot"]'})
+    el = page.query_selector('iframe[src*="not_robot"]')
+    el.get_attribute = lambda name: "https://id.vk.com/not_robot_captcha?t=2"
+    assert v._extract_captcha_redirect_uri(page) == \
+        "https://id.vk.com/not_robot_captcha?t=2"
+
+
+def test_extract_redirect_uri_from_location_href():
+    # у фрейма не проставился .url — спрашиваем сам документ
+    page = FramePage(frames=[FakeFrame(url="", href="https://id.vk.com/not_robot?x=3")])
+    assert v._extract_captcha_redirect_uri(page) == "https://id.vk.com/not_robot?x=3"
+
+
+def test_extract_redirect_uri_none_when_no_captcha():
+    assert v._extract_captcha_redirect_uri(FramePage(frames=[])) is None
+
+
+def test_apply_captcha_token_goes_to_page_and_frames():
+    frame = FakeFrame(url="https://id.vk.com/not_robot_captcha")
+    page = FramePage(frames=[frame])
+    v._apply_captcha_token(page, "TOKEN")
+    assert page.tokens == ["TOKEN"]
+    assert frame.tokens == ["TOKEN"]
+
+
+def test_try_solve_without_proxy_is_false(monkeypatch):
+    # без прокси сервис решал бы капчу с чужого IP — VK такой токен не примет
+    monkeypatch.setattr(v, "get_api_key", lambda: "key")
+    monkeypatch.setattr(v, "solve_vk_captcha", lambda **kw: pytest.fail("не должно вызываться"))
+    assert v._try_solve_captcha(frame_page(), None) is False
+
+
+def test_try_solve_without_api_key_is_false(monkeypatch):
+    monkeypatch.setattr(v, "get_api_key", lambda: None)
+    monkeypatch.setattr(v, "solve_vk_captcha", lambda **kw: pytest.fail("не должно вызываться"))
+    assert v._try_solve_captcha(frame_page(), "1.2.3.4:8080:u:p") is False
+
+
+def test_try_solve_without_redirect_uri_is_false(monkeypatch):
+    monkeypatch.setattr(v, "get_api_key", lambda: "key")
+    monkeypatch.setattr(v, "solve_vk_captcha", lambda **kw: pytest.fail("не должно вызываться"))
+    assert v._try_solve_captcha(FramePage(frames=[]), "1.2.3.4:8080:u:p") is False
+
+
+def test_try_solve_passes_uri_ua_and_proxy(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(v, "get_api_key", lambda: "key")
+    monkeypatch.setattr(v, "solve_vk_captcha", lambda **kw: seen.update(kw) or "TOKEN")
+    page = frame_page()
+    assert v._try_solve_captcha(page, "1.2.3.4:8080:u:p", "socks5") is True
+    assert seen["redirect_uri"] == "https://id.vk.com/not_robot_captcha?token=1"
+    assert seen["user_agent"] == "UA/1.0"
+    assert seen["proxy"] == "1.2.3.4:8080:u:p"
+    assert seen["proxy_type"] == "socks5"
+    assert page.tokens == ["TOKEN"]          # токен применён на странице
+
+
+def test_try_solve_service_error_is_false(monkeypatch):
+    def boom(**kw):
+        raise v.CaptchaSolverError("нет баланса")
+
+    monkeypatch.setattr(v, "get_api_key", lambda: "key")
+    monkeypatch.setattr(v, "solve_vk_captcha", boom)
+    assert v._try_solve_captcha(frame_page(), "1.2.3.4:8080:u:p") is False
+
+
+def test_handle_captcha_unsolved_stays_captcha(monkeypatch):
+    monkeypatch.setattr(v, "_try_solve_captcha", lambda p, pr, pt: False)
+    shots = []
+    step = v._handle_captcha(frame_page(), ctx_anon(), None, "http", shots.append,
+                             "03", check_password=True)
+    assert step == "captcha"
+    assert shots == ["03_captcha"]           # скрин капчи для разбора руками
+
+
+def test_handle_captcha_solved_returns_next_step(monkeypatch):
+    monkeypatch.setattr(v, "_try_solve_captcha", lambda p, pr, pt: True)
+    monkeypatch.setattr(v, "_poll", lambda *a, **kw: "password")
+    shots = []
+    step = v._handle_captcha(frame_page(), ctx_anon(), "1.2.3.4:8080:u:p", "http",
+                             shots.append, "03", check_password=True)
+    assert step == "password"
+    assert shots == ["03_captcha", "03_after_captcha"]
+
+
+def test_ensure_captcha_solved_continues_to_password(monkeypatch):
+    # капчу решили → VK показал пароль → вход доходит до конца
+    monkeypatch.setattr(v, "_wait_for_next_step", lambda p, c: "captcha")
+    monkeypatch.setattr(v, "_try_solve_captcha", lambda p, pr, pt: True)
+    monkeypatch.setattr(v, "_poll", lambda *a, **kw: "password")
+    monkeypatch.setattr(v, "_wait_for_auth", lambda p, c: "logged_in")
+    page = FakePage(visible={'input[name="login"]', 'input[name="password"]',
+                             'button[type="submit"]'})
+    assert v.ensure_logged_in(ctx_anon(), page, LOGIN, PWD) == v.VkLoginResult.LOGGED_IN
+
+
+def test_ensure_captcha_after_password_solved(monkeypatch):
+    # капча вылезла ПОСЛЕ пароля — решаем и дожидаемся куки
+    monkeypatch.setattr(v, "_wait_for_next_step", lambda p, c: "password")
+    monkeypatch.setattr(v, "_wait_for_auth", lambda p, c: "captcha")
+    monkeypatch.setattr(v, "_try_solve_captcha", lambda p, pr, pt: True)
+    monkeypatch.setattr(v, "_poll", lambda *a, **kw: "logged_in")
+    page = FakePage(visible={'input[name="login"]', 'input[name="password"]',
+                             'button[type="submit"]'})
+    assert v.ensure_logged_in(ctx_anon(), page, LOGIN, PWD) == v.VkLoginResult.LOGGED_IN
+
+
+def test_ensure_passes_proxy_to_solver(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(v, "_wait_for_next_step", lambda p, c: "captcha")
+    monkeypatch.setattr(v, "_try_solve_captcha",
+                        lambda p, pr, pt: seen.update(proxy=pr, ptype=pt) or False)
+    page = FakePage(visible={'input[name="login"]', 'button[type="submit"]'})
+    assert v.ensure_logged_in(ctx_anon(), page, LOGIN, PWD,
+                              proxy="1.2.3.4:8080:u:p",
+                              proxy_type="socks5") == v.VkLoginResult.CAPTCHA
+    assert seen == {"proxy": "1.2.3.4:8080:u:p", "ptype": "socks5"}
