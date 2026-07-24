@@ -179,13 +179,13 @@ def _live_folders(names=None) -> dict:
 
 
 def _acc_view(a: dict, names: dict | None = None, req: dict | None = None,
-              folders: dict | None = None) -> dict:
+              folders: dict | None = None, with_creds: bool = True) -> dict:
     st = a.get("status")
     chat = str(a.get("requested_chat") or "")
     by = a.get("requested_by") or ""
     # для показа: имя из ТГ-профиля (по chat_id) → иначе @ник/сохранённое → иначе id
     disp = (names or {}).get(chat) or by or (("id " + chat) if chat else "")
-    return {
+    view = {
         "name": a.get("name"),
         "status": st,
         "label": bot.status_label(st),
@@ -193,11 +193,6 @@ def _acc_view(a: dict, names: dict | None = None, req: dict | None = None,
         "requested_by": disp,
         "updated_at": a.get("updated_at") or "",
         "requested_chat": chat,                 # стабильный ключ группировки по сотруднику
-        # креды/прокси — все ручки, зовущие _acc_view, только admin/issuer (см. require)
-        "login": a.get("vk_login") or "",
-        "password": a.get("vk_password") or "",
-        "proxy": a.get("proxy") or "",
-        "proxy_guess": bool(a.get("proxy_guess")),              # прокси из пачки — надо проверить
         "folder": a.get("folder") or "",                        # желаемая папка (для создания профиля)
         "folder_guess": bool(a.get("folder_guess")),            # папка угадана по пачке — проверить
         "cloud_folder": (folders or {}).get(a.get("name")) or "",  # облачная папка живого профиля (сразу)
@@ -205,6 +200,16 @@ def _acc_view(a: dict, names: dict | None = None, req: dict | None = None,
         "reason": a.get("reason") or "",                        # причина замены (код/other:текст)
         "reason_label": bot.reason_label(a.get("reason")),      # человеко-понятная причина
     }
+    # креды/прокси — только для выдающего/админа (сотруднику их знать не нужно;
+    # его доска /api/board зовёт _acc_view с with_creds=False)
+    if with_creds:
+        view.update({
+            "login": a.get("vk_login") or "",
+            "password": a.get("vk_password") or "",
+            "proxy": a.get("proxy") or "",
+            "proxy_guess": bool(a.get("proxy_guess")),          # прокси из пачки — надо проверить
+        })
+    return view
 
 
 @app.get("/api/config")
@@ -269,12 +274,14 @@ def api_board(scope: str = "open", limit: int = 50,
               "ready": 0, "cancelled": 0, "total": len(accs)}
     for a in accs:
         counts[_board_bucket(a.get("status"))] += 1
+    scope = "all" if scope == "all" else "open"
     if scope != "all":                          # активные = не готовые и не отменённые
         accs = [a for a in accs
                 if _board_bucket(a.get("status")) not in ("ready", "cancelled")]
     limit = max(1, min(int(limit or 50), 500))
     has_more = len(accs) > limit
-    return {"items": [_acc_view(a, names, req) for a in accs[:limit]],
+    creds = u["role"] in ("admin", "issuer")    # сотруднику креды/прокси не отдаём
+    return {"items": [_acc_view(a, names, req, with_creds=creds) for a in accs[:limit]],
             "counts": counts, "has_more": has_more, "scope": scope}
 
 
@@ -317,7 +324,8 @@ def api_request(body: RequestBody, u: dict = Depends(require("admin", "issuer", 
     target = (body.target or "").strip()
     if u["role"] == "user":                         # сотрудник — всегда на себя
         target = ""
-    created, seen, names_made = 0, set(), []
+    created, seen, names_made, foreign = 0, set(), [], []
+    staff = bot._staff_ids()        # до открытия транзакции: _staff_ids сам ходит в БД
     with db.connect() as conn:
         if target:                                  # на конкретного сотрудника
             chat = target
@@ -330,6 +338,13 @@ def api_request(body: RequestBody, u: dict = Depends(require("admin", "issuer", 
             if not name or name in seen:
                 continue
             seen.add(name)
+            # сотрудник не может перехватить чужой аккаунт (имена профилей предсказуемы):
+            # если строка уже закреплена за другим заявителем — отказываем
+            if u["role"] == "user":
+                owner = db.owner_chat(conn, name)
+                if owner and owner != chat:
+                    foreign.append(name)
+                    continue
             if db.request_replacement(conn, name, requested_by=who,
                                       requested_chat=chat, reason=reason):
                 created += 1
@@ -339,11 +354,15 @@ def api_request(body: RequestBody, u: dict = Depends(require("admin", "issuer", 
         if names_made:                              # уведомить выдающих/админов через outbox
             txt = ("🆕 Новая заявка на замену от %s (%s): %s"
                    % (who, bot.reason_label(reason), ", ".join(names_made)))
-            for cid in bot._staff_ids():
+            for cid in staff:
                 db.enqueue_notify(conn, cid, txt)
     if not seen:
         raise HTTPException(status_code=400, detail="Не разобрал имена профилей.")
-    return {"created": created}
+    if foreign and not created:
+        raise HTTPException(status_code=403,
+                            detail="Эти профили закреплены за другим сотрудником: "
+                                   + ", ".join(foreign))
+    return {"created": created, "foreign": foreign}
 
 
 @app.post("/api/fulfill")

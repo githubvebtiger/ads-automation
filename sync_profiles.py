@@ -112,6 +112,19 @@ def _do_delete(acc, find_by_name, stop_profile, delete_by_name,
     return True
 
 
+def _set_status_unless_paused(conn, name: str, status: str, now=None) -> bool:
+    """Пока шло пересоздание (десятки секунд), оператор мог нажать «Стоп» — не
+    перетираем паузу результатом операции (иначе аккаунт снова уйдёт логиниться).
+    Тот же приём, что в worker.login_batch."""
+    cur = db.get_account(conn, name)
+    if cur and (cur.get("status") or "") == "paused":
+        db.log_event(conn, name, "note",
+                     f"операция завершилась '{status}', но аккаунт на паузе — статус не меняем", now)
+        return False
+    db.set_status(conn, name, status, now)
+    return True
+
+
 def process_actions(conn, *, apply: bool = False, now=None,
                     create_profile=undetectable.create_profile,
                     delete_by_name=undetectable.delete_profile_by_name,
@@ -169,7 +182,7 @@ def process_actions(conn, *, apply: bool = False, now=None,
                 res = "replaced" + ("" if cid else "_no_cloud_id")
                 if cid:
                     db.set_cloud_id(conn, name, cid, now)
-                db.set_status(conn, name, res, now)
+                _set_status_unless_paused(conn, name, res, now)
                 db.reset_attempts(conn, name, now)   # новые креды → бюджет ретраев заново
                 db.clear_action(conn, name, now)
             elif action == "create":
@@ -204,7 +217,7 @@ def process_actions(conn, *, apply: bool = False, now=None,
                 res = "created" + ("" if cid else "_no_cloud_id")
                 if cid:
                     db.set_cloud_id(conn, name, cid, now)
-                db.set_status(conn, name, res, now)
+                _set_status_unless_paused(conn, name, res, now)
                 db.reset_attempts(conn, name, now)
                 db.clear_action(conn, name, now)
             else:
@@ -213,7 +226,7 @@ def process_actions(conn, *, apply: bool = False, now=None,
                 res = "unknown_action"
         except Exception as exc:  # один аккаунт не роняет весь прогон
             res = f"error: {exc.__class__.__name__}: {exc}"
-            db.set_status(conn, name, res, now)
+            _set_status_unless_paused(conn, name, res, now)
 
         results.append({"name": name, "action": action, "result": res})
         conn.commit()   # фиксируем каждый аккаунт: при сбое позже не теряем сделанное

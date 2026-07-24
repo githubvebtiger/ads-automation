@@ -112,6 +112,7 @@ _LATER_COLUMNS = (
     ("folder", "TEXT"),
     ("folder_guess", "INTEGER DEFAULT 0"),
     ("reason", "TEXT"),
+    ("action", "TEXT"),          # в самых старых БД колонки может не быть
 )
 
 # Колонки, добавленные позже в таблицу replacements (для миграции старых БД).
@@ -355,6 +356,14 @@ def reset_attempts(conn, name: str, now: str | None = None) -> None:
 
 # --- конвейер замен (заявки) --------------------------------------------------
 
+def owner_chat(conn, name: str) -> str:
+    """chat_id заявителя, за которым закреплён аккаунт ('' если строки нет/ничей).
+    Нужен, чтобы сотрудник не мог перехватить чужой профиль заявкой по имени."""
+    row = conn.execute("SELECT requested_chat FROM accounts WHERE name=?",
+                       ((name or "").strip(),)).fetchone()
+    return str(row["requested_chat"] or "") if row else ""
+
+
 def request_replacement(conn, name: str, requested_by: str | None = None,
                         requested_chat: str | None = None, now: str | None = None,
                         reason: str | None = None) -> bool:
@@ -367,9 +376,11 @@ def request_replacement(conn, name: str, requested_by: str | None = None,
     now = now or _now()
     reason = (reason or "").strip() or None
     conn.execute("INSERT OR IGNORE INTO accounts (name, updated_at) VALUES (?, ?)", (name, now))
+    # action=NULL: заявка только ставит в очередь на выдачу; незавершённая команда
+    # (напр. replace от прошлого раза) не должна молча пересоздать живой профиль
     conn.execute(
         "UPDATE accounts SET request='requested', requested_by=?, requested_chat=?, "
-        "reason=?, status='requested', updated_at=? WHERE name=?",
+        "reason=?, status='requested', action=NULL, updated_at=? WHERE name=?",
         (requested_by, requested_chat, reason, now, name),
     )
     repl_start(conn, name, requested_by, requested_chat, now, reason)

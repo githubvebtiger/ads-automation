@@ -409,6 +409,54 @@ def test_take_unsent_and_mark_sent(client):
         assert db.take_unsent(c) == []
 
 
+def test_user_cannot_hijack_foreign_account(client):
+    """Сотрудник не может заявкой перехватить чужой аккаунт и прочитать его креды."""
+    with db.connect() as c:
+        db.set_role(c, "555", "user")
+        db.queue_replacement(c, "victim", "+79990000000", "SECRET")   # чужой, с кредами
+        c.execute("UPDATE accounts SET requested_chat='200' WHERE name='victim'")
+    h = _hdr({"id": 555})
+    r = client.post("/api/request", json={"names": "victim", "reason": "ban_hook"}, headers=h)
+    assert r.status_code == 403                       # перехват запрещён
+    with db.connect() as c:
+        acc = db.get_account(c, "victim")
+    assert acc["requested_chat"] == "200"             # владелец не изменился
+    assert acc["vk_password"] == "SECRET"             # креды на месте
+    assert client.get("/api/board", headers=h).json()["items"] == []   # чужого не видит
+
+
+def test_board_hides_creds_from_employee(client):
+    """Сотруднику доска отдаёт статусы, но НЕ логин/пароль/прокси."""
+    with db.connect() as c:
+        db.set_role(c, "555", "user")
+        db.set_role(c, "777", "issuer")
+        db.request_replacement(c, "mine", requested_by="@u", requested_chat="555", reason="ban_hook")
+        db.save_draft(c, "mine", "+79990000001", "pw")
+    emp = client.get("/api/board", headers=_hdr({"id": 555})).json()["items"][0]
+    assert "password" not in emp and "login" not in emp and "proxy" not in emp
+    assert emp["status"] == "requested"                # статус виден
+    with db.connect() as c:                            # у выдающего своя заявка с кредами
+        db.request_replacement(c, "iss", requested_by="@i", requested_chat="777", reason="ban_hook")
+        db.save_draft(c, "iss", "+79990000002", "pw2")
+    iss = client.get("/api/board", headers=_hdr({"id": 777})).json()["items"][0]
+    assert iss["password"] == "pw2"                    # выдающему креды нужны
+
+
+def test_request_clears_pending_action(client):
+    """Новая заявка снимает незавершённую команду (replace), чтобы воркер не
+    пересоздал живой профиль под заявкой."""
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        db.queue_replacement(c, "acc-a", "+79990000000", "pw")   # action='replace'
+        assert db.get_account(c, "acc-a")["action"] == "replace"
+    r = client.post("/api/request", json={"names": "acc-a", "reason": "ban_hook"},
+                    headers=_hdr({"id": 777}))
+    assert r.status_code == 200
+    with db.connect() as c:
+        acc = db.get_account(c, "acc-a")
+    assert not (acc["action"] or "") and acc["status"] == "requested"
+
+
 def test_board_scope_limit_and_counts(client):
     """Доска: по умолчанию только активные заявки, counts — по ВСЕМ; scope=all
     добавляет завершённые; limit обрезает и выставляет has_more."""

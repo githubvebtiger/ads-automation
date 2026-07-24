@@ -113,6 +113,9 @@ const STCOL={ waiting:{bg:"#f5f1e7",fg:"#8a6d2f",dot:"#dda43f"}, problem:{bg:"#f
   cancelled:{bg:"#f1f1f4",fg:"#8a8a94",dot:"#babac2"} };
 const GRP={ waiting:"Ждут выдачи", problem:"Проблемы", progress:"В работе", ready:"Выдано", cancelled:"Отменены" };
 const GORDER={ waiting:0, problem:1, progress:2, ready:3, cancelled:4 };
+// строка участвует в массовой выдаче: ждёт выдачи или проблемная, НО не остановленная
+// (paused — ручной стоп оператора) и не «в работе» (не перезапускаем идущую замену)
+function issuable(a){ return a.status!=="paused" && (a.status==="requested"||a.cls==="problem"); }
 function bucket(a){
   if(a.status==="requested") return "waiting";
   if(a.cls==="problem") return "problem";
@@ -311,6 +314,7 @@ function ticketChip(tk){ const on=tk.key===SELTICKET, n=tk.items.length;
 }
 function drawDetBody(p,tickets){
   const box=document.getElementById("detbody"); if(!box) return;
+  const snap=snapshotDet(box);        // не теряем набранное/отмеченное при перерисовке
   if(!tickets.length){ box.innerHTML='<div class="empty"><div style="font-size:15px;font-weight:700;color:var(--text);margin-bottom:4px">Нет заявок</div>У этого сотрудника пока нет заявок на замену.</div>'; return; }
   const t=tickets.find(x=>x.key===SELTICKET)||tickets[0];
   const items=t.items;
@@ -318,14 +322,16 @@ function drawDetBody(p,tickets){
   const cAll=items.length, cWait=items.filter(a=>a.status==="requested").length, cProb=items.filter(a=>a.cls==="problem").length, cReady=items.filter(a=>a.cls==="ok").length;
   const tabDefs=[["all","Все",cAll],["waiting","Ждут выдачи",cWait],["problem","Проблемы",cProb],["ready","Выдано",cReady]];
   const tabs='<div class="seg">'+tabDefs.map(x=>'<button data-itab="'+x[0]+'" class="'+(ITAB===x[0]?"on":"")+'">'+x[1]+' <span class="n">'+x[2]+'</span></button>').join("")+'</div>';
-  const waitN=items.filter(a=>a.status==="requested"||a.cls==="problem").length;
-  const toolbar='<div style="flex:none;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 24px;border-bottom:1px solid var(--line);background:#fff;flex-wrap:wrap">'+
-    '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">'+tabs+searchField("iq",IQ,"поиск аккаунта","","width:200px;padding:8px 12px 8px 31px")+'</div>'+
-    '<div style="display:flex;align-items:center;gap:8px"><span class="lnk" id="legendBtn2" style="font-size:12.5px;color:var(--muted);margin-right:4px">легенда</span><button class="btn" id="moreBtn" title="Ещё действия для всей заявки">Ещё <span style="font-size:10px;color:var(--muted)">▾</span></button><button class="btn" id="paste" style="border-color:var(--accent-line)">Вставить пачку</button><button class="btn pri" id="giveAll">Выдать всё · '+waitN+'</button></div></div>';
   const iq=IQ.trim().toLowerCase();
   let vis=items.filter(a=>{ const okT= ITAB==="waiting"?a.status==="requested" : ITAB==="problem"?a.cls==="problem" : ITAB==="ready"?a.cls==="ok" : true;
     return okT && (!iq || (a.name||"").toLowerCase().includes(iq)); });
   vis.sort((a,b)=>GORDER[bucket(a)]-GORDER[bucket(b)] || natCmp(a.name,b.name));
+  // счётчик кнопки = что РЕАЛЬНО выдастся: только видимые строки, без «в работе» и
+  // без остановленных (paused — ручной стоп оператора, массовая выдача его не отменяет)
+  const waitN=vis.filter(a=>issuable(a)).length;
+  const toolbar='<div style="flex:none;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 24px;border-bottom:1px solid var(--line);background:#fff;flex-wrap:wrap">'+
+    '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">'+tabs+searchField("iq",IQ,"поиск аккаунта","","width:200px;padding:8px 12px 8px 31px")+'</div>'+
+    '<div style="display:flex;align-items:center;gap:8px"><span class="lnk" id="legendBtn2" style="font-size:12.5px;color:var(--muted);margin-right:4px">легенда</span><button class="btn" id="moreBtn" title="Ещё действия для всей заявки">Ещё <span style="font-size:10px;color:var(--muted)">▾</span></button><button class="btn" id="paste" style="border-color:var(--accent-line)">Вставить пачку</button><button class="btn pri" id="giveAll">Выдать всё · '+waitN+'</button></div></div>';
   const headRow='<div style="display:grid;grid-template-columns:1.05fr 0.6fr 2.35fr 236px;gap:14px;padding:11px 24px;background:#fafafb;border-bottom:1px solid var(--line);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);position:sticky;top:0;z-index:2"><div style="display:flex;align-items:center;gap:10px"><input type="checkbox" id="selall" title="Выбрать все" style="width:15px;height:15px;cursor:pointer;accent-color:var(--accent)">аккаунт</div><div>статус</div><div>логин : пароль&nbsp;&nbsp;·&nbsp;&nbsp;прокси</div><div></div></div>';
   let body="", lastG=null;
   vis.forEach(a=>{ const g=bucket(a);
@@ -361,6 +367,8 @@ function drawDetBody(p,tickets){
     openMenu(mb, menu); };
   wireDetRows(box);
   wireDrafts(box);
+  restoreDet(box, snap);              // вернули набранное/отмеченное после перерисовки
+  updateGiveBtn(box, waitN);
   loadDetStatus(vis, box);
 }
 // подпись папки под именем: 🗂 Имя папки (имя впереди). guess=true — жёлтым «проверить»
@@ -371,7 +379,9 @@ function detRow(a){
   const b=bucket(a), editable=(b==="waiting"||b==="problem"||b==="progress");
   let cred;
   if(editable){ const pre=esc((a.login||"")+((a.login||a.password)?":":"")+(a.password||""));
-    cred='<input class="f cr'+(b==="waiting"?" draftcr":"")+'"'+(b==="progress"?' data-prog="1"':'')+' data-name="'+esc(a.name)+'" value="'+pre+'" placeholder="логин : пароль" style="width:100%;padding:8px 11px;font-family:var(--mono);font-size:12px;border-color:#e4e4e9">'; }
+    // draftcr — автосохранение черновика на сервер (сервер принимает только заявки);
+    // data-nobulk — строка вне массовой выдачи («в работе» и остановленные)
+    cred='<input class="f cr'+(b==="waiting"?" draftcr":"")+'"'+(issuable(a)?'':' data-nobulk="1"')+' data-name="'+esc(a.name)+'" value="'+pre+'" placeholder="логин : пароль" style="width:100%;padding:8px 11px;font-family:var(--mono);font-size:12px;border-color:#e4e4e9">'; }
   else if(b==="cancelled") cred='<span style="color:#c3c3cb">—</span>';
   else cred=(a.login||a.password)?'<span class="mono" style="font-size:12px;color:#8a8a94;word-break:break-all">'+esc(a.login||"")+':'+esc(a.password||"")+'</span>':'<span style="color:#c3c3cb">—</span>';
   // прокси показываем сразу: из БД → иначе из кэша (найденный на профиле ранее)
@@ -392,7 +402,7 @@ function detRow(a){
     (pxNote?'<div style="display:flex;gap:10px;margin-top:3px"><div style="flex:1;min-width:0"></div><div style="flex:1.7;min-width:0;font-size:10.5px">'+pxNote+'</div></div>':'')+
     '</div>';
   const paused=a.status==="paused", nm=esc(a.name);
-  const selectable=(b==="waiting"||b==="problem");   // строки под массовую выдачу
+  const selectable=issuable(a);                      // строки под массовую выдачу
   const selbox=selectable?'<input type="checkbox" class="rowsel" data-name="'+nm+'" title="выбрать" style="margin-top:3px;width:15px;height:15px;flex:none;cursor:pointer;accent-color:var(--accent)">':'';
   // второстепенные действия — одинаковые иконки-кнопки (Повтор/Стоп/Удалить), без «⋯»
   const retryIc=iconAct(nm,"retry","↻","Повторить вход");
@@ -423,9 +433,23 @@ function detRow(a){
 }
 // «Выдать всё» — только строки, ждущие выдачи/проблемные; строки «в работе» (data-prog)
 // не трогаем, чтобы массовая выдача не перезапускала уже идущие замены.
-function gatherCreds(box, only){ const its=[]; box.querySelectorAll(".cr:not([data-prog])").forEach(inp=>{ if(only && !only.has(inp.dataset.name)) return; const cr=parseCred(inp.value); if(cr) its.push({name:inp.dataset.name,login:cr.login,password:cr.password}); }); return its; }
+function gatherCreds(box, only){ const its=[]; box.querySelectorAll(".cr:not([data-nobulk])").forEach(inp=>{ if(only && !only.has(inp.dataset.name)) return; const cr=parseCred(inp.value); if(cr) its.push({name:inp.dataset.name,login:cr.login,password:cr.password}); }); return its; }
 // имена выбранных чекбоксами строк
 function selectedNames(box){ return new Set([...box.querySelectorAll(".rowsel:checked")].map(c=>c.dataset.name)); }
+// Перерисовка (поллинг, поиск, смена вкладки) не должна терять работу оператора:
+// снимаем набранные креды/прокси и отметки, после перерисовки возвращаем на место.
+function snapshotDet(box){
+  const s={sel:selectedNames(box), cr:{}, px:{}};
+  box.querySelectorAll(".cr").forEach(i=>{ if((i.value||"").trim()) s.cr[i.dataset.name]=i.value; });
+  box.querySelectorAll(".px").forEach(i=>{ if((i.value||"").trim()) s.px[i.dataset.name]=i.value; });
+  return s;
+}
+function restoreDet(box, s){
+  if(!s) return;
+  box.querySelectorAll(".rowsel").forEach(c=>{ if(s.sel.has(c.dataset.name)) c.checked=true; });
+  box.querySelectorAll(".cr").forEach(i=>{ const v=s.cr[i.dataset.name]; if(v) i.value=v; });
+  box.querySelectorAll(".px").forEach(i=>{ const v=s.px[i.dataset.name]; if(v){ i.value=v; i.style.color="inherit"; } });
+}
 // подпись кнопки выдачи: «Выдать выбранные · K» если что-то отмечено, иначе «Выдать всё · N»
 function updateGiveBtn(box, waitN){ const gb=box.querySelector("#giveAll"); if(!gb) return;
   const k=box.querySelectorAll(".rowsel:checked").length;
@@ -606,7 +630,9 @@ function openPaste(box){
       if(inp.classList.contains("draftcr")){ const c=splitDraft(lines[i]); drafts.push({name:inp.dataset.name,login:c.login,password:c.password}); } }
       if(plines[i]){ const pin=box.querySelector('.px[data-name="'+cssq(slots[i])+'"]'); if(pin){ pin.value=plines[i]; pin.style.color="inherit"; } pxItems.push({name:slots[i],proxy:plines[i]}); } });
     saveDraftsBulk(drafts);
-    if(pxItems.length) api("/api/profiles/set_proxy",{method:"POST",body:JSON.stringify({items:pxItems})}).then(()=>refresh()).catch(err=>toast(err.message));
+    // прокси уже подставлены в поля выше; refresh() здесь НЕ делаем — он перерисовал бы
+    // таблицу и стёр только что вставленные креды (черновик успевает не всегда)
+    if(pxItems.length) api("/api/profiles/set_proxy",{method:"POST",body:JSON.stringify({items:pxItems})}).catch(err=>toast(err.message));
     o.remove(); toast("Заполнено: кредов "+n+(pxItems.length?", прокси "+pxItems.length:"")); };
   document.body.appendChild(o); ta.focus();
 }
