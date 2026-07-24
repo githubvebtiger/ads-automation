@@ -409,6 +409,72 @@ def test_take_unsent_and_mark_sent(client):
         assert db.take_unsent(c) == []
 
 
+def test_take_unsent_reserves_batch(client):
+    """take_unsent резервирует пачку (taken_at): повторный вызов сразу её не отдаёт —
+    защита от дублей, если бот упал между отправкой и пометкой."""
+    with db.connect() as c:
+        db.enqueue_notify(c, "555", "one")
+        assert len(db.take_unsent(c)) == 1
+        assert db.take_unsent(c) == []                 # уже взято в работу
+
+
+def test_failed_notification_is_retried_then_dropped(client):
+    """Временный сбой отправки НЕ теряет уведомление: возвращается в очередь и
+    повторяется, а после исчерпания попыток больше не берётся."""
+    with db.connect() as c:
+        db.enqueue_notify(c, "555", "retry me")
+        for i in range(db.NOTIFY_MAX_ATTEMPTS):
+            batch = db.take_unsent(c)
+            assert len(batch) == 1, f"пропало на попытке {i+1}"
+            db.mark_failed(c, [batch[0]["id"]], "TimedOut")
+        assert db.take_unsent(c) == []                 # попытки исчерпаны
+        row = c.execute("SELECT sent_at, attempts, last_error FROM notifications").fetchone()
+    assert row["sent_at"] is None and row["attempts"] == db.NOTIFY_MAX_ATTEMPTS
+    assert "TimedOut" in (row["last_error"] or "")
+
+
+def test_permanent_failure_is_dropped_at_once(client):
+    """Безнадёжная ошибка (бот заблокирован) гасит запись сразу, без повторов."""
+    with db.connect() as c:
+        db.enqueue_notify(c, "555", "blocked")
+        batch = db.take_unsent(c)
+        db.mark_failed(c, [batch[0]["id"]], "Forbidden", exhaust=True)
+        assert db.take_unsent(c) == []
+
+
+def test_purge_notifications_keeps_recent(client):
+    """Чистка убирает старые отправленные, свежие и неотправленные не трогает."""
+    with db.connect() as c:
+        db.enqueue_notify(c, "555", "old sent", now="2020-01-01T00:00:00+00:00")
+        db.mark_sent(c, [1], now="2020-01-01T00:00:00+00:00")
+        db.enqueue_notify(c, "555", "fresh unsent")
+        gone = db.purge_notifications(c, keep_days=14)
+        left = [r["text"] for r in c.execute("SELECT text FROM notifications")]
+    assert gone == 1 and left == ["fresh unsent"]
+
+
+def test_done_notified_once_per_replacement(client):
+    """«Замена готова» уходит один раз за замену: повторный вход того же аккаунта
+    (ретрай через недели) сотрудника больше не дёргает."""
+    with db.connect() as c:
+        db.request_replacement(c, "acc-d", requested_by="@u", requested_chat="555", reason="ban_hook")
+        db.fulfill_request(c, "acc-d", "+79990000000", "pw")
+        db.set_status(c, "acc-d", "logged_in")            # замена закрыта
+        db.set_status(c, "acc-d", "failed")
+        db.set_status(c, "acc-d", "logged_in")            # повторный вход вне заявки
+        texts = [r["text"] for r in c.execute("SELECT text FROM notifications ORDER BY id")]
+    assert sum(1 for t in texts if "готова" in t) == 1
+
+
+def test_batch_replacement_notifies_requester(client):
+    """Заявку закрыли пакетной вставкой — сотрудник всё равно получает «взято в работу»."""
+    with db.connect() as c:
+        db.request_replacement(c, "acc-b", requested_by="@u", requested_chat="555", reason="ban_hook")
+        db.queue_replacement(c, "acc-b", "+79990000000", "pw")
+        texts = [r["text"] for r in c.execute("SELECT text FROM notifications WHERE chat_id='555'")]
+    assert any("работу" in t for t in texts)
+
+
 def test_user_cannot_hijack_foreign_account(client):
     """Сотрудник не может заявкой перехватить чужой аккаунт и прочитать его креды."""
     with db.connect() as c:

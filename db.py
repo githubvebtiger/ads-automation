@@ -21,7 +21,7 @@
 import os
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 DB_PATH = Path(os.environ.get("VK_DB_PATH", Path(__file__).parent / "data" / "ads.db"))
@@ -97,10 +97,24 @@ CREATE TABLE IF NOT EXISTS notifications (
     chat_id    TEXT,            -- кому отправить
     text       TEXT,            -- текст сообщения
     created_at TEXT,            -- когда поставлено в очередь
-    sent_at    TEXT             -- когда отправлено ботом; NULL = ещё не отправлено
+    sent_at    TEXT,            -- когда отправлено ботом; NULL = ещё не отправлено
+    taken_at   TEXT,            -- когда взято в отправку (защита от дублей при рестарте)
+    attempts   INTEGER DEFAULT 0,   -- сколько раз пробовали отправить
+    last_error TEXT              -- последняя ошибка отправки (для разбора)
 );
 CREATE INDEX IF NOT EXISTS idx_notif_unsent ON notifications(sent_at);
 """
+
+# Колонки notifications, добавленные позже — миграция старых БД.
+_LATER_COLUMNS_NOTIF = (
+    ("taken_at", "TEXT"),
+    ("attempts", "INTEGER DEFAULT 0"),
+    ("last_error", "TEXT"),
+)
+# Сколько раз пробуем отправить уведомление, прежде чем бросить (сетевые сбои/429).
+NOTIFY_MAX_ATTEMPTS = 5
+# Сколько минут держим «взятое в отправку», прежде чем считать зависшим (рестарт бота).
+NOTIFY_TAKEN_STALE_MIN = 5
 
 # Колонки, добавленные позже (имя, тип) — для миграции старых БД.
 _LATER_COLUMNS = (
@@ -168,6 +182,10 @@ def init(conn) -> None:
     for col, coltype in _LATER_COLUMNS_REPL:
         if col not in rcols:
             conn.execute(f"ALTER TABLE replacements ADD COLUMN {col} {coltype}")
+    ncols = {r[1] for r in conn.execute("PRAGMA table_info(notifications)").fetchall()}
+    for col, coltype in _LATER_COLUMNS_NOTIF:
+        if col not in ncols:
+            conn.execute(f"ALTER TABLE notifications ADD COLUMN {col} {coltype}")
 
 
 def upsert_account(conn, account: dict, now: str | None = None) -> None:
@@ -252,22 +270,69 @@ def enqueue_notify(conn, chat_id, text: str, now: str | None = None) -> None:
         (chat_id, text, now or _now()))
 
 
-def take_unsent(conn, limit: int = 50) -> list[dict]:
-    """Неотправленные уведомления (старые сверху), для разгребания ботом."""
+def take_unsent(conn, limit: int = 50, now: str | None = None) -> list[dict]:
+    """АТОМАРНО забирает пачку неотправленных в работу (ставит taken_at) и возвращает её.
+
+    taken_at — защита от дублей: если бот упал между отправкой и пометкой, запись не
+    заберётся сразу заново. Зависшие (taken_at старше NOTIFY_TAKEN_STALE_MIN) снова
+    попадают в выборку, чтобы уведомление не потерялось насовсем. Исчерпавшие попытки
+    (attempts >= NOTIFY_MAX_ATTEMPTS) не берём."""
+    now = now or _now()
+    stale = (datetime.fromisoformat(now) - timedelta(minutes=NOTIFY_TAKEN_STALE_MIN)
+             ).isoformat(timespec="seconds")
     rows = conn.execute(
-        "SELECT id, chat_id, text FROM notifications WHERE sent_at IS NULL "
-        "ORDER BY id LIMIT ?", (limit,)).fetchall()
-    return [dict(r) for r in rows]
+        "SELECT id, chat_id, text, attempts FROM notifications "
+        "WHERE sent_at IS NULL AND COALESCE(attempts,0) < ? "
+        "AND (taken_at IS NULL OR taken_at < ?) ORDER BY id LIMIT ?",
+        (NOTIFY_MAX_ATTEMPTS, stale, limit)).fetchall()
+    items = [dict(r) for r in rows]
+    if items:
+        conn.executemany("UPDATE notifications SET taken_at=? WHERE id=?",
+                         [(now, i["id"]) for i in items])
+    return items
 
 
 def mark_sent(conn, ids, now: str | None = None) -> None:
-    """Помечает уведомления как отправленные."""
+    """Помечает уведомления как успешно отправленные."""
     ids = [int(i) for i in (ids or [])]
     if not ids:
         return
     now = now or _now()
-    conn.executemany("UPDATE notifications SET sent_at=? WHERE id=?",
+    conn.executemany("UPDATE notifications SET sent_at=?, last_error=NULL WHERE id=?",
                      [(now, i) for i in ids])
+
+
+def mark_failed(conn, ids, error: str = "", now: str | None = None,
+                exhaust: bool = False) -> None:
+    """Отправка не удалась: +1 попытка, освобождаем запись для следующего прохода.
+    Когда попытки исчерпаны — take_unsent её больше не возьмёт (не долбим Telegram).
+    exhaust=True — ошибка безнадёжна (бот заблокирован): закрываем сразу, без повторов."""
+    ids = [int(i) for i in (ids or [])]
+    if not ids:
+        return
+    err = (error or "")[:200]
+    attempts = NOTIFY_MAX_ATTEMPTS if exhaust else None
+    if attempts is None:
+        conn.executemany(
+            "UPDATE notifications SET attempts=COALESCE(attempts,0)+1, taken_at=NULL, "
+            "last_error=? WHERE id=?", [(err, i) for i in ids])
+    else:
+        conn.executemany(
+            "UPDATE notifications SET attempts=?, taken_at=NULL, last_error=? WHERE id=?",
+            [(attempts, err, i) for i in ids])
+
+
+def purge_notifications(conn, keep_days: int = 14, now: str | None = None) -> int:
+    """Чистит отправленные и окончательно провалившиеся уведомления старше keep_days —
+    иначе таблица растёт вечно (в каждой замене несколько сообщений)."""
+    now = now or _now()
+    horizon = (datetime.fromisoformat(now) - timedelta(days=keep_days)
+               ).isoformat(timespec="seconds")
+    cur = conn.execute(
+        "DELETE FROM notifications WHERE COALESCE(sent_at, created_at) < ? "
+        "AND (sent_at IS NOT NULL OR COALESCE(attempts,0) >= ?)",
+        (horizon, NOTIFY_MAX_ATTEMPTS))
+    return cur.rowcount
 
 
 def set_status(conn, name: str, status: str, now: str | None = None) -> None:
@@ -278,8 +343,12 @@ def set_status(conn, name: str, status: str, now: str | None = None) -> None:
     if changed:                                          # логируем только смену
         log_event(conn, name, "status", status or "", now)
     if status in ("logged_in", "already_logged_in"):     # успешный вход завершает замену
+        # уведомляем ТОЛЬКО если замена была открыта (т.е. вход завершает реальную заявку).
+        # Иначе любой повторный вход/ретрай через месяц снова дёргал бы сотрудника —
+        # requested_chat в строке остаётся навсегда и сам по себе не признак заявки.
+        was_open = _repl_open(conn, name) is not None
         repl_finish(conn, name, status, now)
-        if changed and prev and (prev["requested_chat"] or ""):
+        if was_open and prev and (prev["requested_chat"] or ""):
             enqueue_notify(conn, prev["requested_chat"],
                            NOTIFY_DONE.format(name=name), now)
 
@@ -622,6 +691,10 @@ def queue_replacement(conn, name: str, vk_login: str, vk_password: str,
     if not name:
         return False
     now = now or _now()
+    # была ли под этим именем ПЕНДИНГ-заявка — тогда сотруднику полагается «взято в работу»
+    row = conn.execute(
+        "SELECT requested_chat FROM accounts WHERE name=? AND request='requested'",
+        (name,)).fetchone()
     conn.execute("INSERT OR IGNORE INTO accounts (name, updated_at) VALUES (?, ?)", (name, now))
     conn.execute(
         "UPDATE accounts SET vk_login=?, vk_password=?, action='replace', "
@@ -630,6 +703,8 @@ def queue_replacement(conn, name: str, vk_login: str, vk_password: str,
     )
     repl_fulfilled(conn, name, now)
     log_event(conn, name, "fulfilled", "пакетная замена", now)
+    if row and (row["requested_chat"] or ""):     # закрыли заявку пачкой — уведомляем так же
+        enqueue_notify(conn, row["requested_chat"], NOTIFY_FULFILLED.format(name=name), now)
     return True
 
 

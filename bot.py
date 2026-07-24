@@ -113,6 +113,7 @@ LOGIN_INTERVAL = int(os.environ.get("VK_LOGIN_INTERVAL", "60"))          # ча�
 RETRY_INTERVAL = int(os.environ.get("VK_RETRY_INTERVAL", "600"))         # авто-ретрай failed/flood
 SWEEP_INTERVAL = int(os.environ.get("VK_SWEEP_INTERVAL", "600"))         # метёлка зависших профилей (0=выкл)
 NOTIFY_INTERVAL = int(os.environ.get("VK_NOTIFY_INTERVAL", "20"))        # разгребание очереди уведомлений
+NOTIFY_KEEP_DAYS = int(os.environ.get("VK_NOTIFY_KEEP_DAYS", "14"))      # сколько дней держим отправленные
 # Публичный HTTPS-адрес Mini App (из Cloudflare Tunnel). Пусто = веб-интерфейс выключен.
 WEBAPP_URL = os.environ.get("VK_WEBAPP_URL", "").strip()
 # Профили независимы (свой аккаунт+прокси) — общего лимита VK нет; ограничивают
@@ -1260,8 +1261,12 @@ async def _update_board(context, chat_id, force_new: bool = False):
         try:
             await context.bot.edit_message_text(text, chat_id=int(chat_id), message_id=msg_id)
             return
-        except Exception:
-            pass  # сообщение удалено/слишком старое/без изменений — пошлём новое
+        except Exception as exc:
+            # «текст не изменился» — доска уже актуальна, НЕ шлём копию (иначе при
+            # авто-ретрае каждые 10 мин сотруднику капал бы дубль доски)
+            if "not modified" in str(exc).lower():
+                return
+            pass  # сообщение удалено/слишком старое — пошлём новое
     try:
         sent = await context.bot.send_message(int(chat_id), text)
         await asyncio.to_thread(_board_save, chat_id, sent.message_id)
@@ -1695,9 +1700,25 @@ async def _job_login(context):
                       "🧩 Капча при входе: " + ", ".join(captcha) + " — нужна ручная проверка.")
 
 
+# Классы ошибок Telegram, при которых повтор бессмысленен: бот заблокирован, чат не
+# найден/переехал, текст слишком длинный. Сверяем по ИМЕНИ класса — чтобы разница в
+# версиях python-telegram-bot не ломала джоб уведомлений.
+_NOTIFY_PERMANENT_ERRORS = {"Forbidden", "BadRequest", "ChatMigrated", "InvalidToken"}
+
+
+def _notify_permanent(exc: Exception) -> bool:
+    """Ошибка отправки безнадёжна (повтор не поможет)? Сетевые сбои и 429 — временные."""
+    names = {c.__name__ for c in type(exc).__mro__}
+    return bool(names & _NOTIFY_PERMANENT_ERRORS)
+
+
 async def _job_notify(context):
     """Разгребает очередь уведомлений (db.notifications), которую наполняют webapp и
-    воркер (они не умеют слать в Telegram). Отправляет и помечает как sent."""
+    воркер (они не умеют слать в Telegram).
+
+    Успех → sent. Временный сбой (сеть/429) → +1 попытка и повтор на следующем тике
+    (до db.NOTIFY_MAX_ATTEMPTS). Безнадёжная ошибка (бот заблокирован) → гасим сразу,
+    чтобы не долбить Telegram. Раз в сутки чистим старые записи."""
     def take():
         with db.connect() as conn:
             return db.take_unsent(conn, limit=50)
@@ -1708,19 +1729,32 @@ async def _job_notify(context):
         return
     if not pending:
         return
+    ok, dead, retry = [], [], []
     for n in pending:
         try:
             await context.bot.send_message(n["chat_id"], n["text"])
-        except Exception:
-            pass  # адресат мог заблокировать бота — не копим вечно, помечаем всё как обработанное
-    ids = [n["id"] for n in pending]
+            ok.append(n["id"])
+        except Exception as exc:
+            if _notify_permanent(exc):
+                dead.append((n["id"], f"{exc.__class__.__name__}: {exc}"))
+            else:
+                retry.append((n["id"], f"{exc.__class__.__name__}: {exc}"))
     def mark():
         with db.connect() as conn:
-            db.mark_sent(conn, ids)
+            if ok:
+                db.mark_sent(conn, ok)
+            for nid, err in retry:                       # вернуть в очередь (+1 попытка)
+                db.mark_failed(conn, [nid], err)
+            for nid, err in dead:                        # безнадёжно — закрыть навсегда
+                db.mark_failed(conn, [nid], err, exhaust=True)
     try:
         await asyncio.to_thread(mark)
     except Exception:
         log.exception("job notify (mark) error")
+    if retry or dead:
+        log.warning("уведомления: отправлено %d, повтор %d, отброшено %d (%s)",
+                    len(ok), len(retry), len(dead),
+                    (retry + dead)[0][1] if (retry or dead) else "")
 
 
 async def _job_retry(context):
@@ -1770,6 +1804,16 @@ async def _job_sweep(context):
     if stopped:
         log.warning("метёлка: остановлено зависших профилей %d: %s",
                     len(stopped), ", ".join(stopped))
+    # заодно чистим старые уведомления — иначе очередь растёт вечно
+    def purge():
+        with db.connect() as conn:
+            return db.purge_notifications(conn, keep_days=NOTIFY_KEEP_DAYS)
+    try:
+        gone = await asyncio.to_thread(purge)
+        if gone:
+            log.info("очередь уведомлений: удалено старых записей %d", gone)
+    except Exception:
+        log.exception("job sweep (purge notifications) error")
 
 
 _LOCK_SOCKET = None
