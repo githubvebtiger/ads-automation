@@ -61,12 +61,16 @@
   .modal { width:560px; max-width:100%; max-height:86vh; display:flex; flex-direction:column; background:#fff;
            border-radius:var(--r); overflow:hidden; box-shadow:0 24px 60px rgba(0,0,0,.28); }
   .empty { padding:44px; text-align:center; color:var(--muted); font-size:13.5px; }
-  .seg { display:inline-flex; gap:4px; padding:4px; background:#f6f6f8; border-radius:var(--r); }
-  .seg button { display:inline-flex; align-items:center; gap:8px; padding:8px 14px; border:none; border-radius:var(--r-btn);
-                font-size:13px; font-weight:600; cursor:pointer; background:transparent; color:var(--sub); }
-  .seg button.on { background:var(--accent-bg); color:var(--accent-ink); }
-  .seg .n { min-width:18px; padding:0 5px; border-radius:10px; font-size:11px; font-weight:700; background:var(--line); color:var(--muted); text-align:center; }
-  .seg button.on .n { background:var(--accent); color:#fff; }
+  /* табы-фильтры: лёгкие пиллы (активный — светлая подложка), счётчик приглушён */
+  .seg { display:inline-flex; gap:2px; }
+  .seg button { display:inline-flex; align-items:center; gap:7px; padding:7px 12px; border:none;
+                border-radius:var(--r-btn); font-size:13px; font-weight:500; cursor:pointer;
+                background:transparent; color:var(--muted); }
+  .seg button:hover { background:var(--soft); color:var(--text); }
+  .seg button.on { background:var(--soft); color:var(--text); font-weight:600; }
+  .seg .n { min-width:18px; padding:0 5px; border-radius:var(--r-pill); font-size:11px; font-weight:600;
+            background:var(--line); color:var(--muted); text-align:center; }
+  .seg button.on .n { background:var(--accent-bg); color:var(--accent-ink); }
 </style>
 </head>
 <body>
@@ -144,10 +148,10 @@ function reasonChip(label){ label=(label||"").trim(); if(!label) return "";
   return '<span title="причина замены" style="font-size:11px;color:#7a6a3a;background:#f7efdc;padding:1px 8px;border-radius:8px;white-space:nowrap">'+esc(label)+'</span>'; }
 // разметка выбора причины (селект + поле «своё»); readReason() собирает код/other:текст
 function reasonPickHtml(){
-  return '<select class="f" id="rreason" style="width:100%;padding:10px 12px;border-color:#e4e4e9;cursor:pointer">'+
+  return '<select class="f" id="rreason" style="width:100%;padding:10px 12px;border-color:var(--line);cursor:pointer">'+
       '<option value="">— причина замены —</option>'+
       REASONS.map(r=>'<option value="'+r[0]+'">'+esc(r[1])+'</option>').join("")+'</select>'+
-      '<input class="f" id="rother" placeholder="Опишите причину" style="display:none;width:100%;margin-top:8px;padding:10px 12px;border:1px solid #e4e4e9;border-radius:10px">'; }
+      '<input class="f" id="rother" placeholder="Опишите причину" style="display:none;width:100%;margin-top:8px;padding:10px 12px;border:1px solid var(--line);border-radius:10px">'; }
 function wireReasonPick(root){ const sel=root.querySelector("#rreason"), oth=root.querySelector("#rother");
   if(sel&&oth) sel.onchange=()=>{ oth.style.display=sel.value==="other"?"block":"none"; if(sel.value==="other") oth.focus(); }; }
 function readReason(root){ const sel=root.querySelector("#rreason"), oth=root.querySelector("#rother");
@@ -327,10 +331,17 @@ function drawDetBody(p,tickets){
   // счётчик кнопки = что РЕАЛЬНО выдастся: только видимые строки, без «в работе» и
   // без остановленных (paused — ручной стоп оператора, массовая выдача его не отменяет)
   const waitN=vis.filter(a=>issuable(a)).length;
-  const toolbar='<div style="flex:none;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 24px;border-bottom:1px solid var(--line);background:#fff;flex-wrap:wrap">'+
-    '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">'+tabs+searchField("iq",IQ,"поиск аккаунта","","width:200px;padding:8px 12px 8px 31px")+'</div>'+
-    '<div style="display:flex;align-items:center;gap:8px"><span class="lnk" id="legendBtn2" style="font-size:12.5px;color:var(--muted);margin-right:4px">легенда</span><button class="btn" id="moreBtn" title="Ещё действия для всей заявки">Ещё <span style="font-size:10px;color:var(--muted)">▾</span></button><button class="btn" id="paste" style="border-color:var(--accent-line)">Вставить пачку</button><button class="btn pri" id="giveAll">Выдать всё · '+waitN+'</button></div></div>';
-  const headRow='<div style="display:grid;grid-template-columns:1.05fr 0.6fr 2.35fr 236px;gap:14px;padding:11px 24px;background:#fafafb;border-bottom:1px solid var(--line);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);position:sticky;top:0;z-index:2"><div style="display:flex;align-items:center;gap:10px"><input type="checkbox" id="selall" title="Выбрать все" style="width:15px;height:15px;cursor:pointer;accent-color:var(--accent)">аккаунт</div><div>статус</div><div>логин : пароль&nbsp;&nbsp;·&nbsp;&nbsp;прокси</div><div></div></div>';
+  // Тулбар: слева «на что смотрим» (табы), по центру поиск, справа РОВНО одно главное
+  // действие. Редкие действия и легенда — в «⋯». Нечего выдавать → кнопка неактивна.
+  const toolbar='<div style="flex:none;display:flex;align-items:center;gap:14px;padding:12px 24px;border-bottom:1px solid var(--line);background:#fff;flex-wrap:wrap">'+
+    tabs+
+    '<div style="flex:1;min-width:150px;max-width:260px">'+searchField("iq",IQ,"поиск аккаунта","","width:100%;padding:8px 12px 8px 31px")+'</div>'+
+    '<div style="display:flex;align-items:center;gap:8px;margin-left:auto">'+
+      '<button class="btn" id="paste">Вставить пачку</button>'+
+      '<button class="btn pri" id="giveAll"'+(waitN?'':' disabled title="На этой вкладке нечего выдавать"')+'>Выдать всё · '+waitN+'</button>'+
+      '<button class="btn" id="moreBtn" title="Ещё действия для заявки">Ещё <span style="font-size:9px;color:var(--faint)">▾</span></button>'+
+    '</div></div>';
+  const headRow='<div style="display:grid;grid-template-columns:1.05fr 0.6fr 2.35fr 236px;gap:14px;padding:10px 24px;background:var(--bg);border-bottom:1px solid var(--line);font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);position:sticky;top:0;z-index:2"><div style="display:flex;align-items:center;gap:10px"><input type="checkbox" id="selall" title="Выбрать все" style="width:15px;height:15px;cursor:pointer;accent-color:var(--accent)">аккаунт</div><div>статус</div><div>логин : пароль&nbsp;&nbsp;·&nbsp;&nbsp;прокси</div><div></div></div>';
   let body="", lastG=null;
   vis.forEach(a=>{ const g=bucket(a);
     if(g!==lastG){ body+='<div style="padding:8px 24px;background:var(--soft);font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:#9b9797;border-bottom:1px solid var(--accent-bg)">'+GRP[g]+'</div>'; lastG=g; }
@@ -342,7 +353,6 @@ function drawDetBody(p,tickets){
   box.querySelectorAll("[data-tk]").forEach(e=>e.onclick=()=>{ SELTICKET=e.dataset.tk; ITAB="all"; IQ=""; drawDetBody(p,tickets); });
   box.querySelectorAll("[data-itab]").forEach(e=>e.onclick=()=>{ ITAB=e.dataset.itab; drawDetBody(p,tickets); });
   const iqi=box.querySelector("#iq"); iqi.oninput=()=>{ IQ=iqi.value; const s=iqi.selectionStart; drawDetBody(p,tickets); const ni=document.getElementById("iq"); if(ni){ ni.focus(); ni.setSelectionRange(s,s); } };
-  const lg2=box.querySelector("#legendBtn2"); if(lg2) lg2.onclick=openLegend;
   box.querySelector("#paste").onclick=()=>openPaste(box);
   box.querySelector("#giveAll").onclick=()=>{ const sel=selectedNames(box);
     const its=gatherCreds(box, sel.size?sel:null);
@@ -365,6 +375,7 @@ function drawDetBody(p,tickets){
   const mb=box.querySelector("#moreBtn"); if(mb) mb.onclick=()=>{ const menu=[
     {label:"Все в папку… ("+items.length+")", icon:"📁", onClick:allFolder},
     {label:"Остановить входы всем", icon:"⏹", onClick:allStop},
+    {label:"Что значат статусы", icon:"❔", onClick:openLegend},
     {label:"Удалить заявку", icon:"🗑", danger:true, onClick:delTicket} ];
     openMenu(mb, menu); };
   wireDetRows(box);
@@ -383,7 +394,7 @@ function detRow(a){
   if(editable){ const pre=esc((a.login||"")+((a.login||a.password)?":":"")+(a.password||""));
     // draftcr — автосохранение черновика на сервер (сервер принимает только заявки);
     // data-nobulk — строка вне массовой выдачи («в работе» и остановленные)
-    cred='<input class="f cr'+(b==="waiting"?" draftcr":"")+'"'+(issuable(a)?'':' data-nobulk="1"')+' data-name="'+esc(a.name)+'" value="'+pre+'" placeholder="логин : пароль" style="width:100%;padding:8px 11px;font-family:var(--mono);font-size:12px;border-color:#e4e4e9">'; }
+    cred='<input class="f cr'+(b==="waiting"?" draftcr":"")+'"'+(issuable(a)?'':' data-nobulk="1"')+' data-name="'+esc(a.name)+'" value="'+pre+'" placeholder="логин : пароль" style="width:100%;padding:8px 11px;font-family:var(--mono);font-size:12px;border-color:var(--line)">'; }
   else if(b==="cancelled") cred='<span style="color:#c3c3cb">—</span>';
   else cred=(a.login||a.password)?'<span class="mono" style="font-size:12px;color:#8a8a94;word-break:break-all">'+esc(a.login||"")+':'+esc(a.password||"")+'</span>':'<span style="color:#c3c3cb">—</span>';
   // прокси показываем сразу: из БД → иначе из кэша (найденный на профиле ранее)
@@ -455,7 +466,9 @@ function restoreDet(box, s){
 // подпись кнопки выдачи: «Выдать выбранные · K» если что-то отмечено, иначе «Выдать всё · N»
 function updateGiveBtn(box, waitN){ const gb=box.querySelector("#giveAll"); if(!gb) return;
   const k=box.querySelectorAll(".rowsel:checked").length;
-  gb.textContent=k?("Выдать выбранные · "+k):("Выдать всё · "+waitN); }
+  gb.textContent=k?("Выдать выбранные · "+k):("Выдать всё · "+waitN);
+  gb.disabled=!(k||waitN);            // нечего выдавать — кнопка не зовёт нажать
+  gb.title=gb.disabled?"На этой вкладке нечего выдавать":""; }
 // --- черновики кредов (автосохранение, видны всем выдающим) ---
 function splitDraft(s){ s=(s||"").trim(); const i=s.indexOf(":"); if(i<0) return {login:s,password:""}; return {login:s.slice(0,i).trim(),password:s.slice(i+1).trim()}; }
 function saveDraft(name,login,password){ api("/api/draft",{method:"POST",body:JSON.stringify({items:[{name,login,password}]})}).catch(()=>{}); }
@@ -607,7 +620,7 @@ function parseCred(s){ s=(s||"").trim(); if(!s) return null; let login,password;
 function openPaste(box){
   const editable=[...box.querySelectorAll(".cr")];
   const slots=editable.map(inp=>inp.dataset.name||"");
-  const taStyle="width:100%;height:110px;resize:vertical;padding:12px 14px;border:1px solid #e4e4e9;border-radius:10px;font-family:var(--mono);font-size:12.5px;line-height:1.6;background:var(--soft)";
+  const taStyle="width:100%;height:110px;resize:vertical;padding:12px 14px;border:1px solid var(--line);border-radius:10px;font-family:var(--mono);font-size:12.5px;line-height:1.6;background:var(--soft)";
   const capStyle="font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin:0 0 6px";
   const o=document.createElement("div"); o.className="over";
   o.innerHTML='<div class="modal">'+
@@ -656,10 +669,10 @@ function openRequest(person){
   o.innerHTML='<div class="modal">'+
     '<div style="padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:700;letter-spacing:-.01em">Запросить замену</div><div style="font-size:12.5px;color:var(--muted);margin-top:3px">Строка: <b style="color:var(--sub)">имя_профиля прокси</b> — прокси необязателен (host:port:логин:пароль). Профиль создастся с ним.</div></div>'+
     '<div style="padding:18px 22px"><div style="font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin-bottom:6px">Для кого</div>'+
-      '<select class="f" id="rtarget" style="width:100%;padding:10px 12px;border-color:#e4e4e9;cursor:pointer;margin-bottom:12px">'+opts+'</select>'+
+      '<select class="f" id="rtarget" style="width:100%;padding:10px 12px;border-color:var(--line);cursor:pointer;margin-bottom:12px">'+opts+'</select>'+
       '<div style="font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin-bottom:6px">Причина замены</div>'+
       reasonPickHtml()+
-      '<textarea id="rta" placeholder="1.1.2 Виктор Дмитриевич 1.2.3.4:8000:user:pass&#10;vk-79990000000 5.6.7.8:8000:user:pass&#10;…" style="width:100%;height:130px;resize:vertical;margin-top:12px;padding:12px 14px;border:1px solid #e4e4e9;border-radius:10px;font-family:var(--mono);font-size:12.5px;line-height:1.6;background:var(--soft)"></textarea></div>'+
+      '<textarea id="rta" placeholder="1.1.2 Виктор Дмитриевич 1.2.3.4:8000:user:pass&#10;vk-79990000000 5.6.7.8:8000:user:pass&#10;…" style="width:100%;height:130px;resize:vertical;margin-top:12px;padding:12px 14px;border:1px solid var(--line);border-radius:10px;font-family:var(--mono);font-size:12.5px;line-height:1.6;background:var(--soft)"></textarea></div>'+
     '<div style="padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:10px"><button class="btn" id="rcancel" style="color:var(--sub);font-weight:600">Отмена</button><button class="btn pri" id="rapply">Запросить</button></div></div>';
   o.onclick=e=>{ if(e.target===o) o.remove(); };
   o.querySelector("#rcancel").onclick=()=>o.remove();
@@ -788,7 +801,7 @@ function openProxyPaste(names){
   if(!targets.length) return toast("Ничего не выбрано");
   const o=document.createElement("div"); o.className="over";
   o.innerHTML='<div class="modal"><div style="padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:700">Назначить прокси пачкой</div><div style="font-size:12.5px;color:var(--muted);margin-top:3px">Строки <b style="color:var(--sub)">host:port:логин:пароль</b> — по одной на аккаунт, сверху вниз.</div></div>'+
-    '<div style="padding:18px 22px;overflow-y:auto"><textarea id="pxa" placeholder="1.2.3.4:8000:user:pass&#10;5.6.7.8:8000:user:pass&#10;…" style="width:100%;height:120px;resize:vertical;padding:12px 14px;border:1px solid #e4e4e9;border-radius:10px;font-family:var(--mono);font-size:12.5px;line-height:1.6;background:var(--soft)"></textarea>'+
+    '<div style="padding:18px 22px;overflow-y:auto"><textarea id="pxa" placeholder="1.2.3.4:8000:user:pass&#10;5.6.7.8:8000:user:pass&#10;…" style="width:100%;height:120px;resize:vertical;padding:12px 14px;border:1px solid var(--line);border-radius:10px;font-family:var(--mono);font-size:12.5px;line-height:1.6;background:var(--soft)"></textarea>'+
       '<div id="pxlabel" style="font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin:16px 0 8px"></div>'+
       '<div id="pxlist" style="border:1px solid #f0f0f2;border-radius:10px;overflow:hidden"></div></div>'+
     '<div style="padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:10px"><button class="btn" id="pxcancel" style="color:var(--sub);font-weight:600">Отмена</button><button class="btn pri" id="pxapply">Назначить</button></div></div>';
@@ -838,7 +851,7 @@ function drawAcc(){
       '<div>'+stChip(a,true)+'</div>'+
       '<div>'+(a.requested_by?'<span class="lnk" data-emp="'+esc(a.requested_chat)+'" style="font-size:13.5px;font-weight:600">'+esc(a.requested_by)+'</span>':'<span class="muted">—</span>')+'</div>'+
       '<div style="font-size:13px;color:var(--muted)">'+esc(ago(a.updated_at))+'</div>'+
-      '<div style="display:flex;justify-content:flex-end">'+(a.cls==="problem"?'<button class="btn sm" data-retry1="'+esc(a.name)+'" style="padding:8px 16px;font-size:13px;font-weight:600;border-color:#e4e4e9">Повторить</button>':"")+'</div></div>'; }).join("");
+      '<div style="display:flex;justify-content:flex-end">'+(a.cls==="problem"?'<button class="btn sm" data-retry1="'+esc(a.name)+'" style="padding:8px 16px;font-size:13px;font-weight:600;border-color:var(--line)">Повторить</button>':"")+'</div></div>'; }).join("");
   if(!rows.length) body='<div class="empty">Ничего не найдено.</div>';
   box.innerHTML='<div style="max-width:1180px;margin:0 auto;display:flex;flex-direction:column;gap:16px">'+tabs+bulk+
     '<section style="background:#fff;border:1px solid var(--line);border-radius:10px;overflow:hidden">'+
@@ -867,7 +880,7 @@ async function bulkAcc(path,key,msg){ const names=[...ASEL]; try{ const r=await 
 function openBulkReplace(){
   const o=document.createElement("div"); o.className="over";
   o.innerHTML='<div class="modal"><div style="padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:700">Заменить пачкой</div><div style="font-size:12.5px;color:var(--muted);margin-top:3px">Строки <b style="color:var(--sub)">имя логин:пароль</b> — сразу в очередь на пересоздание и вход.</div></div>'+
-    '<div style="padding:18px 22px"><textarea id="bta" style="width:100%;height:130px;resize:vertical;padding:12px 14px;border:1px solid #e4e4e9;border-radius:10px;font-family:var(--mono);font-size:12.5px;line-height:1.6;background:var(--soft)" placeholder="vk-79990000000 79991112222:pass"></textarea></div>'+
+    '<div style="padding:18px 22px"><textarea id="bta" style="width:100%;height:130px;resize:vertical;padding:12px 14px;border:1px solid var(--line);border-radius:10px;font-family:var(--mono);font-size:12.5px;line-height:1.6;background:var(--soft)" placeholder="vk-79990000000 79991112222:pass"></textarea></div>'+
     '<div style="padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:10px"><button class="btn" id="bcancel">Отмена</button><button class="btn pri" id="bapply">Заменить</button></div></div>';
   o.onclick=e=>{ if(e.target===o) o.remove(); };
   o.querySelector("#bcancel").onclick=()=>o.remove();
@@ -909,7 +922,7 @@ async function renderAccess(){
   const owners=d.owners.length?d.owners.map(esc).join(", "):"—";
   const rowsHtml=d.items.length?d.items.map(i=>'<div style="display:flex;align-items:center;gap:16px;padding:16px 20px;border-top:1px solid var(--line2)"><div class="avatar" style="width:34px;height:34px;font-size:13px">'+esc((i.display.replace("@","")[0]||"?").toUpperCase())+'</div><span style="flex:1;font-size:14.5px;font-weight:600" class="mono">'+esc(i.display)+'</span><span style="padding:4px 11px;border-radius:10px;background:#f1f1f4;color:var(--sub);font-size:12px;font-weight:600">'+esc(i.role_title)+'</span><button class="btn sm" data-rm="'+esc(i.subject)+'" style="padding:8px 16px;font-size:13px;font-weight:600;border-color:#f2d9d9;color:#c23b3b">Убрать</button></div>').join(""):'<div class="empty">Доступ пока никому не выдан.</div>';
   document.getElementById("accessbody").innerHTML='<div style="max-width:900px;margin:0 auto;display:flex;flex-direction:column;gap:22px">'+
-    '<section style="background:#fff;border:1px solid var(--line);border-radius:10px;padding:22px 24px"><div style="display:flex;gap:12px;flex-wrap:wrap"><input class="f" id="accInput" placeholder="@username или chat_id" style="flex:1;min-width:220px;padding:12px 15px;border-color:#e4e4e9"><select class="f" id="accRole" style="padding:12px 15px;min-width:150px;cursor:pointer;border-color:#e4e4e9"><option value="user">Сотрудник</option><option value="issuer">Выдающий</option><option value="admin">Админ</option></select><button class="btn pri" id="accAdd" style="padding:12px 20px">Добавить доступ</button></div><div style="margin-top:14px;font-size:12.5px;color:var(--muted)">Главные админы (защищены): <span class="mono" style="color:var(--sub)">'+owners+'</span></div></section>'+
+    '<section style="background:#fff;border:1px solid var(--line);border-radius:10px;padding:22px 24px"><div style="display:flex;gap:12px;flex-wrap:wrap"><input class="f" id="accInput" placeholder="@username или chat_id" style="flex:1;min-width:220px;padding:12px 15px;border-color:var(--line)"><select class="f" id="accRole" style="padding:12px 15px;min-width:150px;cursor:pointer;border-color:var(--line)"><option value="user">Сотрудник</option><option value="issuer">Выдающий</option><option value="admin">Админ</option></select><button class="btn pri" id="accAdd" style="padding:12px 20px">Добавить доступ</button></div><div style="margin-top:14px;font-size:12.5px;color:var(--muted)">Главные админы (защищены): <span class="mono" style="color:var(--sub)">'+owners+'</span></div></section>'+
     '<div><div style="font-size:13px;font-weight:700;color:var(--muted);margin-bottom:10px">Кому выдан доступ</div><section style="background:#fff;border:1px solid var(--line);border-radius:10px;overflow:hidden">'+rowsHtml+'</section></div></div>';
   const b=document.getElementById("accessbody");
   b.querySelector("#accAdd").onclick=async ev=>{ const subject=b.querySelector("#accInput").value.trim(), role=b.querySelector("#accRole").value; if(!subject) return toast("Впишите @username или chat_id"); ev.target.disabled=true;
