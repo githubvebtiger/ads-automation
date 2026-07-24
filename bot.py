@@ -437,6 +437,9 @@ REASON_LABELS = {
     "other": "✍️ Другое",
 }
 REASON_CODES = ("ban_hook", "suspicious", "other")
+# Свободный текст причины («Другое») ограничен: длинный текст ломает уведомление в
+# Telegram (лимит 4096) и раздувает разбивку в статистике.
+REASON_TEXT_MAX = 200
 
 
 def reason_label(reason: str | None) -> str:
@@ -1023,7 +1026,14 @@ async def on_callback(update, context):
         context.user_data.pop("request_names", None)
         await q.message.reply_text("Запрос отменён.")
         return
-    if data == "req_confirm":
+    if data == "req_reason_other":       # «Другое» — просим текст причины отдельным сообщением
+        if not context.user_data.get("request_names"):
+            await q.message.reply_text("Список устарел — повторите.")
+            return
+        context.user_data["awaiting"] = "request_reason"
+        await q.message.reply_text("Напишите причину замены одной строкой." + _CANCEL)
+        return
+    if data.startswith("req_confirm"):
         role = _role(q.from_user.id, q.from_user.username)
         if role not in ("admin", "issuer", "user"):
             await q.message.reply_text("Доступ не настроен.")
@@ -1032,6 +1042,10 @@ async def on_callback(update, context):
         if not names:
             await q.message.reply_text("Список устарел — повторите.")
             return
+        reason = data.split(":", 1)[1] if ":" in data else None
+        if reason not in REASON_CODES:
+            await q.message.reply_text("Причина не выбрана — повторите запрос.")
+            return
         chat_id = q.message.chat_id
         who = q.from_user.username or str(chat_id)
 
@@ -1039,7 +1053,7 @@ async def on_callback(update, context):
             with db.connect() as conn:
                 for nm in names:
                     db.request_replacement(conn, nm, requested_by=who,
-                                           requested_chat=str(chat_id))
+                                           requested_chat=str(chat_id), reason=reason)
 
         await asyncio.to_thread(_save)
         await q.message.reply_text(f"Заявки приняты: {len(names)}",
@@ -1390,8 +1404,8 @@ async def on_text(update, context):
         if role == "user":       # сотрудник теперь подаёт заявки на сайте
             link = ("\n" + WEBAPP_URL) if WEBAPP_URL else ""
             await update.message.reply_text(
-                "Заявки теперь оформляются на сайте — откройте приложение кнопкой ниже "
-                "и заполните форму (имена профилей + причина)." + link,
+                "Заявки теперь оформляются на сайте — нажмите «🌐 Открыть сайт» "
+                "и заполните форму (причина + имена профилей)." + link,
                 reply_markup=_menu_markup(role))
             return
         context.user_data["awaiting"] = "request"
@@ -1465,6 +1479,36 @@ async def on_text(update, context):
             reply_markup=kb)
         return
 
+    # --- причина «Другое» для заявки из бота: пришёл свободный текст ---
+    if awaiting == "request_reason":
+        context.user_data["awaiting"] = None
+        names = context.user_data.pop("request_names", None)
+        if not names:
+            await update.message.reply_text("Список устарел — повторите.",
+                                            reply_markup=_menu_markup(role))
+            return
+        txt = " ".join(text.split())[:REASON_TEXT_MAX]
+        if not txt:
+            await update.message.reply_text("Пустая причина — повторите запрос.",
+                                            reply_markup=_menu_markup(role))
+            return
+        reason = "other:" + txt
+
+        def _save_other():
+            with db.connect() as conn:
+                for nm in names:
+                    db.request_replacement(conn, nm, requested_by=who,
+                                           requested_chat=str(chat_id), reason=reason)
+
+        await asyncio.to_thread(_save_other)
+        await update.message.reply_text(f"Заявки приняты: {len(names)}",
+                                        reply_markup=_menu_markup(role))
+        await _update_board(context, chat_id, force_new=True)
+        await _notify(context, _staff_ids(),
+                      f"Новые заявки на замену от {who} ({reason_label(reason)}): "
+                      + ", ".join(names))
+        return
+
     # --- сотрудник: запрос замены по именам ---
     if awaiting == "request":
         context.user_data["awaiting"] = None
@@ -1483,11 +1527,15 @@ async def on_text(update, context):
         preview = "Запросить замену:\n" + "\n".join(lines)
         if missing:
             preview += "\n\n⚠️ Профили с пометкой не найдены в Undetectable — проверьте имя."
+        preview += "\n\nУкажите причину замены:"
         from telegram import InlineKeyboardButton, InlineKeyboardMarkup
-        kb = InlineKeyboardMarkup([[
-            InlineKeyboardButton(f"Запросить {len(names)}", callback_data="req_confirm"),
-            InlineKeyboardButton("Отмена", callback_data="req_cancel"),
-        ]])
+        # причина обязательна (как на сайте) — иначе статистика банов считает «без причины»
+        kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton(REASON_LABELS["ban_hook"], callback_data="req_confirm:ban_hook")],
+            [InlineKeyboardButton(REASON_LABELS["suspicious"], callback_data="req_confirm:suspicious")],
+            [InlineKeyboardButton(REASON_LABELS["other"], callback_data="req_reason_other"),
+             InlineKeyboardButton("Отмена", callback_data="req_cancel")],
+        ])
         await update.message.reply_text(preview, reply_markup=kb)
         return
 

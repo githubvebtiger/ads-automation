@@ -409,11 +409,15 @@ def clear_action(conn, name: str, now: str | None = None) -> None:
     _set_field(conn, name, "action", None, now)
 
 
-def increment_attempts(conn, name: str, now: str | None = None) -> None:
+def increment_attempts(conn, name: str, now: str | None = None) -> int | None:
+    """+1 к счётчику попыток. Возвращает новое значение (None, если строки нет) —
+    чтобы вызывающий мог остановиться после N неудач."""
     conn.execute(
         "UPDATE accounts SET attempts=COALESCE(attempts,0)+1, updated_at=? WHERE name=?",
         (now or _now(), name),
     )
+    row = conn.execute("SELECT attempts FROM accounts WHERE name=?", (name,)).fetchone()
+    return int(row["attempts"] or 0) if row else None
 
 
 def reset_attempts(conn, name: str, now: str | None = None) -> None:
@@ -741,10 +745,28 @@ def _repl_open(conn, name: str):
 
 def repl_start(conn, name: str, requested_by=None, requested_chat=None,
                now: str | None = None, reason=None) -> None:
-    """Открывает запись замены (заявка). Если открытая уже есть — не плодим дубли."""
-    if _repl_open(conn, name):
-        return
+    """Открывает запись замены (заявка). Если открытая уже есть — не плодим дубли,
+    но АКТУАЛИЗИРУЕМ её под новую заявку.
+
+    Открытой запись остаётся и когда прошлая замена не дошла до входа (капча, неверный
+    пароль и т.п. не закрывают журнал). Без обновления новая причина/заявитель терялись
+    бы, и статистика банов считала бы старую причину."""
     now = now or _now()
+    open_row = _repl_open(conn, name)
+    if open_row:
+        if open_row["fulfilled_at"]:
+            # прошлую уже выдавали — закрываем как вытесненную и открываем новую,
+            # иначе две разные замены слиплись бы в одну запись
+            conn.execute(
+                "UPDATE replacements SET finished_at=?, result='superseded', updated_at=? "
+                "WHERE id=?", (now, now, open_row["id"]))
+        else:
+            conn.execute(
+                "UPDATE replacements SET requested_by=COALESCE(?, requested_by), "
+                "requested_chat=COALESCE(?, requested_chat), reason=COALESCE(?, reason), "
+                "requested_at=?, updated_at=? WHERE id=?",
+                (requested_by, requested_chat, reason, now, now, open_row["id"]))
+            return
     conn.execute(
         "INSERT INTO replacements(name, requested_by, requested_chat, reason, requested_at, updated_at) "
         "VALUES(?,?,?,?,?,?)", (name, requested_by, requested_chat, reason, now, now))

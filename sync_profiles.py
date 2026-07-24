@@ -27,6 +27,9 @@ CLOUD_GROUP = os.environ.get("VK_CLOUD_GROUP") or None
 # Сайт, под которым сохраняем логин/пароль в профиль (поле accounts) — чтобы человек,
 # открыв профиль вручную, видел подставленные креды и мог войти.
 SAVED_SITE = os.environ.get("VK_SAVED_SITE", "https://vk.ru/")
+# Сколько раз пробуем выполнить команду (create/replace), прежде чем снять с очереди:
+# без ограничения постоянная ошибка крутится вечно каждые VK_RECREATE_INTERVAL.
+RECREATE_MAX_ATTEMPTS = int(os.environ.get("VK_RECREATE_MAX_ATTEMPTS", "5"))
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -226,6 +229,12 @@ def process_actions(conn, *, apply: bool = False, now=None,
                 res = "unknown_action"
         except Exception as exc:  # один аккаунт не роняет весь прогон
             res = f"error: {exc.__class__.__name__}: {exc}"
+            # action намеренно НЕ чистим — следующий прогон до-делает (само-восстановление).
+            # Но считаем попытки: иначе постоянная ошибка крутится вечно каждые 2 минуты.
+            tries = db.increment_attempts(conn, name, now)
+            if tries is not None and tries >= RECREATE_MAX_ATTEMPTS:
+                db.clear_action(conn, name, now)      # снять с очереди — нужен человек
+                res = f"error_final: {exc.__class__.__name__}: {exc}"
             _set_status_unless_paused(conn, name, res, now)
 
         results.append({"name": name, "action": action, "result": res})

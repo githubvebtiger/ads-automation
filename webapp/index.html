@@ -78,7 +78,7 @@ let ME=null, SECTION="employees", ACC=[], PERSON=null;
 const PXCACHE={};   // имя аккаунта → прокси с профиля (чтобы не мигало «проверяю…» при перерисовке)
 let EMPQ="", ITAB="all", IQ="", SELTICKET="";          // выбранная заявка (тикет)
 let ACCTAB="all", ACCQ="", ASEL=new Set();
-let CACHE={accounts:null, at:0}, ROSTER=null, FOLDERS=null, POLL=null;
+let CACHE={accounts:null, at:0}, ROSTER=null, POLL=null;
 const ROLE_NAME={admin:"Админ", issuer:"Выдающий", user:"Сотрудник"};
 
 function esc(s){ return String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
@@ -176,7 +176,6 @@ function startPoll(){
   }, 15000);
 }
 async function ensureRoster(){ if(ROSTER) return ROSTER; try{ ROSTER=(await api("/api/employees_roster")).items||[]; }catch(e){ ROSTER=[]; } return ROSTER; }
-async function ensureFolders(){ if(FOLDERS) return FOLDERS; try{ FOLDERS=(await api("/api/folders")).folders||[]; }catch(e){ FOLDERS=[]; } return FOLDERS; }
 function counts(rows){ return { total:rows.length, req:rows.filter(a=>a.status==="requested").length,
   prob:rows.filter(a=>a.cls==="problem").length, ok:rows.filter(a=>a.cls==="ok").length }; }
 function peopleFromAcc(){ const g={};
@@ -229,7 +228,6 @@ async function renderEmployees(){
   if(!PERSON||!list.some(p=>p.chat===PERSON)) PERSON=list[0]?list[0].chat:null;
   drawEmpList(list); drawEmpDetail(list); startPoll();
   // обновить бейдж на рельсе
-  const rb=document.querySelector('[data-sec="employees"]'); if(rb&&!rb.querySelector("span[style*='top:5px']")&&window._openTotal){ /* перерисуется на следующем shell */ }
 }
 function drawEmpList(list){
   const col=document.getElementById("empcol"); if(!col) return;
@@ -351,9 +349,13 @@ function drawDetBody(p,tickets){
     if(!its.length) return toast(sel.size?"У выбранных не заполнен логин:пароль":"Заполните логин:пароль хотя бы у одного");
     issueItems(its); };
   // чекбоксы строк + «выбрать все» → меняют подпись кнопки на «Выдать выбранные · K»
-  box.querySelectorAll(".rowsel").forEach(cb=>cb.onchange=()=>updateGiveBtn(box, waitN));
   const selall=box.querySelector("#selall");
-  if(selall) selall.onchange=()=>{ box.querySelectorAll(".rowsel").forEach(cb=>cb.checked=selall.checked); updateGiveBtn(box, waitN); };
+  const syncSelAll=()=>{ if(!selall) return; const all=box.querySelectorAll(".rowsel"),
+    n=box.querySelectorAll(".rowsel:checked").length;
+    selall.checked=(n>0 && n===all.length); selall.indeterminate=(n>0 && n<all.length); };
+  box.querySelectorAll(".rowsel").forEach(cb=>cb.onchange=()=>{ updateGiveBtn(box, waitN); syncSelAll(); });
+  if(selall) selall.onchange=()=>{ box.querySelectorAll(".rowsel").forEach(cb=>cb.checked=selall.checked);
+    selall.indeterminate=false; updateGiveBtn(box, waitN); };
   const names=()=>items.map(a=>a.name);
   const allFolder=()=>openFolderPicker(names());
   const allStop=async()=>{ if(!await confirmModal({danger:true,icon:"⏹",title:"Остановить входы у всей заявки?",okText:"Остановить всем",message:"У всех аккаунтов заявки (<b>"+items.length+"</b>) попытки входа и авто-повтор будут остановлены. Вернуть — «Продолжить» на строке аккаунта."})) return;
@@ -368,7 +370,7 @@ function drawDetBody(p,tickets){
   wireDetRows(box);
   wireDrafts(box);
   restoreDet(box, snap);              // вернули набранное/отмеченное после перерисовки
-  updateGiveBtn(box, waitN);
+  updateGiveBtn(box, waitN); syncSelAll();
   loadDetStatus(vis, box);
 }
 // подпись папки под именем: 🗂 Имя папки (имя впереди). guess=true — жёлтым «проверить»
@@ -532,11 +534,15 @@ function wireDetRows(box){
 // подпись под именем: облако · папка / выбранная папка (создастся тут) / нет профиля.
 // rows — массив аккаунтов (нужны name + folder — желаемая папка из БД). Ссылка «в папку…»
 // присутствует всегда (её вешает wireDetRows), тут обновляем только текст статуса.
-async function loadDetStatus(rows,box,attempt){
+let DETGEN=0;   // поколение опроса: каждая перерисовка отменяет прошлые цепочки
+async function loadDetStatus(rows,box,attempt,gen){
   attempt=attempt||0;
+  if(gen===undefined) gen=++DETGEN;      // новая цепочка — старые становятся неактуальны
+  if(gen!==DETGEN) return;               // нас обогнала свежая перерисовка
   const names=rows.map(a=>a.name), fmap={}, gmap={}, cmap={}; rows.forEach(a=>{ fmap[a.name]=a.folder||""; gmap[a.name]=!!a.folder_guess; cmap[a.name]=a.cloud_folder||""; });
-  const retry=()=>{ if(attempt<5 && document.body.contains(box)) setTimeout(()=>loadDetStatus(rows,box,attempt+1), 2500); };
+  const retry=()=>{ if(attempt<5 && gen===DETGEN && document.body.contains(box)) setTimeout(()=>loadDetStatus(rows,box,attempt+1,gen), 2500); };
   let data; try{ data=await api("/api/profiles/status",{method:"POST",body:JSON.stringify({names})}); }catch(e){ retry(); return; }  // связь моргнула — повторим
+  if(gen!==DETGEN) return;               // пока ждали ответ — таблицу перерисовали
   const items=data.items||{};
   Object.keys(items).forEach(n=>{ const s=items[n]; if(s&&typeof s.proxy==="string"&&s.proxy) PXCACHE[n]=s.proxy; });  // запомним прокси профиля
   const unknown=st=>!st||st.exists===null||st.exists===undefined;   // антидетект не смог проверить
@@ -671,7 +677,9 @@ function fmtTs(iso){ const t=Date.parse(iso); if(isNaN(t)) return iso||""; const
 // закреплённые действия дровера — под текущее состояние аккаунта
 function accDrawerActions(a){
   if(!a) return "";
-  const b=bucket(a);
+  // paused попадает в bucket 'problem' (cls=problem) — проверяем статус явно,
+  // иначе у остановленного не будет кнопки «Продолжить»
+  const b=(a.status==="paused")?"paused":bucket(a);
   let btns="";
   if(b==="paused") btns='<button class="btn pri" data-dgive>Заменить</button><button class="btn" data-dresume>Продолжить</button>';
   else if(b==="problem") btns='<button class="btn pri" data-dgive>Заменить</button><button class="btn" data-dretry>Повторить вход</button>';

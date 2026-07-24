@@ -103,7 +103,10 @@ def require(*roles):
 class RequestBody(BaseModel):
     names: str = ""                 # имена через пробел/запятую/строки
     target: str = ""                # chat_id сотрудника, на кого оформить (пусто = на себя)
-    reason: str = ""                # причина замены: ban_hook | suspicious | other:<текст>
+    # причина замены: ban_hook | suspicious | other:<текст>.
+    # Длину НЕ режем валидатором (это дало бы пользователю невнятный 422 на длинную
+    # вставку) — _norm_reason схлопывает пробелы и обрезает до REASON_TEXT_MAX.
+    reason: str = ""
 
 
 class FulfillItem(BaseModel):
@@ -294,7 +297,9 @@ def _norm_reason(reason: str) -> str | None:
     if r in ("ban_hook", "suspicious"):
         return r
     if r == "other" or r.startswith("other:"):
-        txt = r[len("other:"):].strip() if r.startswith("other:") else ""
+        # схлопываем переносы/пробелы и режем по длине: иначе длинный текст ломает
+        # уведомление в Telegram (лимит 4096) и плодит уникальные строки в статистике
+        txt = " ".join(r[len("other:"):].split())[:bot.REASON_TEXT_MAX] if r.startswith("other:") else ""
         return ("other:" + txt) if txt else None      # «Другое» без текста — невалидно
     return None
 
@@ -454,11 +459,28 @@ def api_status(u: dict = Depends(require("admin", "issuer"))):
                       for s, n in by.most_common()],
         "requested_today": requested_today,
         "requested_week": requested_week,
-        "reasons": [{"reason": r["reason"] or "",
-                     "label": bot.reason_label(r["reason"]) or "— без причины",
-                     "count": r["count"]}
-                    for r in reasons_all],
+        # топ причин; свободные «Другое» схлопываем в один бакет, иначе список
+        # растёт с каждым уникальным текстом
+        "reasons": _reasons_view(reasons_all),
     }
+
+
+def _reasons_view(rows: list[dict], top: int = 10) -> list[dict]:
+    """Разбивка по причинам для статистики: коды — как есть, все `other:*` — одной
+    строкой «Другое», результат ограничен top."""
+    coded, other = {}, 0
+    for r in rows:
+        code = (r["reason"] or "").strip()
+        if code.startswith("other:"):
+            other += r["count"]
+        else:
+            coded[code] = coded.get(code, 0) + r["count"]
+    out = [{"reason": c, "label": bot.reason_label(c) or "— без причины", "count": n}
+           for c, n in coded.items()]
+    if other:
+        out.append({"reason": "other", "label": bot.REASON_LABELS["other"], "count": other})
+    out.sort(key=lambda x: -x["count"])
+    return out[:top]
 
 
 @app.get("/api/accounts")

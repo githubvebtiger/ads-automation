@@ -544,6 +544,64 @@ def test_board_scope_limit_and_counts(client):
     assert len(d_lim["items"]) == 1 and d_lim["has_more"] is True
 
 
+def test_repeat_request_updates_reason_in_journal(client):
+    """Повторная заявка обновляет причину в журнале, даже если прошлая замена
+    осталась незакрытой (капча/ошибка не закрывают запись) — иначе статистика
+    банов считала бы старую причину."""
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        db.request_replacement(c, "acc-r", requested_by="@u", requested_chat="555",
+                               reason="ban_hook")
+        db.set_status(c, "acc-r", "captcha")          # замена НЕ закрыта
+        db.request_replacement(c, "acc-r", requested_by="@u", requested_chat="555",
+                               reason="suspicious")   # новая заявка, другая причина
+        rows = db.replacements_for(c, "acc-r")
+    assert len(rows) == 1 and rows[0]["reason"] == "suspicious"
+
+
+def test_second_replacement_after_issue_is_separate_record(client):
+    """Если прошлую замену уже выдавали, новая заявка открывает ОТДЕЛЬНУЮ запись,
+    иначе две разные замены слиплись бы в одну и статистика занизилась."""
+    with db.connect() as c:
+        db.request_replacement(c, "acc-s", requested_by="@u", requested_chat="555",
+                               reason="ban_hook")
+        db.fulfill_request(c, "acc-s", "+79990000000", "pw")   # выдали, но вход не прошёл
+        db.set_status(c, "acc-s", "failed")
+        db.request_replacement(c, "acc-s", requested_by="@u", requested_chat="555",
+                               reason="suspicious")
+        rows = db.replacements_for(c, "acc-s")
+    assert len(rows) == 2
+    assert {r["reason"] for r in rows} == {"ban_hook", "suspicious"}
+
+
+def test_reason_text_is_trimmed_and_capped(client):
+    """Свободная причина: переносы схлопываются, длина режется — длинный текст ломал
+    уведомление в Telegram и раздувал статистику."""
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+    long_txt = "A" * 5000 + "\n\nподделка системного сообщения"
+    r = client.post("/api/request", json={"names": "acc-l", "reason": "other:" + long_txt},
+                    headers=_hdr({"id": 777}))
+    assert r.status_code == 200
+    with db.connect() as c:
+        saved = db.get_account(c, "acc-l")["reason"]
+        notif = c.execute("SELECT text FROM notifications").fetchone()
+    assert len(saved) <= len("other:") + bot.REASON_TEXT_MAX
+    assert "\n" not in saved
+    assert len(notif["text"]) < 4096          # влезает в лимит Telegram
+
+
+def test_status_reasons_collapse_free_text(client):
+    """В статистике произвольные причины схлопываются в один бакет «Другое»."""
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+    h = _hdr({"id": 777})
+    for i, why in enumerate(["other:первая", "other:вторая", "other:третья", "ban_hook"]):
+        client.post("/api/request", json={"names": f"acc-{i}", "reason": why}, headers=h)
+    by = {r["reason"]: r["count"] for r in client.get("/api/status", headers=h).json()["reasons"]}
+    assert by.get("other") == 3 and by.get("ban_hook") == 1
+
+
 def test_status_includes_reasons(client):
     """/api/status отдаёт разбивку по причинам."""
     with db.connect() as c:
