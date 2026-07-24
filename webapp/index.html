@@ -336,12 +336,13 @@ function drawDetBody(p,tickets){
   const toolbar='<div style="flex:none;display:flex;align-items:center;gap:14px;padding:12px 24px;border-bottom:1px solid var(--line);background:#fff;flex-wrap:wrap">'+
     tabs+
     '<div style="flex:1;min-width:150px;max-width:260px">'+searchField("iq",IQ,"поиск аккаунта","","width:100%;padding:8px 12px 8px 31px")+'</div>'+
+    '<span id="selhint" style="display:none;font-size:12px;color:var(--accent-ink);background:var(--accent-bg);padding:4px 10px;border-radius:var(--r-pill)"></span>'+
     '<div style="display:flex;align-items:center;gap:8px;margin-left:auto">'+
       '<button class="btn" id="paste">Вставить пачку</button>'+
       '<button class="btn pri" id="giveAll"'+(waitN?'':' disabled title="На этой вкладке нечего выдавать"')+'>Выдать всё · '+waitN+'</button>'+
       '<button class="btn" id="moreBtn" title="Ещё действия для заявки">Ещё <span style="font-size:9px;color:var(--faint)">▾</span></button>'+
     '</div></div>';
-  const headRow='<div style="display:grid;grid-template-columns:1.05fr 0.6fr 2.35fr 236px;gap:14px;padding:10px 24px;background:var(--bg);border-bottom:1px solid var(--line);font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);position:sticky;top:0;z-index:2"><div style="display:flex;align-items:center;gap:10px"><input type="checkbox" id="selall" title="Выбрать все" style="width:15px;height:15px;cursor:pointer;accent-color:var(--accent)">аккаунт</div><div>статус</div><div>логин : пароль&nbsp;&nbsp;·&nbsp;&nbsp;прокси</div><div></div></div>';
+  const headRow='<div style="display:grid;grid-template-columns:1.05fr 0.6fr 2.35fr 236px;gap:14px;padding:10px 24px;background:var(--bg);border-bottom:1px solid var(--line);font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);position:sticky;top:0;z-index:2"><div style="display:flex;align-items:center;gap:10px"><input type="checkbox" id="selall" title="Отметить все — тогда выдастся только отмеченное" style="width:15px;height:15px;cursor:pointer;accent-color:var(--accent)">аккаунт</div><div>статус</div><div>логин : пароль&nbsp;&nbsp;·&nbsp;&nbsp;прокси</div><div></div></div>';
   let body="", lastG=null;
   vis.forEach(a=>{ const g=bucket(a);
     if(g!==lastG){ body+='<div style="padding:8px 24px;background:var(--soft);font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:#9b9797;border-bottom:1px solid var(--accent-bg)">'+GRP[g]+'</div>'; lastG=g; }
@@ -372,7 +373,13 @@ function drawDetBody(p,tickets){
     try{ const r=await api("/api/pause",{method:"POST",body:JSON.stringify({names:names()})}); toast("Остановлено: "+(r.paused||[]).length); refresh(); }catch(e){ toast(e.message); } };
   const delTicket=async()=>{ if(!await confirmModal({danger:true,icon:"🗑",title:"Удалить заявку целиком?",okText:"Удалить заявку",message:"Заявка со всеми аккаунтами (<b>"+items.length+"</b>) будет снята с доски."})) return;
     try{ const r=await api("/api/request/delete",{method:"POST",body:JSON.stringify({names:names()})}); toast("Удалено/отменено: "+(r.deleted.length+r.cancelled.length)); SELTICKET=""; refresh(); }catch(e){ toast(e.message); } };
-  const mb=box.querySelector("#moreBtn"); if(mb) mb.onclick=()=>{ const menu=[
+  const mb=box.querySelector("#moreBtn"); if(mb) mb.onclick=()=>{
+    // копируем отмеченные, а если ничего не отмечено — всю заявку
+    const sel=selectedNames(box);
+    const rows=sel.size?items.filter(a=>sel.has(a.name)):items;
+    const menu=[
+    {label:"Скопировать имя + прокси ("+rows.length+")"+(sel.size?" — выбранные":""),
+     icon:"⧉", onClick:()=>copyNameProxy(rows, box)},
     {label:"Все в папку… ("+items.length+")", icon:"📁", onClick:allFolder},
     {label:"Остановить входы всем", icon:"⏹", onClick:allStop},
     {label:"Что значат статусы", icon:"❔", onClick:openLegend},
@@ -449,6 +456,22 @@ function detRow(a){
 function gatherCreds(box, only){ const its=[]; box.querySelectorAll(".cr:not([data-nobulk])").forEach(inp=>{ if(only && !only.has(inp.dataset.name)) return; const cr=parseCred(inp.value); if(cr) its.push({name:inp.dataset.name,login:cr.login,password:cr.password}); }); return its; }
 // имена выбранных чекбоксами строк
 function selectedNames(box){ return new Set([...box.querySelectorAll(".rowsel:checked")].map(c=>c.dataset.name)); }
+// «имя⇥прокси» построчно — для вставки в таблицу двумя колонками. Прокси берём самый
+// свежий: из поля строки (если она на экране) → из БД → из кэша профиля.
+function nameProxyLines(rows, box){
+  return rows.map(a=>{
+    const inp=box&&box.querySelector('.px[data-name="'+cssq(a.name)+'"]');
+    const px=(((inp&&inp.value)||a.proxy||PXCACHE[a.name]||"")+"").trim();
+    return px?(a.name+"\t"+px):a.name;
+  }).join("\n");
+}
+function copyNameProxy(rows, box){
+  if(!rows.length) return toast("Нечего копировать");
+  const txt=nameProxyLines(rows, box);
+  try{ navigator.clipboard.writeText(txt); }catch(e){}
+  const withPx=rows.filter(a=>(((box&&(box.querySelector('.px[data-name="'+cssq(a.name)+'"]')||{}).value)||a.proxy||PXCACHE[a.name]||"")+"").trim()).length;
+  toast("Скопировано строк: "+rows.length+(withPx<rows.length?(" (без прокси: "+(rows.length-withPx)+")"):""));
+}
 // Перерисовка (поллинг, поиск, смена вкладки) не должна терять работу оператора:
 // снимаем набранные креды/прокси и отметки, после перерисовки возвращаем на место.
 function snapshotDet(box){
@@ -468,7 +491,11 @@ function updateGiveBtn(box, waitN){ const gb=box.querySelector("#giveAll"); if(!
   const k=box.querySelectorAll(".rowsel:checked").length;
   gb.textContent=k?("Выдать выбранные · "+k):("Выдать всё · "+waitN);
   gb.disabled=!(k||waitN);            // нечего выдавать — кнопка не зовёт нажать
-  gb.title=gb.disabled?"На этой вкладке нечего выдавать":""; }
+  gb.title=gb.disabled?"На этой вкладке нечего выдавать":"";
+  // подсказка при выборе — объясняет, зачем чекбоксы, в момент их использования
+  const hint=box.querySelector("#selhint");
+  if(hint){ hint.textContent=k?("отмечено "+k+" — действия применятся только к ним"):"";
+            hint.style.display=k?"inline":"none"; } }
 // --- черновики кредов (автосохранение, видны всем выдающим) ---
 function splitDraft(s){ s=(s||"").trim(); const i=s.indexOf(":"); if(i<0) return {login:s,password:""}; return {login:s.slice(0,i).trim(),password:s.slice(i+1).trim()}; }
 function saveDraft(name,login,password){ api("/api/draft",{method:"POST",body:JSON.stringify({items:[{name,login,password}]})}).catch(()=>{}); }
