@@ -139,8 +139,11 @@ const STATUS_STYLE={
   paused:{bg:"#eef0f4",fg:"#5c6270",dot:"#9aa2b1"},
   cancelled:{bg:"#f1f1f4",fg:"#8a8a94",dot:"#babac2"}, deleted:{bg:"#f1f1f4",fg:"#8a8a94",dot:"#babac2"} };
 function stStyle(a){ const s=a.status||""; if(STATUS_STYLE[s]) return STATUS_STYLE[s]; if(s.indexOf("error")===0) return STATUS_STYLE.failed; return STCOL[bucket(a)]; }
+// в вебе цвет статуса несёт точка, поэтому эмодзи из ярлыка убираем — иначе на чипе
+// два индикатора одного и того же (в боте эмодзи остаётся: там точки нет)
+function stText(label){ return String(label||"").replace(/^[^\p{L}\d]+/u,"").trim(); }
 function stChip(a,lg){ const c=stStyle(a), live=bucket(a)==="progress"?" live":"";
-  return '<span class="chip'+(lg?" lg":"")+'" style="background:'+c.bg+';color:'+c.fg+'"><span class="dot'+live+'" style="background:'+c.dot+'"></span>'+esc(a.label||GRP[bucket(a)])+'</span>'; }
+  return '<span class="chip'+(lg?" lg":"")+'" style="background:'+c.bg+';color:'+c.fg+'"><span class="dot'+live+'" style="background:'+c.dot+'"></span>'+esc(stText(a.label)||GRP[bucket(a)])+'</span>'; }
 // причины замены (для формы заявки и статистики). Подпись на показ берём с сервера
 // (a.reason_label), а этот список — для выпадашки при создании заявки.
 const REASONS=[["ban_hook","🪝 Бан за хук"],["suspicious","⚠️ Подозрительная активность"],["other","✍️ Другое (свой текст)"]];
@@ -403,7 +406,10 @@ function detRow(a){
     // data-nobulk — строка вне массовой выдачи («в работе» и остановленные)
     cred='<input class="f cr'+(b==="waiting"?" draftcr":"")+'"'+(issuable(a)?'':' data-nobulk="1"')+' data-name="'+esc(a.name)+'" value="'+pre+'" placeholder="логин : пароль" style="width:100%;padding:8px 11px;font-family:var(--mono);font-size:12px;border-color:var(--line)">'; }
   else if(b==="cancelled") cred='<span style="color:#c3c3cb">—</span>';
-  else cred=(a.login||a.password)?'<span class="mono" style="font-size:12px;color:#8a8a94;word-break:break-all">'+esc(a.login||"")+':'+esc(a.password||"")+'</span>':'<span style="color:#c3c3cb">—</span>';
+  else cred=(a.login||a.password)
+    ? '<span class="mono" style="font-size:12px;color:var(--sub);word-break:break-all">'+esc(a.login||"")
+      +'<span style="color:var(--faint)"> : </span>'+esc(a.password||"")+'</span>'
+    : '<span style="color:var(--faint)">—</span>';
   // прокси показываем сразу: из БД → иначе из кэша (найденный на профиле ранее)
   const shownPx=a.proxy||PXCACHE[a.name]||"";
   const guessHint=a.proxy_guess?' <span style="color:#a86a12" title="Прокси взят из другой пачки — перепроверь">⚠ проверить</span>':'';
@@ -417,8 +423,11 @@ function detRow(a){
   } else {
     pxInput=shownPx?'<span class="mono" style="font-size:12px;color:#a0a0aa;word-break:break-all">'+esc(shownPx)+'</span>'+guessHint:'<span class="mono" data-pxlive="'+esc(a.name)+'" style="font-size:12px;color:#c9c9d0;word-break:break-all">проверяю…</span>';
   }
+  // разделитель между «логин:пароль» и «прокси» — иначе две моно-строки сливаются
+  // в одну кашу (в шапке они разведены точкой, в строке разделения не было)
+  const divider=editable?'':'<span style="flex:none;width:1px;align-self:stretch;background:var(--line);margin:2px 0"></span>';
   const credCell='<div style="min-width:0">'+
-    '<div style="display:flex;gap:10px;align-items:center"><div style="flex:1;min-width:0">'+cred+'</div><div style="flex:1.7;min-width:0">'+pxInput+'</div></div>'+
+    '<div style="display:flex;gap:12px;align-items:center"><div style="flex:1;min-width:0">'+cred+'</div>'+divider+'<div style="flex:1.7;min-width:0">'+pxInput+'</div></div>'+
     (pxNote?'<div style="display:flex;gap:10px;margin-top:3px"><div style="flex:1;min-width:0"></div><div style="flex:1.7;min-width:0;font-size:10.5px">'+pxNote+'</div></div>':'')+
     '</div>';
   const paused=a.status==="paused", nm=esc(a.name);
@@ -433,14 +442,17 @@ function detRow(a){
   else if(b==="waiting") act='<button class="btn sm pri" data-give="'+nm+'" style="padding:7px 16px">Выдать</button> '+delIc;
   else if(b==="problem") act='<button class="btn sm pri" data-give="'+nm+'" style="padding:7px 14px">Заменить</button> '+retryIc+stopIc+delIc;
   else if(b==="progress") act='<button class="btn sm" data-give="'+nm+'" style="padding:7px 14px">Заменить</button> '+stopIc+delIc;
-  else if(b==="ready") act='<button class="btn sm" data-copy="'+esc((a.login||"")+":"+(a.password||""))+'" title="Скопировать логин:пароль" style="padding:7px 13px">Копир.</button> '+iconAct(nm,"del","✕","Аккаунт выдан — удаление недоступно",true,true);
+  // выдан: одна понятная кнопка копирования с выбором, что именно копируем.
+  // Выключенный ✕ не рисуем совсем — мёртвый контрол только шумит.
+  else if(b==="ready") act='<button class="btn sm" data-copymenu="'+nm+'" title="Скопировать данные аккаунта" style="padding:7px 12px">Копировать <span style="font-size:9px;color:var(--faint)">▾</span></button>';
   else act=delIc;
   // папку показываем сразу из основного ответа: живая облачная папка → иначе целевая из БД.
   // формат единый: 🗂 Имя папки (имя папки впереди, без «облако»)
   const fldtxt=a.cloud_folder?fldChip(a.cloud_folder):(a.folder?fldChip(a.folder,a.folder_guess):'');
   const fLabel=(a.cloud_folder||a.folder)?'сменить':'в папку…';
-  // выдан (готов) → смена папки недоступна (серым, без клика); иначе кликабельная ссылка
-  const fassign=(b==="ready")?'<span style="font-size:11px;color:#c9c9d0" title="Аккаунт выдан — смена папки недоступна">'+fLabel+'</span>'
+  // выдан (готов) → смена папки недоступна: ссылку не рисуем совсем (серый нерабочий
+  // текст только шумит), у остальных — кликабельная ссылка
+  const fassign=(b==="ready")?''
     :'<span class="lnk fassign" data-assign="'+esc(a.name)+'" style="font-size:11px">'+fLabel+'</span>';
   return '<div class="drow" style="display:grid;grid-template-columns:1.05fr 0.6fr 2.35fr 236px;gap:14px;align-items:start;padding:14px 24px;border-bottom:1px solid var(--line2)">'+
     '<div style="min-width:0;display:flex;gap:10px;align-items:flex-start">'+selbox+'<div style="min-width:0">'+
@@ -553,6 +565,19 @@ function wireDetRows(box){
     const cr=inp&&parseCred(inp.value); if(!cr) return toast("Впишите логин:пароль"); b.disabled=true; try{ await issueItems([{name:b.dataset.give,login:cr.login,password:cr.password}]); } finally { b.disabled=false; } });
   box.querySelectorAll("[data-act]").forEach(b=>b.onclick=()=>ROWACT[b.dataset.act](b.dataset.name));
   box.querySelectorAll("[data-copy]").forEach(b=>b.onclick=()=>{ try{ navigator.clipboard.writeText(b.dataset.copy); }catch(e){} toast("Скопировано"); });
+  // «Копировать ▾» у выданного — явно выбираем, ЧТО копируем (раньше кнопка «Копир.»
+  // молча брала логин:пароль, а ⧉ у имени — имя+прокси; было не угадать)
+  box.querySelectorAll("[data-copymenu]").forEach(btn=>btn.onclick=()=>{
+    const nm=btn.dataset.copymenu, a=(ACC||[]).find(x=>x.name===nm)||{name:nm};
+    const px=((box.querySelector('.px[data-name="'+cssq(nm)+'"]')||{}).value||a.proxy||PXCACHE[nm]||"").trim();
+    const put=(v,what)=>{ if(!v) return toast("Нечего копировать: "+what);
+      try{ navigator.clipboard.writeText(v); }catch(e){} toast(what+" — скопировано"); };
+    openMenu(btn, [
+      {label:"логин : пароль", icon:"🔑", onClick:()=>put((a.login||"")+":"+(a.password||""), "Логин:пароль")},
+      {label:"прокси", icon:"🔌", onClick:()=>put(px, "Прокси")},
+      {label:"имя + прокси", icon:"⧉", onClick:()=>copyNameProxy([a], box)},
+    ]);
+  });
   // «Скопировать имя + прокси» — прокси берём живьём (поле/кэш), таб → две колонки в таблице
   box.querySelectorAll(".npcopy").forEach(b=>b.onclick=e=>{ e.stopPropagation(); const nm=b.dataset.nm;
     const inp=box.querySelector('.px[data-name="'+cssq(nm)+'"]');
