@@ -144,6 +144,7 @@ function stStyle(a){ const s=a.status||""; if(STATUS_STYLE[s]) return STATUS_STY
 function stText(label){ return String(label||"").replace(/^[^\p{L}\d]+/u,"").trim(); }
 function stChip(a,lg){ const c=stStyle(a), live=bucket(a)==="progress"?" live":"";
   return '<span class="chip'+(lg?" lg":"")+'" style="background:'+c.bg+';color:'+c.fg+'"><span class="dot'+live+'" style="background:'+c.dot+'"></span>'+esc(stText(a.label)||GRP[bucket(a)])+'</span>'; }
+
 // причины замены (для формы заявки и статистики). Подпись на показ берём с сервера
 // (a.reason_label), а этот список — для выпадашки при создании заявки.
 const REASONS=[["ban_hook","🪝 Бан за хук"],["suspicious","⚠️ Подозрительная активность"],["other","✍️ Другое (свой текст)"]];
@@ -345,7 +346,7 @@ function drawDetBody(p,tickets){
       '<button class="btn pri" id="giveAll"'+(waitN?'':' disabled title="На этой вкладке нечего выдавать"')+'>Выдать всё · '+waitN+'</button>'+
       '<button class="btn" id="moreBtn" title="Ещё действия для заявки">Ещё <span style="font-size:9px;color:var(--faint)">▾</span></button>'+
     '</div></div>';
-  const headRow='<div style="display:grid;grid-template-columns:1.05fr 0.6fr 2.35fr 236px;gap:14px;padding:10px 24px;background:var(--bg);border-bottom:1px solid var(--line);font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);position:sticky;top:0;z-index:2"><div style="display:flex;align-items:center;gap:10px"><input type="checkbox" id="selall" title="Отметить все — тогда выдастся только отмеченное" style="width:15px;height:15px;cursor:pointer;accent-color:var(--accent)">аккаунт</div><div>статус</div><div>логин : пароль&nbsp;&nbsp;·&nbsp;&nbsp;прокси</div><div></div></div>';
+  const headRow='<div style="display:grid;grid-template-columns:1.05fr 0.6fr 2.35fr 236px;gap:14px;padding:10px 24px;background:var(--bg);border-bottom:1px solid var(--line);font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);position:sticky;top:0;z-index:2"><div style="display:flex;align-items:center;gap:10px"><input type="checkbox" id="selall" title="Отметить все — тогда выдастся только отмеченное" style="width:15px;height:15px;cursor:pointer;accent-color:var(--accent)">аккаунт</div><div>статус</div><div style="display:flex;gap:12px;align-items:center"><div style="flex:1;min-width:0">логин : пароль</div><span style="flex:none;width:1px"></span><div style="flex:1.7;min-width:0">прокси</div></div><div></div></div>';
   let body="", lastG=null;
   vis.forEach(a=>{ const g=bucket(a);
     if(g!==lastG){ body+='<div style="padding:8px 24px;background:var(--soft);font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:#9b9797;border-bottom:1px solid var(--accent-bg)">'+GRP[g]+'</div>'; lastG=g; }
