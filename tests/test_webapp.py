@@ -548,6 +548,53 @@ def test_request_unknown_check_survives_undetectable_outage(client, monkeypatch)
     assert r.status_code == 200 and r.json()["created"] == 1
 
 
+def test_fulfill_blocked_when_no_profile_and_no_proxy(client, monkeypatch):
+    """Профиля в антике нет и прокси не задан → выдачу не запускаем: создавать профиль
+    не из чего, а раньше это уводило аккаунт в цикл «профиль не найден»."""
+    monkeypatch.setattr(undetectable, "list_profiles", lambda: [])   # антик пуст
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        db.request_replacement(c, "no-prof", requested_by="@u", requested_chat="555",
+                               reason="ban_hook")
+    r = client.post("/api/fulfill",
+                    json={"items": [{"name": "no-prof", "login": "79990000000", "password": "p"}]},
+                    headers=_hdr({"id": 777}))
+    assert r.status_code == 200
+    assert r.json()["need_proxy"] == ["no-prof"] and r.json()["done"] == []
+    with db.connect() as c:
+        acc = db.get_account(c, "no-prof")
+    assert not (acc["action"] or "") and acc["status"] == "requested"   # замена не поставлена
+
+
+def test_fulfill_allowed_when_proxy_given(client, monkeypatch):
+    """С прокси выдача проходит — профиль создастся при замене."""
+    monkeypatch.setattr(undetectable, "list_profiles", lambda: [])
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        db.request_replacement(c, "with-px", requested_by="@u", requested_chat="555",
+                               reason="ban_hook")
+        db.set_proxy(c, "with-px", "1.2.3.4:8000:u:p")
+    r = client.post("/api/fulfill",
+                    json={"items": [{"name": "with-px", "login": "79990000000", "password": "p"}]},
+                    headers=_hdr({"id": 777}))
+    assert r.json()["done"] == ["with-px"] and r.json()["need_proxy"] == []
+
+
+def test_fulfill_not_blocked_when_antidetect_down(client, monkeypatch):
+    """Undetectable недоступен — проверять нечем, выдачу не блокируем."""
+    def boom():
+        raise RuntimeError("no antidetect")
+    monkeypatch.setattr(undetectable, "list_profiles", boom)
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        db.request_replacement(c, "acc-q", requested_by="@u", requested_chat="555",
+                               reason="ban_hook")
+    r = client.post("/api/fulfill",
+                    json={"items": [{"name": "acc-q", "login": "79990000000", "password": "p"}]},
+                    headers=_hdr({"id": 777}))
+    assert r.json()["done"] == ["acc-q"]
+
+
 def test_board_scope_limit_and_counts(client):
     """Доска: по умолчанию только активные заявки, counts — по ВСЕМ; scope=all
     добавляет завершённые; limit обрезает и выставляет has_more."""

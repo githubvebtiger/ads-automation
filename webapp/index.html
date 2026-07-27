@@ -135,7 +135,7 @@ const STATUS_STYLE={
   logged_in:{bg:"#eaf6ee",fg:"#2f7d4d",dot:"#4cae6e"}, already_logged_in:{bg:"#eaf6ee",fg:"#2f7d4d",dot:"#4cae6e"},
   flood_control:{bg:"#f5f1e7",fg:"#8a6d2f",dot:"#dda43f"},
   captcha:{bg:"#fdf0e6",fg:"#b7671a",dot:"#ef8f3c"}, needs_2fa:{bg:"#fdf0e6",fg:"#b7671a",dot:"#ef8f3c"},
-  no_account:{bg:"#fdecec",fg:"#c23b3b",dot:"#e35555"}, wrong_password:{bg:"#fdecec",fg:"#c23b3b",dot:"#e35555"}, bad_proxy:{bg:"#fdecec",fg:"#c23b3b",dot:"#e35555"}, failed:{bg:"#fdecec",fg:"#c23b3b",dot:"#e35555"},
+  no_account:{bg:"#fdecec",fg:"#c23b3b",dot:"#e35555"}, no_profile:{bg:"#fdecec",fg:"#c23b3b",dot:"#e35555"}, wrong_password:{bg:"#fdecec",fg:"#c23b3b",dot:"#e35555"}, bad_proxy:{bg:"#fdecec",fg:"#c23b3b",dot:"#e35555"}, failed:{bg:"#fdecec",fg:"#c23b3b",dot:"#e35555"},
   paused:{bg:"#eef0f4",fg:"#5c6270",dot:"#9aa2b1"},
   cancelled:{bg:"#f1f1f4",fg:"#8a8a94",dot:"#babac2"}, deleted:{bg:"#f1f1f4",fg:"#8a8a94",dot:"#babac2"} };
 function stStyle(a){ const s=a.status||""; if(STATUS_STYLE[s]) return STATUS_STYLE[s]; if(s.indexOf("error")===0) return STATUS_STYLE.failed; return STCOL[bucket(a)]; }
@@ -553,7 +553,11 @@ async function issueItems(items){
     message:"Профил"+(n>1?"и <b>"+n+"</b> будут":"ь будет")+" пересозданы и войдут в VK. Действие запускает автоматизацию — подтвердите, чтобы не нажать случайно."});
   if(!ok) return;
   try{ const res=await api("/api/replace",{method:"POST",body:JSON.stringify({items})});
-  toast("В очередь на замену: "+res.done.length+(res.bad.length?", пропущено: "+res.bad.length:"")); refresh(); }catch(e){ toast(e.message); } }
+  toast("В очередь на замену: "+res.done.length+(res.bad.length?", пропущено: "+res.bad.length:""));
+  // профиля нет и прокси не задан — создавать не из чего, говорим прямо
+  const np=(res.need_proxy)||[];
+  if(np.length) setTimeout(()=>toast("⚠️ нет профиля в антике: "+np.join(", ")+" — впишите прокси в строке и повторите"), 2200);
+  refresh(); }catch(e){ toast(e.message); } }
 function cssq(s){ return String(s).replace(/["\\]/g,"\\$&"); }
 async function doRetry(name){ try{ const r=await api("/api/retry",{method:"POST",body:JSON.stringify({names:[name]})}); toast(r.retried.length?"Повтор запущен":"Нечего повторять"); refresh(); }catch(e){ toast(e.message); } }
 async function doStop(name){ if(!await confirmModal({danger:true,title:"Остановить вход?",okText:"Остановить",message:"Попытки входа и авто-повтор для «"+esc(name)+"» будут остановлены. Вернуть — «Продолжить»."})) return;
@@ -838,6 +842,7 @@ const LEGEND=[
   ["flood_control","лимит VK — частые входы, ждёт ~25 мин и повтор"],
   ["failed","не вышло — вход не прошёл, будет повтор"],
   ["no_account","аккаунт не найден — VK не знает логин (проверьте креды)"],
+  ["no_profile","нет профиля в антике — впишите прокси и нажмите «Заменить» (профиль создастся)"],
   ["wrong_password","неверный пароль — VK не принял пароль (проверьте креды)"],
   ["bad_proxy","прокси не работает — нужно заменить прокси"],
   ["captcha","капча — нужен ручной вход"],

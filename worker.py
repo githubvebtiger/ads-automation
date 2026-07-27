@@ -112,6 +112,17 @@ def _handoff_to_human(acc: dict, resolve=None, save=None) -> bool:
         return False
 
 
+def _classify_error(exc: Exception) -> str:
+    """Ошибка входа → статус. «Профиль не найден» выделяем отдельно (no_profile):
+    это НЕ транзиентный сбой входа, и повторять вход бессмысленно — сначала нужно
+    создать профиль (для этого выдающий вписывает прокси). Иначе аккаунт вечно
+    крутится в очереди на вход: авто-ретрай поднимает любой error:* обратно."""
+    msg = str(exc)
+    if "не найден в Undetectable" in msg or "не найден в антике" in msg:
+        return "no_profile"
+    return f"error: {exc.__class__.__name__}: {exc}"
+
+
 def _notify_for(acc: dict, result: str):
     """Уведомление заявителю по итогу входа (или None). Шлём только если заявку
     делал человек (есть requested_chat) и итог финальный (есть в NOTIFY_MESSAGES)."""
@@ -141,7 +152,7 @@ def login_batch(conn, login_fn, concurrency: int = 1, now=None,
         try:
             result = login_fn(acc)
         except Exception as exc:  # сбой одного входа не роняет волну
-            result = f"error: {exc.__class__.__name__}: {exc}"
+            result = _classify_error(exc)
         result = _classify_proxy(acc, result, proxy_alive)   # мёртвый прокси → bad_proxy
         return acc, result, clock() - t0
 

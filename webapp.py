@@ -374,11 +374,36 @@ def api_request(body: RequestBody, u: dict = Depends(require("admin", "issuer", 
     return {"created": created, "foreign": foreign, "unknown": unknown}
 
 
+def _need_proxy(conn, names) -> set:
+    """Имена, которым НЕЛЬЗЯ ставить замену: профиля в антике нет (его придётся
+    создавать), а прокси не задан — создание без прокси нам не годится, и без этой
+    проверки аккаунт уходил в цикл «профиль не найден».
+    Best-effort: если Undetectable недоступен — не блокируем (проверить нечем)."""
+    names = [n for n in names if n]
+    if not names:
+        return set()
+    try:
+        find = _index_profiles(undetectable.list_profiles())
+    except Exception:
+        return set()
+    need = set()
+    for n in names:
+        if find(n):
+            continue                                   # профиль есть — прокси возьмётся с него
+        acc = db.get_account(conn, n) or {}
+        if not (acc.get("proxy") or "").strip():
+            need.add(n)
+        elif acc.get("cloud_id") or acc.get("profile_id"):
+            continue
+    return need
+
+
 @app.post("/api/fulfill")
 def api_fulfill(body: FulfillBody, u: dict = Depends(require("admin", "issuer"))):
     """Выдать креды под заявки (ставит action=replace, воркер пересоздаст и войдёт)."""
-    done, missing = [], []
+    done, missing, need_proxy = [], [], []
     with db.connect() as conn:
+        blocked = _need_proxy(conn, [(it.name or "").strip() for it in body.items])
         for it in body.items:
             name = (it.name or "").strip()
             pwd = (it.password or "").strip()
@@ -386,29 +411,35 @@ def api_fulfill(body: FulfillBody, u: dict = Depends(require("admin", "issuer"))
             if not (name and login and pwd):     # без полных кредов — не ставим replace
                 missing.append(name or "(без имени)")
                 continue
+            if name in blocked:                  # профиля нет и прокси не задан
+                need_proxy.append(name)
+                continue
             if db.fulfill_request(conn, name, login, pwd):
                 done.append(name)
             else:
                 missing.append(name)
-    return {"done": done, "missing": missing}
+    return {"done": done, "missing": missing, "need_proxy": need_proxy}
 
 
 @app.post("/api/replace")
 def api_replace(body: FulfillBody, u: dict = Depends(require("admin", "issuer"))):
     """Пакетная замена: вставили список `имя логин:пароль` — все встают в очередь
     на пересоздание+вход СРАЗУ, даже без предварительной заявки от сотрудника."""
-    done, bad = [], []
+    done, bad, need_proxy = [], [], []
     with db.connect() as conn:
+        blocked = _need_proxy(conn, [(it.name or "").strip() for it in body.items])
         for it in body.items:
             name = (it.name or "").strip()
             pwd = (it.password or "").strip()
             login = bot._vk_login_form((it.login or "").strip())
-            if name and login and pwd:
+            if not (name and login and pwd):
+                bad.append(name or "(без имени)")
+            elif name in blocked:                # профиля нет и прокси не задан
+                need_proxy.append(name)
+            else:
                 db.queue_replacement(conn, name, login, pwd)
                 done.append(name)
-            else:
-                bad.append(name or "(без имени)")
-    return {"done": done, "bad": bad}
+    return {"done": done, "bad": bad, "need_proxy": need_proxy}
 
 
 @app.post("/api/draft")
