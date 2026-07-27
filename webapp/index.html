@@ -559,7 +559,7 @@ async function issueItems(items){
   if(np.length) setTimeout(()=>toast("⚠️ нет профиля в антике: "+np.join(", ")+" — впишите прокси в строке и повторите"), 2200);
   refresh(); }catch(e){ toast(e.message); } }
 function cssq(s){ return String(s).replace(/["\\]/g,"\\$&"); }
-async function doRetry(name){ try{ const r=await api("/api/retry",{method:"POST",body:JSON.stringify({names:[name]})}); toast(r.retried.length?"Повтор запущен":"Нечего повторять"); refresh(); }catch(e){ toast(e.message); } }
+async function doRetry(name){ try{ const r=await api("/api/retry",{method:"POST",body:JSON.stringify({names:[name]})}); toast(r.retried.length?"Повтор запущен":((r.no_profile||[]).length?"Нет профиля — впишите прокси и нажмите «Заменить»":"Нечего повторять")); refresh(); }catch(e){ toast(e.message); } }
 async function doStop(name){ if(!await confirmModal({danger:true,title:"Остановить вход?",okText:"Остановить",message:"Попытки входа и авто-повтор для «"+esc(name)+"» будут остановлены. Вернуть — «Продолжить»."})) return;
   try{ const r=await api("/api/pause",{method:"POST",body:JSON.stringify({names:[name]})}); toast(r.paused.length?"Остановлен":"Уже завершён — останавливать нечего"); refresh(); }catch(e){ toast(e.message); } }
 async function doDel(name){ if(!await confirmModal({danger:true,icon:"🗑",title:"Удалить аккаунт из заявки?",okText:"Удалить",message:"«"+esc(name)+"» будет снят с доски заявки (аккаунт и профиль остаются в «Аккаунтах»)."})) return;
@@ -591,7 +591,7 @@ function wireDetRows(box){
     toast(px?"Имя + прокси скопированы":"Имя скопировано (прокси нет)"); });
   box.querySelectorAll("[data-log]").forEach(b=>b.onclick=()=>openAccountLog(b.dataset.log));
   box.querySelectorAll("[data-resume]").forEach(b=>b.onclick=async()=>{ b.disabled=true;
-    try{ const r=await api("/api/resume",{method:"POST",body:JSON.stringify({names:[b.dataset.resume]})}); toast(r.resumed.length?"Возвращён в очередь":"Не удалось"); refresh(); }catch(e){ toast(e.message); b.disabled=false; } });
+    try{ const r=await api("/api/resume",{method:"POST",body:JSON.stringify({names:[b.dataset.resume]})}); toast(r.resumed.length?"Возвращён в очередь":((r.no_profile||[]).length?"Нет профиля — впишите прокси и нажмите «Заменить»":"Не удалось")); refresh(); }catch(e){ toast(e.message); b.disabled=false; } });
   // «в папку…» — всегда доступна (работает и для «нет профиля»: выбор ляжет в БД)
   box.querySelectorAll(".fassign").forEach(e=>e.onclick=ev=>{ ev.stopPropagation(); openFolderPicker(e.dataset.assign); });
   // прокси — автосохранение по расфокусу/паузе (в БД + к живому профилю)
@@ -785,7 +785,7 @@ function openAccountLog(name){
   const dr=o.querySelector('[data-dretry]'); if(dr) dr.onclick=()=>{ o.remove(); doRetry(a.name); };
   const ds=o.querySelector('[data-dstop]'); if(ds) ds.onclick=()=>{ o.remove(); doStop(a.name); };
   const dres=o.querySelector('[data-dresume]'); if(dres) dres.onclick=async()=>{ dres.disabled=true;
-    try{ const r=await api("/api/resume",{method:"POST",body:JSON.stringify({names:[a.name]})}); toast(r.resumed.length?"Возвращён в очередь":"Не удалось"); o.remove(); refresh(); }catch(e){ toast(e.message); dres.disabled=false; } };
+    try{ const r=await api("/api/resume",{method:"POST",body:JSON.stringify({names:[a.name]})}); toast(r.resumed.length?"Возвращён в очередь":((r.no_profile||[]).length?"Нет профиля — впишите прокси и нажмите «Заменить»":"Не удалось")); o.remove(); refresh(); }catch(e){ toast(e.message); dres.disabled=false; } };
   const dc=o.querySelector('[data-dcopy]'); if(dc) dc.onclick=()=>{ try{ navigator.clipboard.writeText((a.login||"")+":"+(a.password||"")); }catch(e){} toast("Скопировано"); };
   document.body.appendChild(o);
   const body=o.querySelector("#logbody");
@@ -924,7 +924,7 @@ function drawAcc(){
   box.querySelectorAll("[data-atab]").forEach(e=>e.onclick=()=>{ ACCTAB=e.dataset.atab; ASEL.clear(); drawAcc(); });
   box.querySelectorAll("[data-sel]").forEach(e=>e.onclick=()=>{ const n=e.dataset.sel; ASEL.has(n)?ASEL.delete(n):ASEL.add(n); drawAcc(); });
   const aa=box.querySelector("#accAll"); if(aa) aa.onclick=()=>{ if(allSel) rows.forEach(a=>ASEL.delete(a.name)); else rows.forEach(a=>ASEL.add(a.name)); drawAcc(); };
-  box.querySelectorAll("[data-retry1]").forEach(e=>e.onclick=async()=>{ e.disabled=true; try{ const r=await api("/api/retry",{method:"POST",body:JSON.stringify({names:[e.dataset.retry1]})}); toast(r.retried.length?"Повтор запущен":"Нечего повторять"); refresh(); }catch(x){ toast(x.message); e.disabled=false; } });
+  box.querySelectorAll("[data-retry1]").forEach(e=>e.onclick=async()=>{ e.disabled=true; try{ const r=await api("/api/retry",{method:"POST",body:JSON.stringify({names:[e.dataset.retry1]})}); toast(r.retried.length?"Повтор запущен":((r.no_profile||[]).length?"Нет профиля — впишите прокси и нажмите «Заменить»":"Нечего повторять")); refresh(); }catch(x){ toast(x.message); e.disabled=false; } });
   box.querySelectorAll("[data-emp]").forEach(e=>e.onclick=()=>{ SECTION="employees"; PERSON=e.dataset.emp; go(); });
   box.querySelectorAll("[data-log]").forEach(e=>e.onclick=()=>openAccountLog(e.dataset.log));
   const bc=box.querySelector("#aClear"); if(bc) bc.onclick=()=>{ ASEL.clear(); drawAcc(); };

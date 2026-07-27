@@ -374,6 +374,18 @@ def api_request(body: RequestBody, u: dict = Depends(require("admin", "issuer", 
     return {"created": created, "foreign": foreign, "unknown": unknown}
 
 
+def _no_profile(conn, acc: dict) -> bool:
+    """У аккаунта нет живого профиля в Undetectable? Сначала дешёвая проверка по БД
+    (нет ни cloud_id, ни profile_id), затем сверка с антиком по имени — профиль могли
+    создать вручную. Если антик недоступен — считаем, что профиль есть (не мешаем)."""
+    if (acc.get("cloud_id") or acc.get("profile_id")):
+        return False
+    try:
+        return not undetectable.find_profiles_by_name(acc.get("name") or "")
+    except Exception:
+        return False
+
+
 def _need_proxy(conn, names) -> set:
     """Имена, которым НЕЛЬЗЯ ставить замену: профиля в антике нет (его придётся
     создавать), а прокси не задан — создание без прокси нам не годится, и без этой
@@ -602,7 +614,7 @@ def api_retry(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
     """Повторить вход для упавших: сброс в 'created' + обнуление попыток (как
     retry_failed.py). Разрешаем только для проблемных статусов, чтобы не сбить
     аккаунт в работе."""
-    retried, skipped = [], []
+    retried, skipped, no_profile = [], [], []
     with db.connect() as conn:
         for n in body.names:
             n = (n or "").strip()
@@ -612,10 +624,15 @@ def api_retry(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
             if not acc or bot._status_class(acc.get("status")) != "problem":
                 skipped.append(n)
                 continue
+            # без профиля повторять ВХОД бессмысленно — нужен «Заменить» (создать
+            # профиль). Иначе аккаунт снова уходит в очередь на вход и цикл повторяется.
+            if _no_profile(conn, acc):
+                no_profile.append(n)
+                continue
             db.set_status(conn, n, "created")
             db.reset_attempts(conn, n)
             retried.append(n)
-    return {"retried": retried, "skipped": skipped}
+    return {"retried": retried, "skipped": skipped, "no_profile": no_profile}
 
 
 @app.post("/api/pause")
@@ -637,18 +654,21 @@ def api_pause(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
 def api_resume(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
     """«Продолжить»: снять паузу и вернуть аккаунт в очередь на вход (status='created',
     попытки обнуляются). Только из paused."""
-    resumed, skipped = [], []
+    resumed, skipped, no_profile = [], [], []
     with db.connect() as conn:
         for n in body.names:
             n = (n or "").strip()
             acc = db.get_account(conn, n) if n else None
             if acc and (acc.get("status") == "paused"):
+                if _no_profile(conn, acc):     # входить некуда — нужен «Заменить»
+                    no_profile.append(n)
+                    continue
                 db.set_status(conn, n, "created")
                 db.reset_attempts(conn, n)
                 resumed.append(n)
             elif n:
                 skipped.append(n)
-    return {"resumed": resumed, "skipped": skipped}
+    return {"resumed": resumed, "skipped": skipped, "no_profile": no_profile}
 
 
 @app.post("/api/request/delete")

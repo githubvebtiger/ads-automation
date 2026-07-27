@@ -595,6 +595,39 @@ def test_fulfill_not_blocked_when_antidetect_down(client, monkeypatch):
     assert r.json()["done"] == ["acc-q"]
 
 
+def test_retry_and_resume_refuse_account_without_profile(client, monkeypatch):
+    """Без профиля «Повторить вход»/«Продолжить» не ставят аккаунт в очередь на вход —
+    иначе он опять упирается в «профиль не найден». Нужен «Заменить»."""
+    monkeypatch.setattr(undetectable, "find_profiles_by_name", lambda n: [])
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        db.request_replacement(c, "ghost", requested_by="@u", requested_chat="555",
+                               reason="ban_hook")
+        db.set_status(c, "ghost", "no_profile")
+    h = _hdr({"id": 777})
+    r = client.post("/api/retry", json={"names": ["ghost"]}, headers=h).json()
+    assert r["retried"] == [] and r["no_profile"] == ["ghost"]
+    with db.connect() as c:
+        assert db.get_account(c, "ghost")["status"] == "no_profile"   # в вход не ушёл
+        db.pause_account(c, "ghost")
+    r2 = client.post("/api/resume", json={"names": ["ghost"]}, headers=h).json()
+    assert r2["resumed"] == [] and r2["no_profile"] == ["ghost"]
+
+
+def test_retry_works_when_profile_exists(client, monkeypatch):
+    """С живым профилем повтор входа работает как раньше."""
+    monkeypatch.setattr(undetectable, "find_profiles_by_name", lambda n: [{"id": "1"}])
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        db.request_replacement(c, "real", requested_by="@u", requested_chat="555",
+                               reason="ban_hook")
+        db.set_status(c, "real", "failed")
+    r = client.post("/api/retry", json={"names": ["real"]}, headers=_hdr({"id": 777})).json()
+    assert r["retried"] == ["real"]
+    with db.connect() as c:
+        assert db.get_account(c, "real")["status"] == "created"
+
+
 def test_board_scope_limit_and_counts(client):
     """Доска: по умолчанию только активные заявки, counts — по ВСЕМ; scope=all
     добавляет завершённые; limit обрезает и выставляет has_more."""
