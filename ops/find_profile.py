@@ -10,6 +10,7 @@
 """
 
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -50,6 +51,16 @@ def main() -> None:
         print("\nПохожие строки в БД:")
         for a in others[:10]:
             print(f"  {a['name']!r} — {a.get('status')}")
+
+    # --- история аккаунта ---------------------------------------------------
+    if exact:
+        with db.connect() as conn:
+            log = db.account_log(conn, q, limit=25)
+        print("\nИстория (новые сверху) — что и когда происходило:")
+        for e in log:
+            print(f"  {e['ts'][:16].replace('T',' ')}  {e['kind']:9} {e['detail']}")
+        if not log:
+            print("  (пусто)")
 
     # --- что есть в Undetectable -------------------------------------------
     print("\nПрофили в Undetectable с похожим именем:")
