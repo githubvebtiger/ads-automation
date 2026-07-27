@@ -523,6 +523,31 @@ def test_request_clears_pending_action(client):
     assert not (acc["action"] or "") and acc["status"] == "requested"
 
 
+def test_request_warns_about_unknown_profile_names(client, monkeypatch):
+    """Опечатку в имени ловим сразу при создании заявки: имя, которого нет в
+    Undetectable, возвращается в `unknown` (заявка при этом создаётся)."""
+    monkeypatch.setattr(bot, "_unknown_profiles", lambda names: {n for n in names if "typo" in n})
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+    r = client.post("/api/request", json={"names": "good-acc\ntypo-acc", "reason": "ban_hook"},
+                    headers=_hdr({"id": 777}))
+    assert r.status_code == 200
+    body = r.json()
+    assert body["created"] == 2 and body["unknown"] == ["typo-acc"]
+
+
+def test_request_unknown_check_survives_undetectable_outage(client, monkeypatch):
+    """Если Undetectable недоступен — проверка имён не ломает создание заявки."""
+    def boom(names):
+        raise RuntimeError("no antidetect")
+    monkeypatch.setattr(undetectable, "find_profiles_by_name", boom)
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+    r = client.post("/api/request", json={"names": "acc-x", "reason": "ban_hook"},
+                    headers=_hdr({"id": 777}))
+    assert r.status_code == 200 and r.json()["created"] == 1
+
+
 def test_board_scope_limit_and_counts(client):
     """Доска: по умолчанию только активные заявки, counts — по ВСЕМ; scope=all
     добавляет завершённые; limit обрезает и выставляет has_more."""

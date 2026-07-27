@@ -709,6 +709,12 @@ function openPaste(box){
   document.body.appendChild(o); ta.focus();
 }
 
+// итог создания заявки: сколько создано и предупреждение об опечатках в именах
+function requestResultToast(r){
+  toast("Заявок создано: "+r.created);
+  const u=(r&&r.unknown)||[];
+  if(u.length) setTimeout(()=>toast("⚠️ нет таких профилей в антике: "+u.join(", ")+" — проверьте имя"), 2200);
+}
 // модалка «Запросить замену» — по умолчанию НА СЕБЯ, с выбором другого заявителя
 function openRequest(person){
   const ppl=people();
@@ -734,7 +740,7 @@ function openRequest(person){
     if(!names.trim()) return toast("Впишите имена аккаунтов");
     const rr=readReason(o); if(!rr.ok) return toast(rr.need?("Впишите "+rr.need):"Выберите причину замены");
     ev.target.disabled=true;
-    try{ const r=await api("/api/request",{method:"POST",body:JSON.stringify({names,target,reason:rr.reason})}); toast("Заявок создано: "+r.created); o.remove(); refresh(); }catch(e){ toast(e.message); ev.target.disabled=false; } };
+    try{ const r=await api("/api/request",{method:"POST",body:JSON.stringify({names,target,reason:rr.reason})}); requestResultToast(r); o.remove(); refresh(); }catch(e){ toast(e.message); ev.target.disabled=false; } };
   document.body.appendChild(o); o.querySelector("#rta").focus();
 }
 
@@ -1019,7 +1025,7 @@ async function userHome(){
     const rr=readReason(root); if(!rr.ok) return toast(rr.need?("Впишите "+rr.need):"Выберите причину замены");
     ev.target.disabled=true;
     try{ const r=await api("/api/request",{method:"POST",body:JSON.stringify({names,reason:rr.reason})});
-      toast("Заявок создано: "+r.created); root.querySelector("#uta").value=""; await drawMyRequests(); }
+      requestResultToast(r); root.querySelector("#uta").value=""; await drawMyRequests(); }
     catch(e){ toast(e.message); } finally{ ev.target.disabled=false; } };
   await drawMyRequests();
 }

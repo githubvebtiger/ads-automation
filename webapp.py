@@ -367,7 +367,11 @@ def api_request(body: RequestBody, u: dict = Depends(require("admin", "issuer", 
         raise HTTPException(status_code=403,
                             detail="Эти профили закреплены за другим сотрудником: "
                                    + ", ".join(foreign))
-    return {"created": created, "foreign": foreign}
+    # Ловим опечатки в именах СРАЗУ (как превью в боте): иначе профиль не найдётся
+    # только на этапе входа, часами позже. Не блокируем — Undetectable может лежать,
+    # да и профиль иногда создаётся позже; просто предупреждаем.
+    unknown = sorted(bot._unknown_profiles(names_made)) if names_made else []
+    return {"created": created, "foreign": foreign, "unknown": unknown}
 
 
 @app.post("/api/fulfill")
