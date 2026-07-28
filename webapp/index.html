@@ -377,13 +377,25 @@ function drawDetBody(p,tickets){
     try{ const r=await api("/api/pause",{method:"POST",body:JSON.stringify({names:names()})}); toast("Остановлено: "+(r.paused||[]).length); refresh(); }catch(e){ toast(e.message); } };
   const delTicket=async()=>{ if(!await confirmModal({danger:true,icon:"🗑",title:"Удалить заявку целиком?",okText:"Удалить заявку",message:"Заявка со всеми аккаунтами (<b>"+items.length+"</b>) будет снята с доски."})) return;
     try{ const r=await api("/api/request/delete",{method:"POST",body:JSON.stringify({names:names()})}); toast("Удалено/отменено: "+(r.deleted.length+r.cancelled.length)); SELTICKET=""; refresh(); }catch(e){ toast(e.message); } };
+  // массовое «Продолжить»: отмеченные остановленные, а без отметок — все остановленные
+  const allResume=async(rows)=>{
+    const nm=rows.map(a=>a.name);
+    if(!await confirmModal({icon:"▶",title:"Вернуть в очередь на вход?",okText:"Продолжить всем",
+      message:"Остановленные аккаунты (<b>"+nm.length+"</b>) снова встанут в очередь на вход."})) return;
+    try{ const r=await api("/api/resume",{method:"POST",body:JSON.stringify({names:nm})});
+      const np=(r.no_profile||[]).length;
+      toast("Возвращено в очередь: "+(r.resumed||[]).length+(np?(" · без профиля: "+np+" — впишите прокси и «Заменить»"):""));
+      refresh(); }catch(e){ toast(e.message); } };
   const mb=box.querySelector("#moreBtn"); if(mb) mb.onclick=()=>{
     // копируем отмеченные, а если ничего не отмечено — всю заявку
     const sel=selectedNames(box);
     const rows=sel.size?items.filter(a=>sel.has(a.name)):items;
+    const prows=(sel.size?items.filter(a=>sel.has(a.name)):vis).filter(a=>a.status==="paused");
     const menu=[
     {label:"Скопировать имя + прокси ("+rows.length+")"+(sel.size?" — выбранные":""),
      icon:"⧉", onClick:()=>copyNameProxy(rows, box)},
+    ...(prows.length?[{label:"Продолжить остановленным ("+prows.length+")"+(sel.size?" — выбранные":""),
+     icon:"▶", onClick:()=>allResume(prows)}]:[]),
     {label:"Все в папку… ("+items.length+")", icon:"📁", onClick:allFolder},
     {label:"Остановить входы всем", icon:"⏹", onClick:allStop},
     {label:"Что значат статусы", icon:"❔", onClick:openLegend},
@@ -432,7 +444,9 @@ function detRow(a){
     (pxNote?'<div style="display:flex;gap:10px;margin-top:3px"><div style="flex:1;min-width:0"></div><div style="flex:1.7;min-width:0;font-size:10.5px">'+pxNote+'</div></div>':'')+
     '</div>';
   const paused=a.status==="paused", nm=esc(a.name);
-  const selectable=issuable(a);                      // строки под массовую выдачу
+  // Отмечать можно и остановленные: массовая ВЫДАЧА их всё равно не тронет
+  // (у поля кредов стоит data-nobulk), зато для них есть массовое «Продолжить».
+  const selectable=issuable(a)||paused;
   const selbox=selectable?'<input type="checkbox" class="rowsel" data-name="'+nm+'" title="выбрать" style="margin-top:3px;width:15px;height:15px;flex:none;cursor:pointer;accent-color:var(--accent)">':'';
   // второстепенные действия — одинаковые иконки-кнопки (Повтор/Стоп/Удалить), без «⋯»
   const retryIc=iconAct(nm,"retry","↻","Повторить вход");
@@ -500,15 +514,23 @@ function restoreDet(box, s){
   box.querySelectorAll(".px").forEach(i=>{ const v=s.px[i.dataset.name]; if(v){ i.value=v; i.style.color="inherit"; } });
 }
 // подпись кнопки выдачи: «Выдать выбранные · K» если что-то отмечено, иначе «Выдать всё · N»
+// сколько из отмеченных реально уйдёт в массовую выдачу (остановленные не в счёт)
+function bulkSelCount(box){ let n=0;
+  box.querySelectorAll(".rowsel:checked").forEach(c=>{
+    if(box.querySelector('.cr:not([data-nobulk])[data-name="'+cssq(c.dataset.name)+'"]')) n++; });
+  return n; }
 function updateGiveBtn(box, waitN){ const gb=box.querySelector("#giveAll"); if(!gb) return;
-  const k=box.querySelectorAll(".rowsel:checked").length;
+  const tot=box.querySelectorAll(".rowsel:checked").length, k=bulkSelCount(box);
   gb.textContent=k?("Выдать выбранные · "+k):("Выдать всё · "+waitN);
-  gb.disabled=!(k||waitN);            // нечего выдавать — кнопка не зовёт нажать
-  gb.title=gb.disabled?"На этой вкладке нечего выдавать":"";
+  // отмечены только остановленные → выдавать нечего, и «Выдать всё» жать нельзя:
+  // иначе кнопка выдала бы всю вкладку вместо отмеченного
+  gb.disabled=tot?!k:!waitN;
+  gb.title=gb.disabled?(tot?"Отмечены только остановленные — для них «Ещё ▾ → Продолжить»"
+                           :"На этой вкладке нечего выдавать"):"";
   // подсказка при выборе — объясняет, зачем чекбоксы, в момент их использования
   const hint=box.querySelector("#selhint");
-  if(hint){ hint.textContent=k?("отмечено "+k+" — действия применятся только к ним"):"";
-            hint.style.display=k?"inline":"none"; } }
+  if(hint){ hint.textContent=tot?("отмечено "+tot+" — действия применятся только к ним"):"";
+            hint.style.display=tot?"inline":"none"; } }
 // --- черновики кредов (автосохранение, видны всем выдающим) ---
 function splitDraft(s){ s=(s||"").trim(); const i=s.indexOf(":"); if(i<0) return {login:s,password:""}; return {login:s.slice(0,i).trim(),password:s.slice(i+1).trim()}; }
 function saveDraft(name,login,password){ api("/api/draft",{method:"POST",body:JSON.stringify({items:[{name,login,password}]})}).catch(()=>{}); }
