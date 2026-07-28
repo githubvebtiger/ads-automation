@@ -352,7 +352,7 @@ function drawDetBody(p,tickets){
       '<button class="btn pri" id="giveAll"'+(waitN?'':' disabled title="На этой вкладке нечего выдавать"')+'>Выдать всё · '+waitN+'</button>'+
       '<button class="btn" id="moreBtn" title="Ещё действия для заявки">Ещё <span style="font-size:9px;color:var(--faint)">▾</span></button>'+
     '</div></div>';
-  const headRow='<div style="display:grid;grid-template-columns:1.05fr 0.6fr 2.35fr 236px;gap:14px;padding:10px 24px;background:var(--bg);border-bottom:1px solid var(--line);font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);position:sticky;top:0;z-index:2"><div style="display:flex;align-items:center;gap:10px"><input type="checkbox" id="selall" title="Отметить все — тогда выдастся только отмеченное" style="width:15px;height:15px;cursor:pointer;accent-color:var(--accent)">аккаунт</div><div>статус</div><div style="display:flex;gap:12px;align-items:center"><div style="flex:1;min-width:0">логин : пароль</div><span style="flex:none;width:1px"></span><div style="flex:1.7;min-width:0">прокси</div></div><div></div></div>';
+  const headRow='<div style="display:grid;grid-template-columns:minmax(168px,1fr) 0.45fr minmax(0,3fr) 230px;gap:14px;padding:10px 24px;background:var(--bg);border-bottom:1px solid var(--line);font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);position:sticky;top:0;z-index:2"><div style="display:flex;align-items:center;gap:10px"><input type="checkbox" id="selall" title="Отметить все — тогда выдастся только отмеченное" style="width:15px;height:15px;cursor:pointer;accent-color:var(--accent)">аккаунт</div><div>статус</div><div style="display:flex;gap:12px;align-items:center"><div style="flex:1;min-width:0">логин : пароль</div><span style="flex:none;width:1px"></span><div style="flex:1.45;min-width:0">прокси</div></div><div></div></div>';
   let body="", lastG=null;
   vis.forEach(a=>{ const g=bucket(a);
     if(g!==lastG){ body+='<div style="padding:8px 24px;background:var(--soft);font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:#9b9797;border-bottom:1px solid var(--accent-bg)">'+GRP[g]+'</div>'; lastG=g; }
@@ -425,8 +425,11 @@ function detRow(a){
     // data-nobulk — строка вне массовой выдачи («в работе» и остановленные)
     cred='<input class="f cr'+(b==="waiting"?" draftcr":"")+'"'+(issuable(a)?'':' data-nobulk="1"')+' data-name="'+esc(a.name)+'" value="'+pre+'" placeholder="логин : пароль" style="width:100%;padding:8px 11px;font-family:var(--mono);font-size:12px;border-color:var(--line)">'; }
   else if(b==="cancelled") cred='<span style="color:#c3c3cb">—</span>';
+  // выдан: значения показываем ОДНОЙ строкой. Перенос по символам разрывал пару
+  // «логин : пароль» на две строки и ломал ритм таблицы; не влезло — многоточие,
+  // полное значение в подсказке и по кнопке «Копировать»
   else cred=(a.login||a.password)
-    ? '<span class="mono" style="font-size:12px;color:var(--sub);word-break:break-all">'+esc(a.login||"")
+    ? '<span class="mono" title="'+esc((a.login||"")+" : "+(a.password||""))+'" style="display:block;font-size:12px;color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(a.login||"")
       +'<span style="color:var(--faint)"> : </span>'+esc(a.password||"")+'</span>'
     : '<span style="color:var(--faint)">—</span>';
   // прокси показываем сразу: из БД → иначе из кэша (найденный на профиле ранее)
@@ -440,14 +443,21 @@ function detRow(a){
       :(shownPx?'<span style="color:#2f7d4d">✓ прокси с профиля (можно изменить)</span>'
       :'<span class="pxhint" data-pxs="'+esc(a.name)+'" style="color:var(--faint)">проверяю прокси…</span>'));
   } else {
-    pxInput=shownPx?'<span class="mono" style="font-size:12px;color:#a0a0aa;word-break:break-all">'+esc(shownPx)+'</span>'+guessHint:'<span class="mono" data-pxlive="'+esc(a.name)+'" style="font-size:12px;color:#c9c9d0;word-break:break-all">проверяю…</span>';
+    // тоже одной строкой: хвост прокси при нехватке места уходит в многоточие,
+    // полное значение — в подсказке (и в «Копировать»)
+    const pxOne='flex:1 1 auto;min-width:0;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
+    pxInput='<div style="display:flex;gap:6px;align-items:baseline;min-width:0">'+
+      (shownPx?'<span class="mono" title="'+esc(shownPx)+'" style="'+pxOne+';color:#a0a0aa">'+esc(shownPx)+'</span>'
+              +(guessHint?'<span style="flex:none">'+guessHint+'</span>':'')
+             :'<span class="mono" data-pxlive="'+esc(a.name)+'" style="'+pxOne+';color:#c9c9d0">проверяю…</span>')+
+      '</div>';
   }
   // разделитель между «логин:пароль» и «прокси» — иначе две моно-строки сливаются
   // в одну кашу (в шапке они разведены точкой, в строке разделения не было)
   const divider=editable?'':'<span style="flex:none;width:1px;align-self:stretch;background:var(--line);margin:2px 0"></span>';
   const credCell='<div style="min-width:0">'+
-    '<div style="display:flex;gap:12px;align-items:center"><div style="flex:1;min-width:0">'+cred+'</div>'+divider+'<div style="flex:1.7;min-width:0">'+pxInput+'</div></div>'+
-    (pxNote?'<div style="display:flex;gap:10px;margin-top:3px"><div style="flex:1;min-width:0"></div><div style="flex:1.7;min-width:0;font-size:10.5px">'+pxNote+'</div></div>':'')+
+    '<div style="display:flex;gap:12px;align-items:center"><div style="flex:1;min-width:0">'+cred+'</div>'+divider+'<div style="flex:1.45;min-width:0">'+pxInput+'</div></div>'+
+    (pxNote?'<div style="display:flex;gap:10px;margin-top:3px"><div style="flex:1;min-width:0"></div><div style="flex:1.45;min-width:0;font-size:10.5px">'+pxNote+'</div></div>':'')+
     '</div>';
   const paused=a.status==="paused", nm=esc(a.name);
   // Отмечать можно и остановленные: массовая ВЫДАЧА их всё равно не тронет
@@ -475,7 +485,7 @@ function detRow(a){
   // текст только шумит), у остальных — кликабельная ссылка
   const fassign=(b==="ready")?''
     :'<span class="lnk fassign" data-assign="'+esc(a.name)+'" style="font-size:11px">'+fLabel+'</span>';
-  return '<div class="drow" style="display:grid;grid-template-columns:1.05fr 0.6fr 2.35fr 236px;gap:14px;align-items:start;padding:14px 24px;border-bottom:1px solid var(--line2)">'+
+  return '<div class="drow" style="display:grid;grid-template-columns:minmax(168px,1fr) 0.45fr minmax(0,3fr) 230px;gap:14px;align-items:start;padding:14px 24px;border-bottom:1px solid var(--line2)">'+
     '<div style="min-width:0;display:flex;gap:10px;align-items:flex-start">'+selbox+'<div style="min-width:0">'+
       '<div style="display:flex;align-items:center;gap:6px;min-width:0"><span class="lnk" data-log="'+esc(a.name)+'" title="Открыть лог аккаунта" style="flex:1 1 auto;min-width:0;font-size:13px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer">'+esc(a.name)+'</span>'+
         '<button class="npcopy" data-nm="'+nm+'" title="Скопировать имя + прокси" style="flex:none;border:none;background:transparent;cursor:pointer;color:var(--faint);font-size:13px;line-height:1;padding:2px">⧉</button></div>'+
