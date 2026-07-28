@@ -1218,3 +1218,18 @@ def test_nick_and_all_profiles_forbidden_for_user(client):
     assert client.get("/api/nick", params={"chat": "900"}, headers=h).status_code == 403
     assert client.post("/api/nick", json={"chat": "900", "nick": "x"}, headers=h).status_code == 403
     assert client.post("/api/employee_all_profiles", json={"chat": "900"}, headers=h).status_code == 403
+
+
+def test_two_requests_get_separate_tickets(client):
+    """Две заявки подряд (в одну минуту) не должны слипаться: у каждой свой ticket,
+    и доска отдаёт его фронту для группировки."""
+    with db.connect() as c:
+        db.set_role(c, "555", "user")
+    h = _hdr({"id": 555})
+    assert client.post("/api/request", json={"names": "acc-1\nacc-2", "reason": "ban_hook"},
+                       headers=h).status_code == 200
+    assert client.post("/api/request", json={"names": "acc-3", "reason": "suspicious"},
+                       headers=h).status_code == 200
+    items = {i["name"]: i["ticket"] for i in client.get("/api/board", headers=h).json()["items"]}
+    assert items["acc-1"] and items["acc-1"] == items["acc-2"]   # одна заявка — один id
+    assert items["acc-3"] != items["acc-1"]                      # другая заявка — другой

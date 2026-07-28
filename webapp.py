@@ -199,7 +199,10 @@ def _acc_view(a: dict, names: dict | None = None, req: dict | None = None,
         "folder": a.get("folder") or "",                        # желаемая папка (для создания профиля)
         "folder_guess": bool(a.get("folder_guess")),            # папка угадана по пачке — проверить
         "cloud_folder": (folders or {}).get(a.get("name")) or "",  # облачная папка живого профиля (сразу)
-        "requested_at": (req or {}).get(a.get("name")) or "",   # для группировки в тикеты
+        # для группировки в тикеты: ticket — точный id пачки, requested_at — запасной
+        # ключ для строк, заведённых до появления ticket
+        "requested_at": ((req or {}).get(a.get("name")) or {}).get("at") or "",
+        "ticket": ((req or {}).get(a.get("name")) or {}).get("ticket") or "",
         "reason": a.get("reason") or "",                        # причина замены (код/other:текст)
         "reason_label": bot.reason_label(a.get("reason")),      # человеко-понятная причина
     }
@@ -272,7 +275,7 @@ def api_board(scope: str = "open", limit: int = 50,
     with db.connect() as conn:
         accs = db.accounts_for_requester(conn, str(u["chat_id"]))
         names = db.list_names(conn)
-        req = db.latest_requested_at(conn)      # чтобы фронт сгруппировал по заявкам (пачкам)
+        req = db.latest_requests(conn)          # чтобы фронт сгруппировал по заявкам (пачкам)
     counts = {"waiting": 0, "progress": 0, "problem": 0,
               "ready": 0, "cancelled": 0, "total": len(accs)}
     for a in accs:
@@ -330,6 +333,7 @@ def api_request(body: RequestBody, u: dict = Depends(require("admin", "issuer", 
     if u["role"] == "user":                         # сотрудник — всегда на себя
         target = ""
     created, seen, names_made, foreign = 0, set(), [], []
+    ticket = db.new_ticket()        # одна заявка = один id, даже если её подали секунда в секунду
     staff = bot._staff_ids()        # до открытия транзакции: _staff_ids сам ходит в БД
     with db.connect() as conn:
         if target:                                  # на конкретного сотрудника
@@ -351,7 +355,7 @@ def api_request(body: RequestBody, u: dict = Depends(require("admin", "issuer", 
                     foreign.append(name)
                     continue
             if db.request_replacement(conn, name, requested_by=who,
-                                      requested_chat=chat, reason=reason):
+                                      requested_chat=chat, reason=reason, ticket=ticket):
                 created += 1
                 names_made.append(name)
                 if proxy:
@@ -537,7 +541,7 @@ def api_accounts(u: dict = Depends(require("admin", "issuer"))):
     with db.connect() as conn:
         accs = db.list_accounts(conn)
         names = db.list_names(conn)
-        req = db.latest_requested_at(conn)
+        req = db.latest_requests(conn)
     folders = _live_folders([a["name"] for a in accs])  # облачные папки сразу
     return {"items": [_acc_view(a, names, req, folders) for a in accs]}
 

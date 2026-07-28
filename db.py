@@ -20,6 +20,7 @@
 
 import os
 import sqlite3
+import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -77,6 +78,7 @@ CREATE TABLE IF NOT EXISTS replacements (
     requested_by   TEXT,           -- кто запросил (для отображения)
     requested_chat TEXT,           -- chat_id заявителя
     reason         TEXT,           -- причина: ban_hook | suspicious | other:<текст>|NULL
+    ticket         TEXT,           -- id пачки: один на все имена ОДНОЙ заявки
     requested_at   TEXT,           -- когда запрошена
     fulfilled_at   TEXT,           -- когда выданы креды
     finished_at    TEXT,           -- когда завершилась (вход/отмена); NULL пока идёт
@@ -132,6 +134,7 @@ _LATER_COLUMNS = (
 # Колонки, добавленные позже в таблицу replacements (для миграции старых БД).
 _LATER_COLUMNS_REPL = (
     ("reason", "TEXT"),
+    ("ticket", "TEXT"),
 )
 
 # Статусы «профиль пересоздан/создан, но ещё не залогинен» (кандидаты на вход).
@@ -145,6 +148,13 @@ NOTIFY_DONE = "✅ Замена готова: {name}"
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def new_ticket() -> str:
+    """Новый id заявки (пачки). Один на все имена одной заявки — по нему интерфейс
+    и группирует строки, поэтому он должен быть уникальным для КАЖДОГО нажатия
+    «Запросить замену», а не выводиться из времени."""
+    return uuid.uuid4().hex[:12]
 
 
 @contextmanager
@@ -439,10 +449,12 @@ def owner_chat(conn, name: str) -> str:
 
 def request_replacement(conn, name: str, requested_by: str | None = None,
                         requested_chat: str | None = None, now: str | None = None,
-                        reason: str | None = None) -> bool:
+                        reason: str | None = None, ticket: str | None = None) -> bool:
     """Сотрудник просит замену профиля по имени. Создаёт строку, если её нет.
     Пустое имя игнорируется (возвращает False). requested_chat — chat_id для уведомления.
-    reason — причина замены (ban_hook | suspicious | other:<текст>)."""
+    reason — причина замены (ban_hook | suspicious | other:<текст>).
+    ticket — id пачки: одинаковый у всех имён ОДНОЙ заявки, по нему фронт и группирует
+    строки. Без него две заявки, поданные в одну минуту, слипались в одну."""
     name = (name or "").strip()
     if not name:
         return False
@@ -456,7 +468,7 @@ def request_replacement(conn, name: str, requested_by: str | None = None,
         "reason=?, status='requested', action=NULL, updated_at=? WHERE name=?",
         (requested_by, requested_chat, reason, now, name),
     )
-    repl_start(conn, name, requested_by, requested_chat, now, reason)
+    repl_start(conn, name, requested_by, requested_chat, now, reason, ticket)
     log_event(conn, name, "request", requested_by or "", now)
     return True
 
@@ -744,7 +756,7 @@ def _repl_open(conn, name: str):
 
 
 def repl_start(conn, name: str, requested_by=None, requested_chat=None,
-               now: str | None = None, reason=None) -> None:
+               now: str | None = None, reason=None, ticket=None) -> None:
     """Открывает запись замены (заявка). Если открытая уже есть — не плодим дубли,
     но АКТУАЛИЗИРУЕМ её под новую заявку.
 
@@ -761,15 +773,18 @@ def repl_start(conn, name: str, requested_by=None, requested_chat=None,
                 "UPDATE replacements SET finished_at=?, result='superseded', updated_at=? "
                 "WHERE id=?", (now, now, open_row["id"]))
         else:
+            # ticket перезаписываем НОВЫМ (не COALESCE): аккаунт перезапросили —
+            # значит он переехал в свежую заявку, там его и надо показывать
             conn.execute(
                 "UPDATE replacements SET requested_by=COALESCE(?, requested_by), "
                 "requested_chat=COALESCE(?, requested_chat), reason=COALESCE(?, reason), "
-                "requested_at=?, updated_at=? WHERE id=?",
-                (requested_by, requested_chat, reason, now, now, open_row["id"]))
+                "ticket=COALESCE(?, ticket), requested_at=?, updated_at=? WHERE id=?",
+                (requested_by, requested_chat, reason, ticket, now, now, open_row["id"]))
             return
     conn.execute(
-        "INSERT INTO replacements(name, requested_by, requested_chat, reason, requested_at, updated_at) "
-        "VALUES(?,?,?,?,?,?)", (name, requested_by, requested_chat, reason, now, now))
+        "INSERT INTO replacements(name, requested_by, requested_chat, reason, ticket, "
+        "requested_at, updated_at) VALUES(?,?,?,?,?,?,?)",
+        (name, requested_by, requested_chat, reason, ticket, now, now))
 
 
 def repl_fulfilled(conn, name: str, now: str | None = None) -> None:
@@ -804,13 +819,21 @@ def replacements_for(conn, name: str) -> list[dict]:
         "SELECT * FROM replacements WHERE name=? ORDER BY id DESC", (name,)).fetchall()]
 
 
-def latest_requested_at(conn) -> dict:
-    """{имя: время последней заявки} из журнала — для группировки аккаунтов в
-    «тикеты» (пачки заявок, созданные вместе)."""
+def latest_requests(conn) -> dict:
+    """{имя: {"at": время, "ticket": id пачки}} по ПОСЛЕДНЕЙ заявке профиля.
+
+    ticket — то, по чему фронт группирует строки в заявки. У старых записей его нет
+    (None) — там группировка откатывается на время с точностью до минуты."""
     rows = conn.execute(
-        "SELECT name, MAX(requested_at) AS ra FROM replacements "
-        "WHERE requested_at IS NOT NULL GROUP BY name").fetchall()
-    return {r["name"]: r["ra"] for r in rows}
+        "SELECT name, requested_at, ticket FROM replacements "
+        "WHERE requested_at IS NOT NULL ORDER BY requested_at, id").fetchall()
+    # порядок по возрастанию → последняя запись имени затирает предыдущие
+    return {r["name"]: {"at": r["requested_at"], "ticket": r["ticket"]} for r in rows}
+
+
+def latest_requested_at(conn) -> dict:
+    """{имя: время последней заявки} из журнала."""
+    return {n: v["at"] for n, v in latest_requests(conn).items()}
 
 
 def count_fulfilled_since(conn, since_iso: str) -> int:

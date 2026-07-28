@@ -1051,10 +1051,12 @@ async def on_callback(update, context):
         who = q.from_user.username or str(chat_id)
 
         def _save():
+            ticket = db.new_ticket()        # одна заявка = один id (группировка на сайте)
             with db.connect() as conn:
                 for nm in names:
                     db.request_replacement(conn, nm, requested_by=who,
-                                           requested_chat=str(chat_id), reason=reason)
+                                           requested_chat=str(chat_id), reason=reason,
+                                           ticket=ticket)
 
         await asyncio.to_thread(_save)
         await q.message.reply_text(f"Заявки приняты: {len(names)}",
@@ -1496,10 +1498,12 @@ async def on_text(update, context):
         reason = "other:" + txt
 
         def _save_other():
+            ticket = db.new_ticket()        # одна заявка = один id (группировка на сайте)
             with db.connect() as conn:
                 for nm in names:
                     db.request_replacement(conn, nm, requested_by=who,
-                                           requested_chat=str(chat_id), reason=reason)
+                                           requested_chat=str(chat_id), reason=reason,
+                                           ticket=ticket)
 
         await asyncio.to_thread(_save_other)
         await update.message.reply_text(f"Заявки приняты: {len(names)}",

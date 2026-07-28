@@ -232,3 +232,44 @@ def test_connect_creates_db_file(tmp_path):
     # переоткрываем — данные на месте (коммит сработал)
     with db.connect(p) as c:
         assert db.get_account(c, "vk-1")["vk_login"] == "+1"
+
+
+def test_ticket_groups_one_request_not_the_minute(conn):
+    """Две заявки, поданные в одну и ту же минуту, — РАЗНЫЕ пачки.
+    Раньше группировка шла по времени с точностью до минуты, и вторая заявка
+    подмешивалась к первой."""
+    t1, t2 = db.new_ticket(), db.new_ticket()
+    assert t1 != t2
+    db.request_replacement(conn, "a-1", requested_chat="1", now="2026-07-28T10:00:01",
+                           ticket=t1)
+    db.request_replacement(conn, "a-2", requested_chat="1", now="2026-07-28T10:00:02",
+                           ticket=t1)
+    db.request_replacement(conn, "b-1", requested_chat="1", now="2026-07-28T10:00:40",
+                           ticket=t2)
+    got = db.latest_requests(conn)
+    assert got["a-1"]["ticket"] == got["a-2"]["ticket"] == t1
+    assert got["b-1"]["ticket"] == t2
+
+
+def test_ticket_moves_account_to_the_new_request(conn):
+    """Перезапрос того же профиля переносит его в свежую пачку, а не оставляет в старой."""
+    t1, t2 = db.new_ticket(), db.new_ticket()
+    db.request_replacement(conn, "a-1", requested_chat="1", now="T1", ticket=t1)
+    db.request_replacement(conn, "a-1", requested_chat="1", now="T2", ticket=t2)
+    assert db.latest_requests(conn)["a-1"]["ticket"] == t2
+
+
+def test_migration_adds_ticket_to_old_replacements(tmp_path):
+    """Старая БД без колонки ticket: init её добивает, заявки продолжают работать."""
+    import sqlite3
+    p = tmp_path / "old2.db"
+    c = sqlite3.connect(str(p))
+    c.execute("CREATE TABLE replacements (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+              "name TEXT, requested_by TEXT, requested_chat TEXT, requested_at TEXT, "
+              "fulfilled_at TEXT, finished_at TEXT, result TEXT, updated_at TEXT)")
+    c.commit()
+    c.close()
+    with db.connect(p) as c:
+        tk = db.new_ticket()
+        db.request_replacement(c, "vk-1", requested_chat="1", now="T1", ticket=tk)
+        assert db.latest_requests(c)["vk-1"]["ticket"] == tk
