@@ -550,11 +550,10 @@ def _captcha_frame_url(page) -> str | None:
 # документирует (и Rucaptcha пишет лишь «используйте токен для взаимодействия с
 # сайтом»). Слушатель копит сообщения в window.__capMsgs — по ним видно, как
 # выглядит настоящее «решено», и какой ответ приходит на наш токен.
-CAPTCHA_MSG_JS = """
-() => {
-    if (window.__capMsgs) return;
+CAPTCHA_MSG_INIT = """
+if (!window.__capMsgs) {
     window.__capMsgs = [];
-    window.addEventListener('message', (e) => {
+    window.addEventListener('message', function (e) {
         try {
             var d = e.data;
             if (typeof d !== 'string') d = JSON.parse(JSON.stringify(d));
@@ -564,10 +563,21 @@ CAPTCHA_MSG_JS = """
     });
 }
 """
+CAPTCHA_MSG_JS = "() => {" + CAPTCHA_MSG_INIT + "}"
 
 
-def _watch_captcha_messages(page) -> None:
-    """Ставит слушатель postMessage (best-effort, до применения токена)."""
+def _watch_captcha_messages(page, context=None) -> None:
+    """Ставит сборщик postMessage.
+
+    context задан → вешаем ещё и init-скрипт: VK перезагружает страницу (и капча
+    живёт в своём фрейме), а слушатель, поставленный только на текущий документ,
+    после навигации исчезает вместе с собранным — именно поэтому window.__capMsgs
+    оказывался undefined. Init-скрипт ставится заново на КАЖДЫЙ документ."""
+    if context is not None:
+        try:
+            context.add_init_script(CAPTCHA_MSG_INIT)
+        except Exception:
+            pass
     try:
         page.evaluate(CAPTCHA_MSG_JS)
     except Exception:
@@ -889,6 +899,9 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = 
         pass
 
     _focus_window(context, page)   # развернуть окно, иначе фоновый рендер троттлит
+    # Сборщик сообщений капчи ставим СРАЗУ и на все будущие документы: VK
+    # перезагружает страницу, и слушатель, поставленный по факту капчи, пропадал.
+    _watch_captcha_messages(page, context)
     _goto_home(page)          # с повторами, если страница не загрузилась
     _pause(page, 1800, 3000)
 

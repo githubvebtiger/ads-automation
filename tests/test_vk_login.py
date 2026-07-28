@@ -799,3 +799,27 @@ def test_try_solve_true_when_captcha_gone(monkeypatch):
     monkeypatch.setattr(v, "get_api_key", lambda: "key")
     monkeypatch.setattr(v, "solve_vk_captcha", lambda **kw: "TOKEN")
     assert v._try_solve_captcha(frame_page(cls=SolvedPage), "1.2.3.4:8080:u:p") is True
+
+
+class CtxWithInit(FakeContext):
+    """Контекст с add_init_script — как настоящий Playwright."""
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.init_scripts = []
+
+    def add_init_script(self, script):
+        self.init_scripts.append(script)
+
+
+def test_watch_captcha_messages_survives_reload():
+    """Слушатель вешаем init-скриптом: VK перезагружает страницу, и слушатель,
+    поставленный только на текущий документ, исчезал вместе с собранным."""
+    ctx = CtxWithInit()
+    v._watch_captcha_messages(frame_page(), ctx)
+    assert len(ctx.init_scripts) == 1
+    assert "__capMsgs" in ctx.init_scripts[0]
+    assert "addEventListener" in ctx.init_scripts[0]
+
+
+def test_watch_captcha_messages_without_context_does_not_crash():
+    v._watch_captcha_messages(frame_page())          # старый контекст без init — не падаем
