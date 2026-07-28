@@ -94,6 +94,20 @@ function plural(n,one,few,many){ const d=n%10,h=n%100;
 // естественная сортировка: «5.6.2» < «11.6.1» (числа как числа, а не как строки) —
 // чтобы порядок таблицы совпадал с порядком заявки и вставка кредов не съезжала
 function natCmp(a,b){ return String(a||"").localeCompare(String(b||""),undefined,{numeric:true,sensitivity:"base"}); }
+// Имя аккаунта «A.B.C Имя Отчество»: B — номер ПАЧКИ (у пачки общие папка и прокси).
+function nameParts(s){ const m=String(s||"").match(/^\s*(\d+)\.(\d+)\.(\d+)/); return m?[+m[1],+m[2],+m[3]]:null; }
+// Сортировка по ПАЧКЕ: B → A → C. Так порядок совпадает с таблицей, из которой
+// вставляют заявку (там пачка ведущая), и строки одной пачки идут подряд — а
+// работают с ними именно пачкой: один прокси, одна папка, копирование блоком.
+// Имена не в формате A.B.C (напр. «vk-79990000001») — в конец, между собой обычной
+// естественной сортировкой.
+function packCmp(a,b){
+  const x=nameParts(a), y=nameParts(b);
+  if(x&&y) return (x[1]-y[1]) || (x[0]-y[0]) || (x[2]-y[2]) || natCmp(a,b);
+  if(x) return -1;
+  if(y) return 1;
+  return natCmp(a,b);
+}
 function toast(m){ const t=document.getElementById("toast"); t.textContent=m; t.classList.add("show");
   clearTimeout(t._h); t._h=setTimeout(()=>t.classList.remove("show"),2400); }
 // поле поиска с иконкой-лупой (как в макете): кружок слева от текста
@@ -337,7 +351,7 @@ function drawDetBody(p,tickets){
   const iq=IQ.trim().toLowerCase();
   let vis=items.filter(a=>{ const okT= ITAB==="waiting"?a.status==="requested" : ITAB==="problem"?a.cls==="problem" : ITAB==="ready"?a.cls==="ok" : true;
     return okT && (!iq || (a.name||"").toLowerCase().includes(iq)); });
-  vis.sort((a,b)=>GORDER[bucket(a)]-GORDER[bucket(b)] || natCmp(a.name,b.name));
+  vis.sort((a,b)=>GORDER[bucket(a)]-GORDER[bucket(b)] || packCmp(a.name,b.name));
   // счётчик кнопки = что РЕАЛЬНО выдастся: только видимые строки, без «в работе» и
   // без остановленных (paused — ручной стоп оператора, массовая выдача его не отменяет)
   const waitN=vis.filter(a=>issuable(a)).length;
@@ -941,7 +955,7 @@ function drawAcc(){
   const tabs='<div class="seg" style="background:#fff;border:1px solid var(--line);align-self:flex-start">'+defs.map(d=>'<button data-atab="'+d[0]+'" class="'+(ACCTAB===d[0]?"on":"")+'">'+d[1]+' <span class="n">'+ACC.filter(d[2]).length+'</span></button>').join("")+'</div>';
   const f=defs.find(d=>d[0]===ACCTAB)||defs[0]; const q=ACCQ.trim().toLowerCase();
   let rows=ACC.filter(f[2]).filter(a=>!q||(a.name||"").toLowerCase().includes(q)||(a.requested_by||"").toLowerCase().includes(q));
-  rows.sort((a,b)=>natCmp(a.name,b.name));
+  rows.sort((a,b)=>packCmp(a.name,b.name));
   const bulk=ASEL.size?'<div style="display:flex;align-items:center;justify-content:space-between;padding:12px 18px;background:var(--accent-bg);border:1px solid var(--accent-line);border-radius:10px"><span style="font-size:13.5px;font-weight:600">Выбрано: '+ASEL.size+'</span><div style="display:flex;gap:8px"><button class="btn sm" id="aClear">Снять</button><button class="btn sm" id="aFolder">В папку…</button><button class="btn sm" id="aFolderPack" title="Угадать папку по пачке — где лежат аккаунты с той же средней цифрой">Папка по пачке</button><button class="btn sm" id="aProxy" title="Назначить прокси пачкой (по строке на аккаунт)">Прокси…</button><button class="btn sm" id="aProxyPack" title="Взять прокси у соседа по папке (та же вторая цифра)">Прокси из пачки</button><button class="btn sm" id="aHandoff" title="Записать логин:пароль в профиль для ручного входа">Передать человеку</button><button class="btn sm" id="aRetry">Повторить</button><button class="btn sm dgr" id="aCancel">Отменить</button></div></div>':"";
   const headStyle="display:grid;grid-template-columns:44px 2.2fr 1.1fr 1fr 0.8fr 1fr;gap:16px;align-items:center;padding:13px 22px";
   const allSel=rows.length&&rows.every(a=>ASEL.has(a.name));
