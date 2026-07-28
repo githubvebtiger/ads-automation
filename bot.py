@@ -104,6 +104,7 @@ async def _safe_reply(message, text, **kwargs):
         raise
 
 import db
+import manual_hold
 import webauth
 import worker
 
@@ -1829,10 +1830,18 @@ async def _job_retry(context):
 def _sweep_started_profiles() -> list[str]:
     """Останавливает «зависшие» управляемые профили (Started вне волны входа).
     Трогает только профили, чьи имена есть в нашей БД, — чужие/ручные окна не
-    закрываем. Возвращает имена остановленных."""
+    закрываем. Возвращает имена остановленных.
+
+    Забронированные человеком (manual_hold) НЕ трогаем: иначе окно, открытое для
+    ручной отладки, метёлка закрывает прямо под руками. У брони есть срок, так что
+    защита от утечки браузеров сохраняется."""
     import undetectable
     with db.connect() as conn:
         managed = {a["name"] for a in db.list_accounts(conn)}
+    busy = manual_hold.held()
+    if busy & managed:
+        log.info("метёлка: пропускаю занятые вручную: %s", ", ".join(sorted(busy & managed)))
+    managed -= busy
     stopped = []
     for p in undetectable.started_profiles():
         if p.get("name") in managed:
