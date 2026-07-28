@@ -18,6 +18,8 @@ Rucaptcha (VKCaptchaTask) и продолжить вход. Без ключа/п
 справился — возвращаем CAPTCHA (нужен человек), как и раньше.
 """
 
+import json
+import logging
 import os
 import random
 import re
@@ -26,6 +28,19 @@ from pathlib import Path
 from captcha_solver import CaptchaSolverError, get_api_key, solve_vk_captcha
 
 LOGS_DIR = Path(__file__).parent / "logs"
+
+# Ход капчи пишем в ОБЩИЙ лог бота: служба запускается планировщиком без консоли,
+# и print уходил в никуда — причина отказа терялась. Логгер — потомок 'vkbot',
+# так что сообщения попадают в logs/bot.log через его хендлеры.
+_clog = logging.getLogger("vkbot.captcha")
+
+
+def _say(msg: str) -> None:
+    """Сообщение о ходе капчи в лог; при одиночном запуске скрипта (лог никуда не
+    настроен) дополнительно печатаем, чтобы человек видел происходящее."""
+    _clog.info(msg)
+    if not logging.getLogger("vkbot").handlers:
+        print(msg)
 
 # Сколько ждать смену экрана/появление куки (× 500мс). На медленных прокси VK
 # ставит remixsid не сразу — короткое окно даёт ложный 'failed'. ~30с по умолчанию.
@@ -54,6 +69,10 @@ GOTO_ATTEMPTS = int(os.environ.get("VK_GOTO_ATTEMPTS", "3"))
 # Rucaptcha отдаёт токен через 10-60с, VK после него ещё думает — берём тот же
 # запас, что и на обычное ожидание экрана.
 CAPTCHA_WAIT_ATTEMPTS = int(os.environ.get("VK_CAPTCHA_WAIT_ATTEMPTS", str(WAIT_ATTEMPTS)))
+
+# Сколько ждать исчезновения фрейма капчи после применения токена (× 500мс).
+# Не дождались — значит VK токен не принял, и дальше ждать смены экрана бесполезно.
+CAPTCHA_APPLY_CHECKS = int(os.environ.get("VK_CAPTCHA_APPLY_CHECKS", "20"))
 
 # Кнопка, открывающая ввод логина вместо QR-кода (EN + RU).
 OTHER_OPTIONS_SELECTORS = [
@@ -513,16 +532,71 @@ def _has_captcha(page) -> bool:
     return any(w in _body_text(page) for w in CAPTCHA_MARKERS) or _has_captcha_frame(page)
 
 
-def _extract_captcha_redirect_uri(page) -> str | None:
-    """Полный URL фрейма not_robot/captcha — это redirectUri для Rucaptcha.
-
-    Именно по нему сервис открывает капчу у себя; без него задачу не создать."""
+def _captcha_frame_url(page) -> str | None:
+    """URL фрейма капчи, если он ЕСТЬ на странице сейчас (иначе None).
+    Им же проверяем, ушла ли капча после применения токена."""
     try:
         for frame in page.frames:
             url = frame.url or ""
             low = url.lower()
             if any(x in low for x in ("not_robot", "not-robot", "captcha")) and "http" in low:
                 return url
+    except Exception:
+        pass
+    return None
+
+
+# Сборщик postMessage: формат, которым виджет капчи отдаёт решение родителю, VK не
+# документирует (и Rucaptcha пишет лишь «используйте токен для взаимодействия с
+# сайтом»). Слушатель копит сообщения в window.__capMsgs — по ним видно, как
+# выглядит настоящее «решено», и какой ответ приходит на наш токен.
+CAPTCHA_MSG_JS = """
+() => {
+    if (window.__capMsgs) return;
+    window.__capMsgs = [];
+    window.addEventListener('message', (e) => {
+        try {
+            var d = e.data;
+            if (typeof d !== 'string') d = JSON.parse(JSON.stringify(d));
+            else d = d.slice(0, 500);
+            window.__capMsgs.push({origin: e.origin, data: d});
+        } catch (err) {}
+    });
+}
+"""
+
+
+def _watch_captcha_messages(page) -> None:
+    """Ставит слушатель postMessage (best-effort, до применения токена)."""
+    try:
+        page.evaluate(CAPTCHA_MSG_JS)
+    except Exception:
+        pass
+
+
+def _dump_captcha_messages(page, name: str) -> None:
+    """Сохраняет собранные сообщения в logs/<name>.json — материал для того, чтобы
+    научиться отдавать токен так же, как это делает сам виджет."""
+    try:
+        raw = page.evaluate("() => JSON.stringify(window.__capMsgs || [])")
+        if not raw or raw == "[]":
+            return
+        LOGS_DIR.mkdir(exist_ok=True)
+        (LOGS_DIR / f"{name}.json").write_text(
+            json.dumps(json.loads(raw), ensure_ascii=False, indent=2), encoding="utf-8")
+        _say(f"→ Капча: переписка виджета сохранена в logs/{name}.json")
+    except Exception:
+        pass
+
+
+def _extract_captcha_redirect_uri(page) -> str | None:
+    """Полный URL фрейма not_robot/captcha — это redirectUri для Rucaptcha.
+
+    Именно по нему сервис открывает капчу у себя; без него задачу не создать."""
+    try:
+        url = _captcha_frame_url(page)
+        if url:
+            return url
         for sel in (
             'iframe[src*="not_robot"]',
             'iframe[src*="not-robot"]',
@@ -594,21 +668,26 @@ def _apply_captcha_token(page, token: str) -> None:
 
 
 def _try_solve_captcha(page, proxy: str | None, proxy_type: str = "http") -> bool:
-    """Решает капчу через Rucaptcha. True = токен получен и применён.
+    """Решает капчу через Rucaptcha. True — токен получен И КАПЧА УШЛА.
 
     Без прокси аккаунта или без ключа — сразу False (ручной режим): сервис должен
-    открывать капчу с ТОГО ЖЕ IP, что и профиль, иначе VK токен не примет."""
+    открывать капчу с ТОГО ЖЕ IP, что и профиль, иначе VK токен не примет.
+
+    Раньше True возвращался просто по факту ответа сервиса, и вход ещё 30 секунд
+    ждал смены экрана, которой не будет: способ доставки токена VK не документирует,
+    и наш вариант может не сработать. Теперь исход проверяем по экрану."""
     if not proxy or not get_api_key():
         return False
     redirect_uri = _extract_captcha_redirect_uri(page)
     if not redirect_uri:
-        print("⚠️  Капча видна, но redirectUri не найден — авто-решение пропущено")
+        _say("⚠️  Капча видна, но redirectUri не найден — авто-решение пропущено")
         return False
     user_agent = _get_user_agent(page)
     if not user_agent:
-        print("⚠️  Не удалось получить User-Agent — авто-решение пропущено")
+        _say("⚠️  Не удалось получить User-Agent — авто-решение пропущено")
         return False
-    print(f"→ Капча: отправляю в Rucaptcha (uri…{redirect_uri[-48:]})")
+    _watch_captcha_messages(page)      # слушаем ответ виджета на наш токен
+    _say(f"→ Капча: отправляю в Rucaptcha (uri…{redirect_uri[-48:]})")
     try:
         token = solve_vk_captcha(
             redirect_uri=redirect_uri,
@@ -617,15 +696,22 @@ def _try_solve_captcha(page, proxy: str | None, proxy_type: str = "http") -> boo
             proxy_type=proxy_type,
         )
     except CaptchaSolverError as exc:
-        print(f"⚠️  Rucaptcha не решил капчу: {exc}")
+        _say(f"⚠️  Rucaptcha не решил капчу: {exc}")
         return False
-    print("→ Капча: токен получен, применяю…")
+    _say("→ Капча: токен получен, применяю…")
     _apply_captcha_token(page, token)
-    return True
+    # ждём, пока фрейм капчи исчезнет — только это и значит, что VK токен принял
+    for _ in range(CAPTCHA_APPLY_CHECKS):
+        page.wait_for_timeout(500)
+        if not _captcha_frame_url(page):
+            _say("→ Капча: пройдена")
+            return True
+    _say("⚠️  Капча: токен применён, но VK его не принял — капча осталась на экране")
+    return False
 
 
 def _handle_captcha(page, context, proxy: str | None, proxy_type: str,
-                    shot, prefix: str, check_password: bool) -> str:
+                    shot, prefix: str, check_password: bool, tag: str = "") -> str:
     """Ветка капчи: скрин → авто-решение → ВОЗВРАТ В ОБЫЧНЫЙ ПОТОК.
 
     Возвращает шаг для продолжения ensure_logged_in (те же строки, что и _poll).
@@ -633,6 +719,8 @@ def _handle_captcha(page, context, proxy: str | None, proxy_type: str,
     после капчи на шаге логина VK обычно показывает пароль, и вход продолжается."""
     shot(f"{prefix}_captcha")
     if not _try_solve_captcha(page, proxy, proxy_type):
+        base = f"{tag}_{prefix}" if tag else prefix
+        _dump_captcha_messages(page, f"{base}_captcha_messages")
         return "captcha"
     _pause(page, 1500, 2500)
     # registration не проверяем: после капчи текст экрана ещё мигает и даёт ложь
@@ -839,7 +927,7 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = 
         # Пробуем решить автоматически и продолжить: после капчи VK обычно
         # показывает пароль. Не вышло — вернётся 'captcha' и уйдём к человеку.
         step = _handle_captcha(page, context, proxy, proxy_type, shot, "03",
-                               check_password=True)
+                               check_password=True, tag=tag)
     if step in ("verify", "2fa"):
         # Любой экран доп. подтверждения (MAX/QR, SMS-код, ЗВОНОК, «выбор способа») —
         # пробуем войти по ПАРОЛЮ: на них внизу есть «Confirm using other method» →
@@ -883,7 +971,7 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = 
     shot("05_after_password")
     if result == "captcha":
         result = _handle_captcha(page, context, proxy, proxy_type, shot, "05",
-                                 check_password=False)
+                                 check_password=False, tag=tag)
     return {
         "logged_in": VkLoginResult.LOGGED_IN,
         "flood": VkLoginResult.FLOOD,

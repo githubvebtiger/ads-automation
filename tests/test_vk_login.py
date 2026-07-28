@@ -607,11 +607,24 @@ class FramePage(FakePage):
     def evaluate(self, script, arg=None):
         if "navigator.userAgent" in script:
             return self._user_agent
+        if "__capMsgs" in script:          # слушатель/выгрузка сообщений — не токен
+            return "[]"
         self.tokens.append(arg)
 
 
-def frame_page(url="https://id.vk.com/not_robot_captcha?token=1", body=""):
-    return FramePage(frames=[FakeFrame(url=url, body=body)])
+class SolvedPage(FramePage):
+    """Страница, где фрейм капчи ИСЧЕЗАЕТ после применения токена — так выглядит
+    принятый VK токен."""
+
+    def evaluate(self, script, arg=None):
+        out = super().evaluate(script, arg)
+        if self.tokens:                    # токен применён → капча ушла
+            self.frames = []
+        return out
+
+
+def frame_page(url="https://id.vk.com/not_robot_captcha?token=1", body="", cls=FramePage):
+    return cls(frames=[FakeFrame(url=url, body=body)])
 
 
 def test_has_captcha_frame_by_url():
@@ -701,7 +714,7 @@ def test_try_solve_passes_uri_ua_and_proxy(monkeypatch):
     seen = {}
     monkeypatch.setattr(v, "get_api_key", lambda: "key")
     monkeypatch.setattr(v, "solve_vk_captcha", lambda **kw: seen.update(kw) or "TOKEN")
-    page = frame_page()
+    page = frame_page(cls=SolvedPage)
     assert v._try_solve_captcha(page, "1.2.3.4:8080:u:p", "socks5") is True
     assert seen["redirect_uri"] == "https://id.vk.com/not_robot_captcha?token=1"
     assert seen["user_agent"] == "UA/1.0"
@@ -770,3 +783,19 @@ def test_ensure_passes_proxy_to_solver(monkeypatch):
                               proxy="1.2.3.4:8080:u:p",
                               proxy_type="socks5") == v.VkLoginResult.CAPTCHA
     assert seen == {"proxy": "1.2.3.4:8080:u:p", "ptype": "socks5"}
+
+
+def test_try_solve_false_when_captcha_stays(monkeypatch):
+    """Сервис вернул токен, но фрейм капчи остался — VK решение не принял.
+    Раньше тут возвращался True, и вход ещё 30 секунд ждал экран, которого не будет."""
+    monkeypatch.setattr(v, "get_api_key", lambda: "key")
+    monkeypatch.setattr(v, "solve_vk_captcha", lambda **kw: "TOKEN")
+    page = frame_page()                       # фрейм никуда не девается
+    assert v._try_solve_captcha(page, "1.2.3.4:8080:u:p") is False
+    assert page.tokens == ["TOKEN"]           # применить всё же попробовали
+
+
+def test_try_solve_true_when_captcha_gone(monkeypatch):
+    monkeypatch.setattr(v, "get_api_key", lambda: "key")
+    monkeypatch.setattr(v, "solve_vk_captcha", lambda **kw: "TOKEN")
+    assert v._try_solve_captcha(frame_page(cls=SolvedPage), "1.2.3.4:8080:u:p") is True
