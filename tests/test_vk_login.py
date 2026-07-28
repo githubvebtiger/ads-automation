@@ -683,12 +683,24 @@ def test_extract_redirect_uri_none_when_no_captcha():
     assert v._extract_captcha_redirect_uri(FramePage(frames=[])) is None
 
 
-def test_apply_captcha_token_goes_to_page_and_frames():
-    frame = FakeFrame(url="https://id.vk.com/not_robot_captcha")
-    page = FramePage(frames=[frame])
+def test_apply_captcha_token_uses_widget_protocol():
+    """Токен отдаём ровно теми сообщениями, которыми это делает сам виджет
+    (сняты с живого профиля): vk-sak-sdk / VKCaptchaGetResult + VKCaptchaCloseCaptcha.
+    Прежние три выдуманных формата VK игнорировал — капча оставалась на экране."""
+    page = FramePage(frames=[FakeFrame(url="https://id.vk.com/not_robot_captcha")])
     v._apply_captcha_token(page, "TOKEN")
-    assert page.tokens == ["TOKEN"]
-    assert frame.tokens == ["TOKEN"]
+    assert page.tokens == ["TOKEN"]                       # токен ушёл в скрипт
+    js = v.CAPTCHA_APPLY_JS
+    assert "'vk-sak-sdk'" in js
+    assert "VKCaptchaGetResult" in js and "VKCaptchaCloseCaptcha" in js
+    assert "window.postMessage" in js
+
+
+def test_apply_captcha_token_survives_broken_page():
+    class Boom(FramePage):
+        def evaluate(self, script, arg=None):
+            raise RuntimeError("страница отвалилась")
+    v._apply_captcha_token(Boom(frames=[]), "TOKEN")      # не падаем
 
 
 def test_try_solve_without_proxy_is_false(monkeypatch):

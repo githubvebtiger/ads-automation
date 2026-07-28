@@ -639,40 +639,29 @@ def _get_user_agent(page) -> str:
         return ""
 
 
+# Как виджет капчи отдаёт решение родительской странице. Снято с живого профиля
+# (logs/<имя>_captcha_messages.json): iframe шлёт наверх ДВА сообщения — результат
+# и закрытие. Rucaptcha про применение токена пишет лишь «используйте для
+# дальнейшего взаимодействия с сайтом», VK формат не документирует, поэтому
+# единственный надёжный источник — сама переписка виджета.
+CAPTCHA_APPLY_JS = """
+(token) => {
+    var send = function (handler, params) {
+        window.postMessage({type: 'vk-sak-sdk', handler: handler, params: params || {}}, '*');
+    };
+    send('VKCaptchaGetResult', {token: token});
+    send('VKCaptchaCloseCaptcha', {});
+}
+"""
+
+
 def _apply_captcha_token(page, token: str) -> None:
-    """«Дожимает» капчу токеном от Rucaptcha. Способ доставки токена VK не
-    документирует и меняет, поэтому пробуем все известные сразу: postMessage
-    (капча общается с родителем через него), скрытые поля формы и колбэк виджета.
-    Всё best-effort — какой-то из путей сработает, остальные молча ничего не сделают."""
-    js = """
-    (token) => {
-        try {
-            window.postMessage({type: 'vk-captcha-success', token: token}, '*');
-            window.postMessage({source: 'captcha', action: 'success', token: token}, '*');
-            window.postMessage({type: 'captcha_success', success_token: token}, '*');
-        } catch (e) {}
-        try {
-            document.querySelectorAll(
-                'input[name*="captcha"], input[name*="token"], input[id*="captcha"]'
-            ).forEach(el => { el.value = token; });
-        } catch (e) {}
-        try {
-            if (window.init && typeof window.init.callback === 'function') {
-                window.init.callback({token: token, success_token: token});
-            }
-        } catch (e) {}
-    }
-    """
+    """Отдаёт токен странице ровно так же, как это делает сам виджет.
+
+    Сообщения шлём из ГЛАВНОГО фрейма: слушатель висит на нём, и origin у нашего
+    postMessage тогда тот же (id.vk.ru), что у настоящих сообщений из iframe."""
     try:
-        page.evaluate(js, token)
-    except Exception:
-        pass
-    try:
-        for frame in page.frames:      # токен нужен и внутри фрейма капчи
-            try:
-                frame.evaluate(js, token)
-            except Exception:
-                continue
+        page.evaluate(CAPTCHA_APPLY_JS, token)
     except Exception:
         pass
 
