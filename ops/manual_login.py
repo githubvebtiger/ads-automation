@@ -13,20 +13,28 @@
     python ops\\manual_login.py "5.4.1 Андрей Аркадьевич" --minutes 120
     python ops\\manual_login.py --release "5.4.1 Андрей Аркадьевич"   # закончил
 
-Когда решишь капчу руками — в ЭТОМ ЖЕ окне F12 → Console:
-    copy(JSON.stringify(window.__capMsgs, null, 2))
-Это переписка виджета капчи: по ней видно, каким сообщением он отдаёт решение.
-Страницу не перезагружать — F5 обнулит собранное.
+Консоль DevTools НЕ нужна: скрипт держит подключение к браузеру и ждёт Enter.
+Решаешь капчу руками в окне, жмёшь Enter здесь — переписку виджета скрипт сам
+сохранит в logs/<имя>_captcha_messages.json. Перезагрузки страницы не мешают:
+сборщик висит init-скриптом и ставится заново на каждый документ.
 """
 
+import json
 import os
 import sys
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from playwright.sync_api import sync_playwright   # noqa: E402
 
 import db             # noqa: E402
 import main           # noqa: E402
 import manual_hold    # noqa: E402
+import undetectable   # noqa: E402
+from vk_login import ensure_logged_in             # noqa: E402
+
+LOGS = Path(__file__).resolve().parent.parent / "logs"
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -61,6 +69,55 @@ def _account(name: str) -> dict:
     return dict(acc)
 
 
+def _login_and_wait(acc: dict, name: str) -> None:
+    """Логинится и ДЕРЖИТ подключение к браузеру, пока человек не нажмёт Enter.
+
+    Так переписку виджета забирает сам скрипт: консоль DevTools для этого не нужна
+    (VK там ещё и вставку блокирует), а сборщик переживает перезагрузки — он висит
+    init-скриптом контекста и ставится заново на каждый документ."""
+    profile_id = main.resolve_account_profile_id(acc)
+    if profile_id is None:
+        sys.exit(f"Профиль для {name!r} не найден в Undetectable.")
+    print(f"→ Профиль {profile_id}, поднимаю…")
+    start_data = undetectable.start_profile(profile_id)
+    endpoint = undetectable.cdp_endpoint(start_data)
+
+    with sync_playwright() as p:
+        browser = p.chromium.connect_over_cdp(endpoint, timeout=main.CDP_TIMEOUT_SEC * 1000)
+        context = browser.contexts[0] if browser.contexts else browser.new_context()
+        page = context.pages[0] if context.pages else context.new_page()
+        result = ensure_logged_in(context, page, acc["vk_login"], acc["vk_password"],
+                                  tag=name, proxy=acc.get("proxy"),
+                                  proxy_type=acc.get("proxy_type") or main.DEFAULT_PROXY_TYPE)
+        print("\n" + main.RESULT_MESSAGES.get(result, result))
+        print("\n--- ТЕПЕРЬ ТВОЯ ОЧЕРЕДЬ ---------------------------------------")
+        print("1. Реши капчу руками в окне профиля (перезагрузки не страшны).")
+        print("2. Вернись сюда и нажми Enter — заберу переписку виджета сам.")
+        try:
+            input("Готово? Enter: ")
+        except (EOFError, KeyboardInterrupt):
+            print("(без подтверждения — забираю что есть)")
+        _dump_messages(page, LOGS / f"{name}_captcha_messages.json")
+
+
+def _dump_messages(page, out) -> None:
+    """Забирает window.__capMsgs со страницы и кладёт в файл (его и присылают)."""
+    try:
+        raw = page.evaluate("() => JSON.stringify(window.__capMsgs || [])")
+    except Exception as exc:
+        print(f"Не смог прочитать сообщения со страницы: {exc.__class__.__name__}: {exc}")
+        return
+    msgs = json.loads(raw or "[]")
+    if not msgs:
+        print("Сообщений не собрано: виджет ничего не присылал родителю "
+              "(или капчи в этот заход не было).")
+        return
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(msgs, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"\nСобрано сообщений: {len(msgs)}  →  {out}")
+    print("Пришлите этот файл — по нему видно, как виджет отдаёт решение.")
+
+
 def main_() -> None:
     name = _name_from_args()
     if not name:
@@ -82,17 +139,12 @@ def main_() -> None:
     print(f"Бронь до {until} (метёлка бота этот профиль не закроет), аккаунт на паузе.\n")
 
     try:
-        result = main.login_account(acc, verbose=True, close_after=False)
-        print(main.RESULT_MESSAGES.get(result, result))
+        _login_and_wait(acc, name)
     except Exception as exc:
         print(f"!!! Вход упал: {exc.__class__.__name__}: {exc}")
 
     print("\n" + "=" * 68)
     print("ОКНО ПРОФИЛЯ ОСТАЁТСЯ ОТКРЫТЫМ — ни скрипт, ни бот его не закроют.")
-    print("Если висит капча: реши её руками в этом окне, затем F12 → Console:")
-    print("    copy(JSON.stringify(window.__capMsgs, null, 2))")
-    print("Страницу не перезагружай (F5 обнулит собранные сообщения).")
-    print("")
     print("Когда закончишь:")
     print(f'    python ops\\manual_login.py --release "{name}"')
     print(f"Бронь и так истечёт через {minutes} мин — профиль сам вернётся под метёлку.")
