@@ -62,6 +62,18 @@ OTHER_OPTIONS_SELECTORS = [
     'button:has-text("Другой способ")',
     'button:has-text("другим способом")',
 ]
+# Кнопка «Войти» на СТАРТОВОМ экране vk.ru (лендинг без QR-виджета): она не
+# открывает форму сама — по ней надо кликнуть, чтобы появилось поле логина.
+# Жмём её только когда поля логина на экране НЕТ (иначе отправили бы пустую форму).
+ENTRY_SELECTORS = [
+    'button:has-text("Войти")',
+    'a:has-text("Войти")',
+    '[role="button"]:has-text("Войти")',
+    'button:has-text("Sign in")',
+    'a:has-text("Sign in")',
+    'button:has-text("Log in")',
+    'a:has-text("Log in")',
+]
 # Вкладка/радио «Email or login» — нужна, если логинимся почтой, а не телефоном.
 EMAIL_TAB_SELECTORS = [
     'button:has-text("Email")',
@@ -404,20 +416,32 @@ def _open_signin_form(page, attempts: int = 4) -> bool:
     Диагностика показала: на лендинге (QR) кнопка «Other sign-in options» ведёт
     на настоящую форму входа (input[name=login] + кнопка «Sign in»), НО VK иногда
     не реагирует на первый клик (бот повисает) либо уводит на «Create account».
-    Поэтому жмём повторно, пока не увидим поле логина/кнопку входа; если занесло
-    в регистрацию — сначала «назад». Возвращает True, если форма входа открыта."""
+    Поэтому жмём повторно, пока не увидим ПОЛЕ логина; если занесло в регистрацию —
+    сначала «назад». Возвращает True, если форма входа открыта.
+
+    Критично: признаком успеха считаем ТОЛЬКО поле логина. Раньше сюда входила и
+    кнопка «Войти/Sign in» — но на стартовом экране vk.ru она есть до открытия
+    формы, и функция выходила, ничего не нажав: поля логина нет → вход падал
+    в FAILED и профиль закрывался. Стартовую «Войти» теперь именно КЛИКАЕМ."""
     for _ in range(attempts):
-        if _first_visible(page, LOGIN_SELECTORS) or _first_visible(page, SIGNIN_MARK_SELECTORS):
+        if _login_field_visible(page):
             return True                                    # форма входа уже перед нами
         body = _body_text(page)
         if _looks_like_registration(page) or "create account" in body \
            or "phone number to sign in" in body:
             _click_first(page, BACK_SELECTORS)             # ушли в регистрацию — назад
             _pause(page, 400, 900)
+        # Лендинг с QR: «Другой способ входа» раскрывает форму.
         _wait_for_any(page, OTHER_OPTIONS_SELECTORS, timeout_ms=4000)
-        _click_first(page, OTHER_OPTIONS_SELECTORS)        # (пере)открыть форму входа
-        _wait_for_any(page, LOGIN_SELECTORS + SIGNIN_MARK_SELECTORS, timeout_ms=6000)
-    return _first_visible(page, LOGIN_SELECTORS) is not None
+        if _click_first(page, OTHER_OPTIONS_SELECTORS):
+            if _wait_for_any(page, LOGIN_SELECTORS, timeout_ms=6000):
+                return True
+        # Стартовый экран без QR: форму открывает кнопка «Войти».
+        if _click_first(page, ENTRY_SELECTORS):
+            if _wait_for_any(page, LOGIN_SELECTORS, timeout_ms=6000):
+                return True
+        _pause(page, 400, 900)
+    return _login_field_visible(page)
 
 
 def _ensure_signin_screen(page, attempts: int = 3) -> bool:
@@ -789,8 +813,12 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = 
     # Шаг 0 — лендинг показывает QR-вход. Раскрываем форму логина:
     # дождаться кнопки «другой способ», пробивающе кликнуть, дождаться поля логина.
     if not _login_field_visible(page):
-        _open_signin_form(page)       # повторяет клик, пока не откроется форма входа
+        opened = _open_signin_form(page)   # жмёт, пока не появится поле логина
         shot("01b_login_form")
+        if not opened:
+            # Форма так и не открылась — дальше пришлось бы «вслепую» закрыть профиль.
+            # Отдельный дамп: видно, что было на стартовом экране и по чему не попали.
+            shot("01c_no_signin_form")
 
     # Если логинимся почтой — переключаемся на вкладку Email.
     if "@" in vk_login:

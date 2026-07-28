@@ -331,9 +331,45 @@ def test_open_signin_form_ok_when_login_present():
     assert v._open_signin_form(page) is True
 
 
-def test_open_signin_form_ok_when_signin_button():
-    page = FakePage(visible={'button:has-text("Sign in")'})
+class RevealOnClickPage(FakePage):
+    """Экран, где поле логина появляется ТОЛЬКО после клика по кнопке."""
+    def __init__(self, opener: str):
+        super().__init__(visible={opener})
+        self._opener = opener
+
+    def query_selector(self, sel):
+        el = super().query_selector(sel)
+        if el is not None and sel == self._opener and el.clicked:
+            self._visible.add('input[name="login"]')
+        return el
+
+
+def test_open_signin_form_clicks_entry_button():
+    # стартовый экран vk.ru: есть «Войти», но поля логина нет — её надо НАЖАТЬ.
+    # Раньше функция считала такую кнопку признаком открытой формы и выходила,
+    # ничего не нажав → вход падал и профиль закрывался.
+    page = RevealOnClickPage('button:has-text("Войти")')
     assert v._open_signin_form(page) is True
+    assert page._els['button:has-text("Войти")'].clicked is True
+
+
+def test_open_signin_form_clicks_other_options():
+    # лендинг с QR: форму открывает «Другой способ входа»
+    page = RevealOnClickPage('button:has-text("Другой способ входа")')
+    assert v._open_signin_form(page) is True
+
+
+def test_open_signin_form_does_not_click_when_field_present():
+    # поле логина уже есть — кнопку «Войти» жать нельзя (отправили бы пустую форму)
+    page = FakePage(visible={'input[name="login"]', 'button:has-text("Войти")'})
+    assert v._open_signin_form(page) is True
+    assert 'button:has-text("Войти")' not in page._els
+
+
+def test_open_signin_form_false_when_button_does_not_open_form():
+    # кнопка есть, но форма так и не открылась → False (наверх уйдёт диагностика)
+    page = FakePage(visible={'button:has-text("Sign in")'})
+    assert v._open_signin_form(page) is False
 
 
 def test_open_signin_form_gives_up_when_nothing():
