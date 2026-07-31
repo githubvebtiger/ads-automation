@@ -12,6 +12,7 @@
 """
 
 import os
+import re
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse
@@ -491,6 +492,7 @@ def api_status(u: dict = Depends(require("admin", "issuer"))):
         reasons_all = db.reasons_since(conn)                    # разбивка замен по причине (всего)
         requested_today = db.count_requested_since(conn, today0)
         requested_week = db.count_requested_since(conn, week0)
+        by_folder = db.replacements_folders(conn)      # замены с папкой — клиенты
     by = Counter(a.get("status") or "—" for a in accs)
     pending = sum(1 for a in accs if (a.get("action") or "").strip())
     prob = Counter(a.get("status") for a in accs if bot._status_class(a.get("status")) == "problem")
@@ -513,7 +515,44 @@ def api_status(u: dict = Depends(require("admin", "issuer"))):
         # топ причин; свободные «Другое» схлопываем в один бакет, иначе список
         # растёт с каждым уникальным текстом
         "reasons": _reasons_view(reasons_all),
+        # по КЛИЕНТАМ (чьи аккаунты меняем) — клиента определяет папка, а не заявитель
+        "clients": _clients_view(by_folder, today0, week0),
     }
+
+
+# Служебные слова в названиях папок: «Горилла 2 пачка», «Альва 3 папка»,
+# «Пачка 3 Эссенс ВК» — всё это один клиент в разных пачках.
+_FOLDER_NOISE = {"пачка", "пачки", "пачку", "папка", "папки", "вк", "vk", "pack"}
+
+
+def _client_of(folder: str) -> str:
+    """Имя клиента из названия папки: убираем номер пачки и служебные слова.
+
+    «Рилликс 2» → «Рилликс», «Альва 3 папка» → «Альва», «Пачка 3 Эссенс ВК» →
+    «Эссенс». Номер в папке — это ПАЧКА, а клиент во всех своих пачках один."""
+    toks = [t for t in re.split(r"[\s_·—–-]+", (folder or "").strip()) if t]
+    keep = [t for t in toks
+            if not t.isdigit() and t.lower().strip(".") not in _FOLDER_NOISE]
+    return " ".join(keep)
+
+
+def _clients_view(rows: list[dict], today0: str, week0: str, top: int = 20) -> list[dict]:
+    """Замены по клиентам: всего / за неделю / сегодня / доведено до входа.
+    Сортировка по неделе — сверху те, кем занимаемся сейчас."""
+    agg: dict = {}
+    for r in rows:
+        c = _client_of(r.get("folder")) or "без папки"
+        d = agg.setdefault(c, {"client": c, "total": 0, "week": 0, "today": 0, "done": 0})
+        d["total"] += 1
+        at = r.get("requested_at") or ""
+        if at >= week0:
+            d["week"] += 1
+        if at >= today0:
+            d["today"] += 1
+        if r.get("result") in ("logged_in", "already_logged_in"):
+            d["done"] += 1
+    out = sorted(agg.values(), key=lambda x: (-x["week"], -x["total"], x["client"]))
+    return out[:top]
 
 
 def _reasons_view(rows: list[dict], top: int = 10) -> list[dict]:

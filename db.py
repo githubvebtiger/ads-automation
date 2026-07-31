@@ -869,6 +869,27 @@ def count_requested_since(conn, since_iso: str) -> int:
     return row["c"]
 
 
+def replacements_folders(conn, since_iso: str | None = None) -> list[dict]:
+    """Замены вместе с ПАПКОЙ аккаунта — для статистики по клиентам.
+
+    Клиента определяет папка (в имени «A.B.C» номер B — это пачка, а папка у пачки
+    своя на каждого клиента), поэтому джойним журнал замен с аккаунтами.
+
+    Папка берётся ТЕКУЩАЯ: в журнале замен её нет. Если аккаунт потом переехал в
+    папку другого клиента, его прошлые замены посчитаются на новом — для отчёта
+    «сколько меняем по клиентам» это приемлемо, полная история потребовала бы
+    хранить папку в самой записи замены."""
+    q = ("SELECT COALESCE(a.folder, '') AS folder, r.requested_at AS requested_at, "
+         "r.fulfilled_at AS fulfilled_at, r.result AS result "
+         "FROM replacements r LEFT JOIN accounts a ON a.name = r.name "
+         "WHERE r.requested_at IS NOT NULL")
+    args: tuple = ()
+    if since_iso:
+        q += " AND r.requested_at >= ?"
+        args = (since_iso,)
+    return [dict(r) for r in conn.execute(q, args).fetchall()]
+
+
 def load_by_requester(conn) -> list[dict]:
     """Число замен по каждому заявителю (для «нагрузка по сотрудникам»), больше сверху."""
     return [dict(r) for r in conn.execute(

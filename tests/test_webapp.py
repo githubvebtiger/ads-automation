@@ -1233,3 +1233,44 @@ def test_two_requests_get_separate_tickets(client):
     items = {i["name"]: i["ticket"] for i in client.get("/api/board", headers=h).json()["items"]}
     assert items["acc-1"] and items["acc-1"] == items["acc-2"]   # одна заявка — один id
     assert items["acc-3"] != items["acc-1"]                      # другая заявка — другой
+
+
+def test_client_of_strips_pack_number_and_noise():
+    """Клиента определяет папка: номер в ней — это ПАЧКА, а клиент во всех своих
+    пачках один. «Пачка 3 Эссенс ВК» и «Рилликс 2» должны схлопнуться в клиента."""
+    assert webapp._client_of("Рилликс 2") == "Рилликс"
+    assert webapp._client_of("Рилликс 2 пачка") == "Рилликс"
+    assert webapp._client_of("Горилла 2 пачка") == "Горилла"
+    assert webapp._client_of("Альва 3 папка") == "Альва"
+    assert webapp._client_of("Пачка 3 Эссенс ВК") == "Эссенс"
+    assert webapp._client_of("Эльвиенто 2 пачка") == "Эльвиенто"
+    assert webapp._client_of("") == ""
+
+
+def test_status_counts_replacements_per_client(client):
+    """Статистика по клиентам: считаем по папке аккаунта, а не по заявителю —
+    заявку на всех подаёт один сотрудник."""
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        for name, folder in (("1.2.1 A", "Горилла 2 пачка"),
+                             ("1.3.1 B", "Горилла 3 пачка"),
+                             ("2.2.1 C", "Зевс 2 пачка")):
+            db.request_replacement(c, name, requested_by="@i", requested_chat="777",
+                                   reason="ban_hook")
+            db.set_folder(c, name, folder)
+    s = client.get("/api/status", headers=_hdr({"id": 777})).json()
+    got = {x["client"]: x for x in s["clients"]}
+    assert got["Горилла"]["total"] == 2          # две пачки одного клиента — вместе
+    assert got["Зевс"]["total"] == 1
+    assert got["Горилла"]["today"] == 2 and got["Горилла"]["week"] == 2
+    assert [x["client"] for x in s["clients"]][0] == "Горилла"   # сверху активный
+
+
+def test_status_clients_without_folder(client):
+    """Аккаунт без папки не теряется — попадает в отдельную строку."""
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        db.request_replacement(c, "no-folder", requested_by="@i", requested_chat="777",
+                               reason="ban_hook")
+    s = client.get("/api/status", headers=_hdr({"id": 777})).json()
+    assert any(x["client"] == "без папки" and x["total"] == 1 for x in s["clients"])

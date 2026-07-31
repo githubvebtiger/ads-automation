@@ -1021,12 +1021,26 @@ async function renderStats(){
   const stColor=l=>{ l=(l||"").toLowerCase(); if(l.includes("готов")||l.includes("выдан")) return "#4cae6e"; if(l.includes("sms")||l.includes("код")) return "#ef8f3c"; if(l.includes("отмен")) return "#babac2"; if(l.includes("не выш")||l.includes("проблем")||l.includes("ошиб")||l.includes("не удал")) return "#e35555"; if(l.includes("жд")||l.includes("выдач")||l.includes("очеред")) return "#e9a13b"; return "#9b9ba6"; };
   const barRowGrid=(label,count,w,dot)=>'<div style="padding:15px 18px;border-top:1px solid var(--line2);display:grid;grid-template-columns:220px 1fr 40px;gap:18px;align-items:center"><span style="display:inline-flex;align-items:center;gap:9px;font-size:14px;font-weight:600"><span style="width:8px;height:8px;border-radius:50%;background:'+dot+'"></span>'+esc(label)+'</span><div style="height:6px;border-radius:4px;background:#f1f1f4;overflow:hidden"><div style="height:100%;width:'+w+';background:'+dot+';border-radius:4px"></div></div><b style="font-size:15px;font-weight:700;text-align:right">'+count+'</b></div>';
   const sect=inner=>'<section style="background:#fff;border:1px solid var(--line);border-radius:10px;overflow:hidden">'+inner+'</section>';
+  // Клиенты: чьи аккаунты меняем. Клиента определяет ПАПКА («Горилла 2 пачка» →
+  // Горилла), а не заявитель — заявку на всех подаёт один сотрудник.
+  const clients=s.clients||[], maxC=Math.max(1,...clients.map(c=>c.week||c.total||0));
+  const cRow=(c,w)=>'<div style="padding:14px 18px;border-top:1px solid var(--line2);display:grid;grid-template-columns:1fr 1fr 62px 62px 62px;gap:16px;align-items:center">'+
+    '<span style="font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(c.client)+'</span>'+
+    '<div style="height:6px;border-radius:4px;background:#f1f1f4;overflow:hidden"><div style="height:100%;width:'+w+';background:#2563eb;border-radius:4px"></div></div>'+
+    '<b style="font-size:15px;font-weight:700;text-align:right">'+c.week+'</b>'+
+    '<span style="font-size:13px;color:var(--muted);text-align:right">'+c.today+'</span>'+
+    '<span style="font-size:13px;color:var(--muted);text-align:right">'+c.total+'</span></div>';
+  const cHead='<div style="padding:10px 18px;display:grid;grid-template-columns:1fr 1fr 62px 62px 62px;gap:16px;background:var(--bg);font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)"><div>клиент</div><div></div><div style="text-align:right">неделя</div><div style="text-align:right">сегодня</div><div style="text-align:right">всего</div></div>';
+  const clientsHtml=clients.length
+    ? cHead+clients.map(c=>cRow(c,Math.round((c.week||0)/maxC*100)+"%")).join("")
+    : '<div class="empty">Пока нет замен.</div>';
   const cap=t=>'<div style="font-size:13px;font-weight:700;color:var(--muted);margin-bottom:10px">'+t+'</div>';
   document.getElementById("statbody").innerHTML='<div style="max-width:1180px;margin:0 auto;display:flex;flex-direction:column;gap:22px">'+
     '<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:16px">'+
       kpi(s.total,"всего аккаунтов","#201e1d")+kpi(s.issued_today,"выдано сегодня","#4cae6e")+kpi(s.requested_week!=null?s.requested_week:"—","заявок за неделю","#e35555")+kpi(s.pending_actions,"в очереди действий","#e9a13b")+'</div>'+
     '<div style="display:grid;grid-template-columns:1fr 1fr;gap:22px"><div>'+cap("Причины замен (баны)")+sect(reasons.length?reasons.map(r=>barRow(r.label,r.count,Math.round(r.count/maxR*100)+"%",reasonDot(r.label))).join(""):'<div class="empty">Пока нет замен.</div>')+'</div>'+
     '<div>'+cap("Проблемы по типам")+sect(s.problems_by_type.length?s.problems_by_type.map(p=>barRow(p.label,p.count,Math.round(p.count/maxP*100)+"%","#e35555")).join(""):'<div class="empty">Пусто.</div>')+'</div></div>'+
+    '<div>'+cap("Замены по клиентам (по папкам)")+sect(clientsHtml)+'</div>'+
     '<div>'+cap("Нагрузка по сотрудникам")+sect(s.load_by_person.length?s.load_by_person.map(p=>barRow(p.name,p.count,Math.round(p.count/maxL*100)+"%","#2563eb")).join(""):'<div class="empty">Пусто.</div>')+'</div>'+
     '<div>'+cap("Все статусы")+sect(s.by_status.map(x=>barRowGrid(x.label,x.count,Math.round(x.count/maxS*100)+"%",stColor(x.label))).join(""))+'</div></div>';
 }
