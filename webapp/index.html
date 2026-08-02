@@ -522,6 +522,15 @@ function nameProxyLines(rows, box){
     return px?(a.name+"\t"+px):a.name;
   }).join("\n");
 }
+// «логин:пароль» одной строкой (пусто, если кредов нет — их отдают только по
+// выданным аккаунтам)
+function credLine(a){ const l=(a.login||"").trim(), p=(a.password||"").trim();
+  return (l||p)?(l+":"+p):""; }
+function copyText(txt, msg){
+  if(!txt) return toast("Нечего копировать");
+  try{ navigator.clipboard.writeText(txt); }catch(e){}
+  toast(msg||"Скопировано");
+}
 function copyNameProxy(rows, box){
   if(!rows.length) return toast("Нечего копировать");
   const txt=nameProxyLines(rows, box);
@@ -1118,15 +1127,28 @@ async function drawMyRequests(){
   const card=(t,i)=>{
     const n=t.items.length, open=(i===0);
     const rlab=(t.items.find(a=>a.reason_label)||{}).reason_label||"";
-    const rows=t.items.map(a=>'<div style="display:flex;align-items:center;gap:10px;padding:10px 14px;border-top:1px solid var(--line2)">'+
-        '<span style="flex:1;min-width:0;font-size:13.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(a.name)+'</span>'+
-        stChip(a)+'</div>').join("");
+    // Креды приходят только по ВЫДАННЫМ аккаунтам заявителя (черновик выдающего
+    // сервер не отдаёт) — показываем их и даём скопировать: строкой и всей пачкой.
+    const withCreds=t.items.filter(a=>a.login||a.password);
+    const rows=t.items.map(a=>{
+      const cr=credLine(a);
+      return '<div style="padding:10px 14px;border-top:1px solid var(--line2)">'+
+        '<div style="display:flex;align-items:center;gap:10px">'+
+          '<span style="flex:1;min-width:0;font-size:13.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(a.name)+'</span>'+
+          stChip(a)+'</div>'+
+        (cr?'<div style="display:flex;align-items:center;gap:8px;margin-top:6px">'+
+            '<span class="mono" title="'+esc(cr)+'" style="flex:1;min-width:0;font-size:12px;color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(cr)+'</span>'+
+            '<button class="btn sm" data-cpone="'+esc(cr)+'" title="Скопировать логин и пароль" style="flex:none;padding:5px 10px;font-size:12px">Копировать</button>'+
+          '</div>':"")+
+        '</div>';
+    }).join("");
     return '<section style="background:#fff;border:1px solid var(--line);border-radius:12px;overflow:hidden;margin-bottom:10px">'+
       '<div class="tkhead" data-tk="'+i+'" style="display:flex;align-items:center;gap:12px;padding:13px 14px;cursor:pointer">'+
         '<div style="flex:1;min-width:0">'+
           '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span style="font-size:14px;font-weight:600">'+n+' '+plural(n,"аккаунт","аккаунта","аккаунтов")+'</span>'+(rlab?reasonChip(rlab):"")+'</div>'+
           '<div style="font-size:11.5px;color:var(--muted);margin-top:3px">'+esc(ago(t.at)||"давно")+' · '+t.done+'/'+n+' готово</div>'+
         '</div>'+
+        (withCreds.length?'<button class="btn sm" data-cpall="'+i+'" title="Скопировать логины и пароли всей заявки" style="flex:none;padding:6px 11px;font-size:12px">Копировать всё · '+withCreds.length+'</button>':"")+
         '<span class="tkarrow" style="color:var(--faint);font-size:11px">'+(open?"▾":"▸")+'</span></div>'+
       '<div class="tkbody" data-tkb="'+i+'"'+(open?'':' style="display:none"')+'>'+rows+'</div></section>';
   };
@@ -1136,6 +1158,16 @@ async function drawMyRequests(){
   if(done) ctl.push('<span class="lnk" id="myscope" style="font-size:12.5px">'+(MYSCOPE==="open"?("показать завершённые ("+done+")"):"показать только активные")+'</span>');
   if(d.has_more) ctl.push('<span class="lnk" id="mymore" style="font-size:12.5px">показать ещё</span>');
   box.innerHTML=summary+listHtml+(ctl.length?'<div style="display:flex;gap:16px;margin-top:6px">'+ctl.join("")+'</div>':'');
+  // копирование кредов: строкой и всей заявкой. stopPropagation — кнопка «всё»
+  // живёт в шапке карточки, а клик по шапке сворачивает заявку
+  box.querySelectorAll("[data-cpone]").forEach(b=>b.onclick=ev=>{
+    ev.stopPropagation(); copyText(b.dataset.cpone, "Логин и пароль скопированы"); });
+  box.querySelectorAll("[data-cpall]").forEach(b=>b.onclick=ev=>{
+    ev.stopPropagation();
+    const t=tickets[+b.dataset.cpall]; if(!t) return;
+    // «имя⇥логин:пароль» построчно — так вставляется в таблицу двумя колонками
+    const lines=t.items.filter(a=>a.login||a.password).map(a=>a.name+"\t"+credLine(a));
+    copyText(lines.join("\n"), "Скопировано аккаунтов: "+lines.length); });
   const sc=box.querySelector("#myscope");
   if(sc) sc.onclick=()=>{ MYSCOPE=(MYSCOPE==="open"?"all":"open"); MYLIMIT=50; drawMyRequests(); };
   const mm=box.querySelector("#mymore"); if(mm) mm.onclick=()=>{ MYLIMIT+=50; drawMyRequests(); };

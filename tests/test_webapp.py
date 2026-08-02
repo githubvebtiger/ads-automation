@@ -1274,3 +1274,44 @@ def test_status_clients_without_folder(client):
                                reason="ban_hook")
     s = client.get("/api/status", headers=_hdr({"id": 777})).json()
     assert any(x["client"] == "без папки" and x["total"] == 1 for x in s["clients"])
+
+
+def test_employee_gets_creds_only_after_issue(client):
+    """Заявитель видит логин/пароль по СВОИМ аккаунтам, но только когда они ВЫДАНЫ.
+    Пока заявка открыта, в тех же полях лежит черновик выдающего — его нельзя."""
+    with db.connect() as c:
+        db.set_role(c, "555", "user")
+        db.request_replacement(c, "mine", requested_by="@u", requested_chat="555",
+                               reason="ban_hook")
+        db.save_draft(c, "mine", "+79990000001", "draft-pw")     # выдающий ещё набирает
+    h = _hdr({"id": 555})
+    item = client.get("/api/board", headers=h).json()["items"][0]
+    assert "password" not in item and "login" not in item        # черновик не отдаём
+
+    with db.connect() as c:                                      # выдали по-настоящему
+        db.fulfill_request(c, "mine", "+79990000001", "real-pw")
+    item = client.get("/api/board", headers=h).json()["items"][0]
+    assert item["login"] == "+79990000001" and item["password"] == "real-pw"
+    assert "proxy" not in item                                   # прокси — дело выдающего
+
+
+def test_employee_never_sees_foreign_creds(client):
+    """Чужой выданный аккаунт не попадает на доску сотрудника вообще."""
+    with db.connect() as c:
+        db.set_role(c, "555", "user")
+        db.request_replacement(c, "foreign", requested_by="@other", requested_chat="200",
+                               reason="ban_hook")
+        db.fulfill_request(c, "foreign", "+79990000009", "secret")
+    assert client.get("/api/board", headers=_hdr({"id": 555})).json()["items"] == []
+
+
+def test_issuer_still_sees_drafts_and_proxy(client):
+    """Выдающему ничего не урезали: черновик и прокси на месте."""
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        db.request_replacement(c, "acc", requested_by="@i", requested_chat="777",
+                               reason="ban_hook")
+        db.save_draft(c, "acc", "+79990000002", "draft")
+        db.set_proxy(c, "acc", "1.2.3.4:8000:u:p")
+    item = client.get("/api/board", headers=_hdr({"id": 777})).json()["items"][0]
+    assert item["password"] == "draft" and item["proxy"] == "1.2.3.4:8000:u:p"

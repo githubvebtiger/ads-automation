@@ -182,8 +182,20 @@ def _live_folders(names=None) -> dict:
     return m
 
 
+def _creds_issued(a: dict) -> bool:
+    """Креды по аккаунту уже ВЫДАНЫ, а не набираются прямо сейчас.
+
+    Важно для заявителя: пока заявка открыта (request='requested'), в тех же полях
+    vk_login/vk_password лежит ЧЕРНОВИК выдающего (автосохранение по мере набора).
+    Показывать его заявителю нельзя — он увидит недонабранное и чужую работу.
+    После выдачи fulfill_request снимает request, и креды становятся окончательными."""
+    return bool((a.get("vk_login") or a.get("vk_password"))
+                and (a.get("request") or "") != "requested")
+
+
 def _acc_view(a: dict, names: dict | None = None, req: dict | None = None,
-              folders: dict | None = None, with_creds: bool = True) -> dict:
+              folders: dict | None = None, with_creds: bool = True,
+              with_proxy: bool | None = None) -> dict:
     st = a.get("status")
     chat = str(a.get("requested_chat") or "")
     by = a.get("requested_by") or ""
@@ -207,12 +219,18 @@ def _acc_view(a: dict, names: dict | None = None, req: dict | None = None,
         "reason": a.get("reason") or "",                        # причина замены (код/other:текст)
         "reason_label": bot.reason_label(a.get("reason")),      # человеко-понятная причина
     }
-    # креды/прокси — только для выдающего/админа (сотруднику их знать не нужно;
-    # его доска /api/board зовёт _acc_view с with_creds=False)
+    # Логин/пароль: выдающему и админу — всегда, заявителю — по его аккаунтам и
+    # только после выдачи (решает вызывающий, см. api_board).
     if with_creds:
         view.update({
             "login": a.get("vk_login") or "",
             "password": a.get("vk_password") or "",
+        })
+    # Прокси — инфраструктура выдающего: заявителю не нужен (он работает внутри
+    # готового профиля, прокси там уже прописан), поэтому по умолчанию идёт вместе
+    # с ролью, а не с кредами.
+    if with_creds if with_proxy is None else with_proxy:
+        view.update({
             "proxy": a.get("proxy") or "",
             "proxy_guess": bool(a.get("proxy_guess")),          # прокси из пачки — надо проверить
         })
@@ -287,9 +305,15 @@ def api_board(scope: str = "open", limit: int = 50,
                 if _board_bucket(a.get("status")) not in ("ready", "cancelled")]
     limit = max(1, min(int(limit or 50), 500))
     has_more = len(accs) > limit
-    creds = u["role"] in ("admin", "issuer")    # сотруднику креды/прокси не отдаём
-    return {"items": [_acc_view(a, names, req, with_creds=creds) for a in accs[:limit]],
-            "counts": counts, "has_more": has_more, "scope": scope}
+    staff = u["role"] in ("admin", "issuer")
+    # Заявитель получает логин/пароль по СВОИМ аккаунтам (доска и так отфильтрована
+    # по его chat_id) и только по ВЫДАННЫМ — черновик выдающего ему не показываем.
+    # Прокси остаётся у штата: заявитель работает внутри готового профиля.
+    items = [_acc_view(a, names, req,
+                       with_creds=staff or _creds_issued(a),
+                       with_proxy=staff)
+             for a in accs[:limit]]
+    return {"items": items, "counts": counts, "has_more": has_more, "scope": scope}
 
 
 def _norm_reason(reason: str) -> str | None:
