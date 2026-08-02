@@ -1204,14 +1204,17 @@ async function drawMyRequests(){
     // сервер не отдаёт) — показываем их и даём скопировать: строкой и всей пачкой.
     const withCreds=t.items.filter(a=>a.login||a.password);
     const rows=t.items.map(a=>{
-      const cr=credLine(a);
+      const cr=credLine(a), vid=(a.vk_id||"").trim();
+      // копируем в том же порядке, что и «всё»: креды, потом id ВК
+      const cp=vid?(cr+"\t"+vid):cr;
       return '<div style="padding:10px 14px;border-top:1px solid var(--line2)">'+
         '<div style="display:flex;align-items:center;gap:10px">'+
           '<span style="flex:1;min-width:0;font-size:13.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(a.name)+'</span>'+
           stChip(a)+'</div>'+
         (cr?'<div style="display:flex;align-items:center;gap:8px;margin-top:6px">'+
-            '<span class="mono" title="'+esc(cr)+'" style="flex:1;min-width:0;font-size:12px;color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(cr)+'</span>'+
-            '<button class="btn sm" data-cpone="'+esc(cr)+'" title="Скопировать логин и пароль" style="flex:none;padding:5px 10px;font-size:12px">Копировать</button>'+
+            '<span class="mono" title="'+esc(cp)+'" style="flex:1;min-width:0;font-size:12px;color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(cr)+
+              (vid?' <span style="color:var(--faint)">· ID '+esc(vid)+'</span>':"")+'</span>'+
+            '<button class="btn sm" data-cpone="'+esc(cp)+'" title="'+(vid?"Скопировать логин, пароль и ID":"Скопировать логин и пароль")+'" style="flex:none;padding:5px 10px;font-size:12px">Копировать</button>'+
           '</div>':"")+
         '</div>';
     }).join("");
@@ -1234,7 +1237,9 @@ async function drawMyRequests(){
   // копирование кредов: строкой и всей заявкой. stopPropagation — кнопка «всё»
   // живёт в шапке карточки, а клик по шапке сворачивает заявку
   box.querySelectorAll("[data-cpone]").forEach(b=>b.onclick=ev=>{
-    ev.stopPropagation(); copyText(b.dataset.cpone, "Логин и пароль скопированы"); });
+    ev.stopPropagation();
+    copyText(b.dataset.cpone, b.dataset.cpone.indexOf("\t")>=0
+      ? "Логин, пароль и ID скопированы" : "Логин и пароль скопированы"); });
   box.querySelectorAll("[data-cpall]").forEach(b=>b.onclick=ev=>{
     ev.stopPropagation();
     const t=tickets[+b.dataset.cpall]; if(!t) return;
