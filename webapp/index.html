@@ -824,35 +824,43 @@ function openPaste(box){
   const capStyle="font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin:0 0 6px";
   const o=document.createElement("div"); o.className="over";
   o.innerHTML='<div class="modal">'+
-    '<div style="padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:700;letter-spacing:-.01em">Массовая вставка</div><div style="font-size:12.5px;color:var(--muted);margin-top:3px">По строке на аккаунт, сверху вниз. Прокси — необязательно.</div></div>'+
+    '<div style="padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:700;letter-spacing:-.01em">Массовая вставка</div><div style="font-size:12.5px;color:var(--muted);margin-top:3px">По строке на аккаунт, сверху вниз. Прокси и ID — необязательно.</div></div>'+
     '<div style="padding:18px 22px;overflow-y:auto">'+
       '<div style="'+capStyle+'">Логины : пароли</div>'+
       '<textarea id="pta" placeholder="+79161234567:Qw34RtY&#10;+380671234567:Zx9CvBn&#10;…" style="'+taStyle+'"></textarea>'+
       '<div style="'+capStyle+';margin-top:14px">Прокси <span style="color:var(--faint);font-weight:600">(необязательно) · host:port:логин:пароль</span></div>'+
       '<textarea id="ptaP" placeholder="1.2.3.4:8000:user:pass&#10;5.6.7.8:8000:user:pass&#10;…" style="'+taStyle+'"></textarea>'+
+      '<div style="'+capStyle+';margin-top:14px">ID ВК <span style="color:var(--faint);font-weight:600">(необязательно) · по строке на аккаунт</span></div>'+
+      '<textarea id="ptaI" placeholder="123456789&#10;id987654321&#10;…" style="'+taStyle+'"></textarea>'+
       '<div id="plabel" style="font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin:16px 0 8px"></div>'+
       '<div id="plist" style="border:1px solid #f0f0f2;border-radius:10px;overflow:hidden"></div></div>'+
     '<div style="padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:10px"><button class="btn" id="pcancel" style="color:var(--sub);font-weight:600">Отмена</button><button class="btn pri" id="papply">Заполнить</button></div></div>';
-  const ta=o.querySelector("#pta"), taP=o.querySelector("#ptaP"), lab=o.querySelector("#plabel"), lst=o.querySelector("#plist"), applyBtn=o.querySelector("#papply");
+  const ta=o.querySelector("#pta"), taP=o.querySelector("#ptaP"), taI=o.querySelector("#ptaI"),
+        lab=o.querySelector("#plabel"), lst=o.querySelector("#plist"), applyBtn=o.querySelector("#papply");
   const linesOf=t=>t.value.split(/\r?\n/).map(l=>l.split("\t").pop().trim()).filter(Boolean);
-  function render(){ const lines=linesOf(ta), plines=linesOf(taP), matched=Math.min(lines.length,slots.length);
+  function render(){ const lines=linesOf(ta), plines=linesOf(taP), ilines=linesOf(taI),
+        matched=Math.min(lines.length,slots.length);
     lab.textContent="Предпросмотр · "+matched+" из "+slots.length;
-    lst.innerHTML=slots.map((name,i)=>{ const cv=lines[i]||"", pv=plines[i]||"";
+    lst.innerHTML=slots.map((name,i)=>{ const cv=lines[i]||"", pv=plines[i]||"", iv=ilines[i]||"";
       const cell=(v,col)=>v?'<span class="mono" style="font-size:11.5px;color:'+col+';white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(v)+'</span>':'<span style="font-size:11.5px;color:#c3c3cb">пусто</span>';
-      return '<div style="display:grid;grid-template-columns:1fr 1.2fr 1.2fr;gap:10px;align-items:center;padding:9px 14px;border-top:1px solid var(--line2)"><span style="font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(name)+'</span>'+cell(cv,"#2f7d4d")+cell(pv,"#6d28d9")+'</div>'; }).join("");
+      return '<div style="display:grid;grid-template-columns:1fr 1.1fr 1.1fr 0.7fr;gap:10px;align-items:center;padding:9px 14px;border-top:1px solid var(--line2)"><span style="font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(name)+'</span>'+cell(cv,"#2f7d4d")+cell(pv,"#6d28d9")+cell(iv,"#a16207")+'</div>'; }).join("");
     applyBtn.textContent="Заполнить"+(matched?" "+matched:""); }
-  ta.oninput=render; taP.oninput=render; render();
+  ta.oninput=render; taP.oninput=render; taI.oninput=render; render();
   o.onclick=e=>{ if(e.target===o) o.remove(); };
   o.querySelector("#pcancel").onclick=()=>o.remove();
-  applyBtn.onclick=()=>{ const lines=linesOf(ta), plines=linesOf(taP); let n=0; const drafts=[], pxItems=[];
+  applyBtn.onclick=()=>{ const lines=linesOf(ta), plines=linesOf(taP), ilines=linesOf(taI);
+    let n=0; const drafts=[], pxItems=[], idItems=[];
     editable.forEach((inp,i)=>{ if(lines[i]){ inp.value=lines[i]; n++;
       if(inp.classList.contains("draftcr")){ const c=splitDraft(lines[i]); drafts.push({name:inp.dataset.name,login:c.login,password:c.password}); } }
-      if(plines[i]){ const pin=box.querySelector('.px[data-name="'+cssq(slots[i])+'"]'); if(pin){ pin.value=plines[i]; pin.style.color="inherit"; } pxItems.push({name:slots[i],proxy:plines[i]}); } });
+      if(plines[i]){ const pin=box.querySelector('.px[data-name="'+cssq(slots[i])+'"]'); if(pin){ pin.value=plines[i]; pin.style.color="inherit"; } pxItems.push({name:slots[i],proxy:plines[i]}); }
+      if(ilines[i]){ const iin=box.querySelector('.vkid[data-name="'+cssq(slots[i])+'"]'); if(iin){ iin.value=ilines[i]; iin.style.color="inherit"; } idItems.push({name:slots[i],vk_id:ilines[i]}); } });
     saveDraftsBulk(drafts);
     // прокси уже подставлены в поля выше; refresh() здесь НЕ делаем — он перерисовал бы
     // таблицу и стёр только что вставленные креды (черновик успевает не всегда)
     if(pxItems.length) api("/api/profiles/set_proxy",{method:"POST",body:JSON.stringify({items:pxItems})}).catch(err=>toast(err.message));
-    o.remove(); toast("Заполнено: кредов "+n+(pxItems.length?", прокси "+pxItems.length:"")); };
+    if(idItems.length) api("/api/vkid",{method:"POST",body:JSON.stringify({items:idItems})}).catch(err=>toast(err.message));
+    o.remove(); toast("Заполнено: кредов "+n+(pxItems.length?", прокси "+pxItems.length:"")
+      +(idItems.length?", ID "+idItems.length:"")); };
   document.body.appendChild(o); ta.focus();
 }
 
