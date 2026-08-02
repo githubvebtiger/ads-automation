@@ -817,6 +817,17 @@ function parseCred(s){ s=(s||"").trim(); if(!s) return null; let login,password;
   if(s.includes(":")){ const i=s.indexOf(":"); login=s.slice(0,i).trim(); password=s.slice(i+1).trim(); }
   else{ const p=s.split(/\s+/); login=p[0]; password=p.slice(1).join(" "); }
   return (login&&password)?{login,password}:null; }
+// Прокси в хвосте строки: «host:port» или «host:port:логин:пароль», где host —
+// IP или домен. Ищем именно В КОНЦЕ и требуем точку в хосте, чтобы не принять за
+// прокси обычный пароль с двоеточием.
+const PROXY_TAIL=/[:\s]((?:(?:\d{1,3}\.){3}\d{1,3}|[\w-]+(?:\.[\w-]+)+):\d{2,5}(?::[^:\s]+:[^:\s]+)?)\s*$/;
+function splitCredProxy(line){
+  const t=(line||"").trim();
+  if(!t) return {cred:"", proxy:""};
+  const m=t.match(PROXY_TAIL);
+  if(!m) return {cred:t, proxy:""};
+  return {cred:t.slice(0,m.index).trim().replace(/[:\s]+$/,""), proxy:m[1]};
+}
 function openPaste(box){
   const editable=[...box.querySelectorAll(".cr")];
   const slots=editable.map(inp=>inp.dataset.name||"");
@@ -824,30 +835,35 @@ function openPaste(box){
   const capStyle="font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin:0 0 6px";
   const o=document.createElement("div"); o.className="over";
   o.innerHTML='<div class="modal">'+
-    '<div style="padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:700;letter-spacing:-.01em">Массовая вставка</div><div style="font-size:12.5px;color:var(--muted);margin-top:3px">По строке на аккаунт, сверху вниз. Прокси — необязательно.</div></div>'+
+    '<div style="padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:700;letter-spacing:-.01em">Массовая вставка</div><div style="font-size:12.5px;color:var(--muted);margin-top:3px">По строке на аккаунт, сверху вниз. Прокси можно вписать в ту же строку — разберём сам.</div></div>'+
     '<div style="padding:18px 22px;overflow-y:auto">'+
-      '<div style="'+capStyle+'">Логины : пароли</div>'+
-      '<textarea id="pta" placeholder="+79161234567:Qw34RtY&#10;+380671234567:Zx9CvBn&#10;…" style="'+taStyle+'"></textarea>'+
-      '<div style="'+capStyle+';margin-top:14px">Прокси <span style="color:var(--faint);font-weight:600">(необязательно) · host:port:логин:пароль</span></div>'+
+      '<div style="'+capStyle+'">Логины : пароли <span style="color:var(--faint);font-weight:600">· можно с прокси в конце строки</span></div>'+
+      '<textarea id="pta" placeholder="+79161234567:Qw34RtY&#10;+380671234567:Zx9CvBn:1.2.3.4:8000:user:pass&#10;…" style="'+taStyle+'"></textarea>'+
+      '<div style="'+capStyle+';margin-top:14px">Прокси <span style="color:var(--faint);font-weight:600">(если не вписаны выше) · host:port:логин:пароль</span></div>'+
       '<textarea id="ptaP" placeholder="1.2.3.4:8000:user:pass&#10;5.6.7.8:8000:user:pass&#10;…" style="'+taStyle+'"></textarea>'+
       '<div id="plabel" style="font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin:16px 0 8px"></div>'+
       '<div id="plist" style="border:1px solid #f0f0f2;border-radius:10px;overflow:hidden"></div></div>'+
     '<div style="padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:10px"><button class="btn" id="pcancel" style="color:var(--sub);font-weight:600">Отмена</button><button class="btn pri" id="papply">Заполнить</button></div></div>';
   const ta=o.querySelector("#pta"), taP=o.querySelector("#ptaP"), lab=o.querySelector("#plabel"), lst=o.querySelector("#plist"), applyBtn=o.querySelector("#papply");
   const linesOf=t=>t.value.split(/\r?\n/).map(l=>l.split("\t").pop().trim()).filter(Boolean);
-  function render(){ const lines=linesOf(ta), plines=linesOf(taP), matched=Math.min(lines.length,slots.length);
+  // прокси из строки кредов имеет приоритет над отдельным полем
+  const parsed=()=>{ const cr=linesOf(ta), px=linesOf(taP);
+    return cr.map((l,i)=>{ const p=splitCredProxy(l);
+      return {cred:p.cred, proxy:p.proxy||px[i]||""}; }); };
+  function render(){ const rows=parsed(), plines=linesOf(taP), matched=Math.min(rows.length,slots.length);
     lab.textContent="Предпросмотр · "+matched+" из "+slots.length;
-    lst.innerHTML=slots.map((name,i)=>{ const cv=lines[i]||"", pv=plines[i]||"";
+    lst.innerHTML=slots.map((name,i)=>{ const cv=(rows[i]||{}).cred||"", pv=(rows[i]||{}).proxy||plines[i]||"";
       const cell=(v,col)=>v?'<span class="mono" style="font-size:11.5px;color:'+col+';white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(v)+'</span>':'<span style="font-size:11.5px;color:#c3c3cb">пусто</span>';
       return '<div style="display:grid;grid-template-columns:1fr 1.2fr 1.2fr;gap:10px;align-items:center;padding:9px 14px;border-top:1px solid var(--line2)"><span style="font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(name)+'</span>'+cell(cv,"#2f7d4d")+cell(pv,"#6d28d9")+'</div>'; }).join("");
     applyBtn.textContent="Заполнить"+(matched?" "+matched:""); }
   ta.oninput=render; taP.oninput=render; render();
   o.onclick=e=>{ if(e.target===o) o.remove(); };
   o.querySelector("#pcancel").onclick=()=>o.remove();
-  applyBtn.onclick=()=>{ const lines=linesOf(ta), plines=linesOf(taP); let n=0; const drafts=[], pxItems=[];
-    editable.forEach((inp,i)=>{ if(lines[i]){ inp.value=lines[i]; n++;
-      if(inp.classList.contains("draftcr")){ const c=splitDraft(lines[i]); drafts.push({name:inp.dataset.name,login:c.login,password:c.password}); } }
-      if(plines[i]){ const pin=box.querySelector('.px[data-name="'+cssq(slots[i])+'"]'); if(pin){ pin.value=plines[i]; pin.style.color="inherit"; } pxItems.push({name:slots[i],proxy:plines[i]}); } });
+  applyBtn.onclick=()=>{ const rows=parsed(), plines=linesOf(taP); let n=0; const drafts=[], pxItems=[];
+    editable.forEach((inp,i)=>{ const cv=(rows[i]||{}).cred||"", pv=(rows[i]||{}).proxy||plines[i]||"";
+      if(cv){ inp.value=cv; n++;
+      if(inp.classList.contains("draftcr")){ const c=splitDraft(cv); drafts.push({name:inp.dataset.name,login:c.login,password:c.password}); } }
+      if(pv){ const pin=box.querySelector('.px[data-name="'+cssq(slots[i])+'"]'); if(pin){ pin.value=pv; pin.style.color="inherit"; } pxItems.push({name:slots[i],proxy:pv}); } });
     saveDraftsBulk(drafts);
     // прокси уже подставлены в поля выше; refresh() здесь НЕ делаем — он перерисовал бы
     // таблицу и стёр только что вставленные креды (черновик успевает не всегда)
