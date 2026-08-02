@@ -469,9 +469,19 @@ function detRow(a){
   // разделитель между «логин:пароль» и «прокси» — иначе две моно-строки сливаются
   // в одну кашу (в шапке они разведены точкой, в строке разделения не было)
   const divider=editable?'':'<span style="flex:none;width:1px;align-self:stretch;background:var(--line);margin:2px 0"></span>';
+  // ID страницы VK. Кладём во ВТОРУЮ строку ячейки (туда же, где подпись про прокси):
+  // первая строка тогда не сужается, и «логин:пароль» с прокси по-прежнему целиком.
+  const vkid=(a.vk_id||"");
+  const idCell=editable
+    ? '<input class="f vkid" data-name="'+esc(a.name)+'" value="'+esc(vkid)+'" placeholder="ID ВК" style="width:100%;padding:4px 8px;font-family:var(--mono);font-size:11px;border-color:var(--line);color:'+(vkid?"inherit":"#6b6b76")+'">'
+    : (vkid?'<span class="mono" style="font-size:11px;color:var(--muted)">ID '+esc(vkid)+'</span>':'');
+  const secondLine=(idCell||pxNote)
+    ? '<div style="display:flex;gap:12px;margin-top:4px;align-items:center"><div style="flex:1;min-width:0">'+idCell+'</div>'+
+      '<div style="flex:1.45;min-width:0;font-size:10.5px">'+(pxNote||"")+'</div></div>'
+    : '';
   const credCell='<div style="min-width:0">'+
     '<div style="display:flex;gap:12px;align-items:center"><div style="flex:1;min-width:0">'+cred+'</div>'+divider+'<div style="flex:1.45;min-width:0">'+pxInput+'</div></div>'+
-    (pxNote?'<div style="display:flex;gap:10px;margin-top:3px"><div style="flex:1;min-width:0"></div><div style="flex:1.45;min-width:0;font-size:10.5px">'+pxNote+'</div></div>':'')+
+    secondLine+
     '</div>';
   const paused=a.status==="paused", nm=esc(a.name);
   // Отмечать можно и остановленные: массовая ВЫДАЧА их всё равно не тронет
@@ -521,7 +531,11 @@ function nameProxyLines(rows, box){
   return rows.map(a=>{
     const inp=box&&box.querySelector('.px[data-name="'+cssq(a.name)+'"]');
     const px=(((inp&&inp.value)||a.proxy||PXCACHE[a.name]||"")+"").trim();
-    return px?(a.name+"\t"+px):a.name;
+    // id ВК — ПОСЛЕДНИМ столбцом: прежние колонки (имя, прокси) не сдвигаются,
+    // а id просто добавляется справа
+    const idin=box&&box.querySelector('.vkid[data-name="'+cssq(a.name)+'"]');
+    const vid=(((idin&&idin.value)||a.vk_id||"")+"").trim();
+    return [a.name, px, vid].slice(0, vid?3:(px?2:1)).join("\t");
   }).join("\n");
 }
 // «логин:пароль» одной строкой (пусто, если кредов нет — их отдают только по
@@ -543,9 +557,10 @@ function copyNameProxy(rows, box){
 // Перерисовка (поллинг, поиск, смена вкладки) не должна терять работу оператора:
 // снимаем набранные креды/прокси и отметки, после перерисовки возвращаем на место.
 function snapshotDet(box){
-  const s={sel:selectedNames(box), cr:{}, px:{}};
+  const s={sel:selectedNames(box), cr:{}, px:{}, vk:{}};
   box.querySelectorAll(".cr").forEach(i=>{ if((i.value||"").trim()) s.cr[i.dataset.name]=i.value; });
   box.querySelectorAll(".px").forEach(i=>{ if((i.value||"").trim()) s.px[i.dataset.name]=i.value; });
+  box.querySelectorAll(".vkid").forEach(i=>{ if((i.value||"").trim()) s.vk[i.dataset.name]=i.value; });
   return s;
 }
 function restoreDet(box, s){
@@ -553,6 +568,7 @@ function restoreDet(box, s){
   box.querySelectorAll(".rowsel").forEach(c=>{ if(s.sel.has(c.dataset.name)) c.checked=true; });
   box.querySelectorAll(".cr").forEach(i=>{ const v=s.cr[i.dataset.name]; if(v) i.value=v; });
   box.querySelectorAll(".px").forEach(i=>{ const v=s.px[i.dataset.name]; if(v){ i.value=v; i.style.color="inherit"; } });
+  box.querySelectorAll(".vkid").forEach(i=>{ const v=(s.vk||{})[i.dataset.name]; if(v){ i.value=v; i.style.color="inherit"; } });
 }
 // подпись кнопки выдачи: «Выдать выбранные · K» если что-то отмечено, иначе «Выдать всё · N»
 // сколько из отмеченных реально уйдёт в массовую выдачу (остановленные не в счёт)
@@ -651,20 +667,33 @@ function wireDetRows(box){
     openMenu(btn, [
       {label:"логин : пароль", icon:"🔑", onClick:()=>put((a.login||"")+":"+(a.password||""), "Логин:пароль")},
       {label:"прокси", icon:"🔌", onClick:()=>put(px, "Прокси")},
-      {label:"имя + прокси", icon:"⧉", onClick:()=>copyNameProxy([a], box)},
+      {label:"имя + прокси"+(a.vk_id?" + ID":""), icon:"⧉", onClick:()=>copyNameProxy([a], box)},
+      ...(a.vk_id?[{label:"ID ВК", icon:"🆔", onClick:()=>put(a.vk_id, "ID ВК")}]:[]),
     ]);
   });
   // «Скопировать имя + прокси» — прокси берём живьём (поле/кэш), таб → две колонки в таблице
+  // ⧉ у имени — тот же формат, что и массовое копирование (nameProxyLines):
+  // имя, прокси и id ВК последним. Раньше строка собиралась тут отдельно, и id
+  // в неё не попадал бы.
   box.querySelectorAll(".npcopy").forEach(b=>b.onclick=e=>{ e.stopPropagation(); const nm=b.dataset.nm;
-    const inp=box.querySelector('.px[data-name="'+cssq(nm)+'"]');
-    const px=((inp&&inp.value)||PXCACHE[nm]||"").trim();
-    try{ navigator.clipboard.writeText(px?(nm+"\t"+px):nm); }catch(e){}
-    toast(px?"Имя + прокси скопированы":"Имя скопировано (прокси нет)"); });
+    const a=(ACC||[]).find(x=>x.name===nm)||{name:nm};
+    const line=nameProxyLines([a], box);
+    try{ navigator.clipboard.writeText(line); }catch(e){}
+    const cols=line.split("\t").length;
+    toast(cols>2?"Имя + прокси + ID скопированы"
+        :(cols>1?"Имя + прокси скопированы":"Имя скопировано (прокси нет)")); });
   box.querySelectorAll("[data-log]").forEach(b=>b.onclick=()=>openAccountLog(b.dataset.log));
   box.querySelectorAll("[data-resume]").forEach(b=>b.onclick=async()=>{ b.disabled=true;
     try{ const r=await api("/api/resume",{method:"POST",body:JSON.stringify({names:[b.dataset.resume]})}); toast(r.resumed.length?"Возвращён в очередь":((r.no_profile||[]).length?"Нет профиля — впишите прокси и нажмите «Заменить»":"Не удалось")); refresh(); }catch(e){ toast(e.message); b.disabled=false; } });
   // «в папку…» — всегда доступна (работает и для «нет профиля»: выбор ляжет в БД)
   box.querySelectorAll(".fassign").forEach(e=>e.onclick=ev=>{ ev.stopPropagation(); openFolderPicker(e.dataset.assign); });
+  // id ВК — автосохранение по расфокусу/паузе (только в БД: у антика его нет)
+  box.querySelectorAll(".vkid").forEach(inp=>{ let t, last=inp.value;
+    const push=()=>{ const v=inp.value.trim(); if(v===last.trim()) return; last=inp.value;
+      api("/api/vkid",{method:"POST",body:JSON.stringify({items:[{name:inp.dataset.name,vk_id:v}]})})
+        .then(()=>toast(v?"ID ВК сохранён":"ID ВК очищен")).catch(err=>toast(err.message)); };
+    inp.addEventListener("input",()=>{ clearTimeout(t); t=setTimeout(push,900); });
+    inp.addEventListener("blur",()=>{ clearTimeout(t); push(); }); });
   // прокси — автосохранение по расфокусу/паузе (в БД + к живому профилю)
   box.querySelectorAll(".px").forEach(inp=>{ let t, last=inp.value;
     const push=()=>{ const v=inp.value.trim(); if(v===last.trim()) return; last=inp.value;
@@ -1210,7 +1239,8 @@ async function drawMyRequests(){
     ev.stopPropagation();
     const t=tickets[+b.dataset.cpall]; if(!t) return;
     // «имя⇥логин:пароль» построчно — так вставляется в таблицу двумя колонками
-    const lines=t.items.filter(a=>a.login||a.password).map(a=>a.name+"\t"+credLine(a));
+    const lines=t.items.filter(a=>a.login||a.password)
+      .map(a=>[a.name, credLine(a), (a.vk_id||"").trim()].filter((v,i)=>i<2||v).join("\t"));
     copyText(lines.join("\n"), "Скопировано аккаунтов: "+lines.length); });
   const sc=box.querySelector("#myscope");
   if(sc) sc.onclick=()=>{ MYSCOPE=(MYSCOPE==="open"?"all":"open"); MYLIMIT=50; drawMyRequests(); };

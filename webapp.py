@@ -143,6 +143,15 @@ class ProxyBody(BaseModel):
     items: list[ProxyItem]
 
 
+class VkIdItem(BaseModel):
+    name: str
+    vk_id: str = ""                 # id страницы VK; пустая строка — сброс
+
+
+class VkIdBody(BaseModel):
+    items: list[VkIdItem]
+
+
 class NickBody(BaseModel):
     chat: str = ""                  # chat_id сотрудника
     nick: str = ""                  # его ник в антике (пусто = сбросить к @username)
@@ -225,6 +234,7 @@ def _acc_view(a: dict, names: dict | None = None, req: dict | None = None,
         view.update({
             "login": a.get("vk_login") or "",
             "password": a.get("vk_password") or "",
+            "vk_id": a.get("vk_id") or "",      # заявитель копирует его вместе с кредами
         })
     # Прокси — инфраструктура выдающего: заявителю не нужен (он работает внутри
     # готового профиля, прокси там уже прописан), поэтому по умолчанию идёт вместе
@@ -736,6 +746,22 @@ def api_resume(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
             elif n:
                 skipped.append(n)
     return {"resumed": resumed, "skipped": skipped, "no_profile": no_profile}
+
+
+@app.post("/api/vkid")
+def api_vkid(body: VkIdBody, u: dict = Depends(require("admin", "issuer"))):
+    """Сохранить id страницы VK. Вписывает выдающий — автоматически мы его ниоткуда
+    не получаем; заявителю он приезжает вместе с кредами и копируется последним."""
+    saved = []
+    with db.connect() as conn:
+        for it in body.items:
+            n = (it.name or "").strip()
+            if not n or not db.get_account(conn, n):
+                continue
+            # хвост режем: в поле попадают вставки вида «id123456789 | Имя»
+            db.set_vk_id(conn, n, " ".join((it.vk_id or "").split())[:64])
+            saved.append(n)
+    return {"saved": saved}
 
 
 @app.post("/api/done")

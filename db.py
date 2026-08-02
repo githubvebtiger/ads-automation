@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS accounts (
     name         TEXT PRIMARY KEY,
     vk_login     TEXT,
     vk_password  TEXT,
+    vk_id        TEXT,   -- id страницы VK (вписывает выдающий; в копировании идёт последним)
     proxy        TEXT,
     folder       TEXT,   -- желаемая облачная папка (куда класть профиль при создании)
     folder_guess INTEGER DEFAULT 0,  -- 1 = папка угадана по пачке (средняя цифра B), проверить
@@ -129,6 +130,7 @@ _LATER_COLUMNS = (
     ("folder_guess", "INTEGER DEFAULT 0"),
     ("reason", "TEXT"),
     ("action", "TEXT"),          # в самых старых БД колонки может не быть
+    ("vk_id", "TEXT"),
 )
 
 # Колонки, добавленные позже в таблицу replacements (для миграции старых БД).
@@ -413,6 +415,14 @@ def set_folder(conn, name: str, folder: str, guess: bool = False,
 
 def set_profile_id(conn, name: str, profile_id: str, now: str | None = None) -> None:
     _set_field(conn, name, "profile_id", profile_id, now)
+
+
+def set_vk_id(conn, name: str, vk_id: str, now: str | None = None) -> None:
+    """id страницы VK у аккаунта. Его вписывает выдающий (автоматически мы его
+    ниоткуда не получаем), а копируют и выдающий, и заявитель. Пустая строка —
+    сброс."""
+    conn.execute("UPDATE accounts SET vk_id=?, updated_at=? WHERE name=?",
+                 ((vk_id or "").strip(), now or _now(), name))
 
 
 def clear_action(conn, name: str, now: str | None = None) -> None:

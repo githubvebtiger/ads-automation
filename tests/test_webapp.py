@@ -1353,3 +1353,46 @@ def test_done_forbidden_for_employee(client):
         db.request_replacement(c, "acc-x", requested_chat="555", reason="ban_hook")
     assert client.post("/api/done", json={"names": ["acc-x"]},
                        headers=_hdr({"id": 555})).status_code == 403
+
+
+def test_vkid_saved_and_returned(client):
+    """ID страницы VK вписывает выдающий; заявителю он приезжает вместе с кредами."""
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        db.set_role(c, "555", "user")
+        db.request_replacement(c, "acc-id", requested_by="@i", requested_chat="555",
+                               reason="ban_hook")
+    h = _hdr({"id": 777})
+    r = client.post("/api/vkid", json={"items": [{"name": "acc-id", "vk_id": " id777888 "}]},
+                    headers=h)
+    assert r.json()["saved"] == ["acc-id"]
+    with db.connect() as c:
+        assert db.get_account(c, "acc-id")["vk_id"] == "id777888"      # пробелы срезаны
+    # выдающий видит аккаунт не на своей доске, а в общем списке
+    got = {i["name"]: i for i in client.get("/api/accounts", headers=h).json()["items"]}
+    assert got["acc-id"]["vk_id"] == "id777888"
+
+    emp = _hdr({"id": 555})                    # заявка ещё открыта — кредов и id нет
+    assert "vk_id" not in client.get("/api/board", headers=emp).json()["items"][0]
+    with db.connect() as c:
+        db.fulfill_request(c, "acc-id", "+79990000001", "pw")
+    assert client.get("/api/board", headers=emp).json()["items"][0]["vk_id"] == "id777888"
+
+
+def test_vkid_forbidden_for_employee(client):
+    with db.connect() as c:
+        db.set_role(c, "555", "user")
+        db.request_replacement(c, "acc-e", requested_chat="555", reason="ban_hook")
+    assert client.post("/api/vkid", json={"items": [{"name": "acc-e", "vk_id": "1"}]},
+                       headers=_hdr({"id": 555})).status_code == 403
+
+
+def test_vkid_cleared_by_empty_value(client):
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        db.request_replacement(c, "acc-c", requested_chat="777", reason="ban_hook")
+        db.set_vk_id(c, "acc-c", "12345")
+    client.post("/api/vkid", json={"items": [{"name": "acc-c", "vk_id": ""}]},
+                headers=_hdr({"id": 777}))
+    with db.connect() as c:
+        assert db.get_account(c, "acc-c")["vk_id"] == ""
