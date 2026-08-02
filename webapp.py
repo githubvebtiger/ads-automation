@@ -738,6 +738,34 @@ def api_resume(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
     return {"resumed": resumed, "skipped": skipped, "no_profile": no_profile}
 
 
+@app.post("/api/done")
+def api_done(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
+    """«Готово вручную»: оператор сам довёл аккаунт до входа (решил капчу, ввёл код),
+    и строка должна встать в общий ряд, а не висеть в проблемах.
+
+    Ставим тот же статус, что и успешный автоматический вход, — тогда аккаунт
+    выглядит и считается как все остальные, заявителю уходит «замена готова», а
+    журнал замен закрывается. Незавершённую команду снимаем: иначе воркер следом
+    пересоздал бы живой профиль. Отдельный статус не заводим намеренно — он потянул
+    бы за собой правки во всех местах, где статусы группируются и подсвечиваются;
+    ручной характер фиксируем в журнале аккаунта."""
+    who = u.get("username") or str(u.get("chat_id"))
+    done, skipped = [], []
+    with db.connect() as conn:
+        for n in body.names:
+            n = (n or "").strip()
+            acc = db.get_account(conn, n) if n else None
+            if not acc or bot._status_class(acc.get("status")) == "ok":
+                if n:
+                    skipped.append(n)          # нет такого / и так готов
+                continue
+            db.clear_action(conn, n)
+            db.set_status(conn, n, "logged_in")
+            db.log_event(conn, n, "manual", f"отмечен готовым вручную ({who})")
+            done.append(n)
+    return {"done": done, "skipped": skipped}
+
+
 @app.post("/api/request/delete")
 def api_request_delete(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
     """Удалить заявку с доски при ЛЮБОМ статусе: мусорные (без профиля) — целиком,

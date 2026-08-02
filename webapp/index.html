@@ -366,7 +366,7 @@ function drawDetBody(p,tickets){
       '<button class="btn pri" id="giveAll"'+(waitN?'':' disabled title="На этой вкладке нечего выдавать"')+'>Выдать всё · '+waitN+'</button>'+
       '<button class="btn" id="moreBtn" title="Ещё действия для заявки">Ещё <span style="font-size:9px;color:var(--faint)">▾</span></button>'+
     '</div></div>';
-  const headRow='<div style="display:grid;grid-template-columns:minmax(168px,1fr) 0.45fr minmax(0,3fr) 230px;gap:14px;padding:10px 24px;background:var(--bg);border-bottom:1px solid var(--line);font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);position:sticky;top:0;z-index:2"><div style="display:flex;align-items:center;gap:10px"><input type="checkbox" id="selall" title="Отметить все — тогда выдастся только отмеченное" style="width:15px;height:15px;cursor:pointer;accent-color:var(--accent)">аккаунт</div><div>статус</div><div style="display:flex;gap:12px;align-items:center"><div style="flex:1;min-width:0">логин : пароль</div><span style="flex:none;width:1px"></span><div style="flex:1.45;min-width:0">прокси</div></div><div></div></div>';
+  const headRow='<div style="display:grid;grid-template-columns:minmax(168px,1fr) 0.45fr minmax(0,2.85fr) 240px;gap:14px;padding:10px 24px;background:var(--bg);border-bottom:1px solid var(--line);font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);position:sticky;top:0;z-index:2"><div style="display:flex;align-items:center;gap:10px"><input type="checkbox" id="selall" title="Отметить все — тогда выдастся только отмеченное" style="width:15px;height:15px;cursor:pointer;accent-color:var(--accent)">аккаунт</div><div>статус</div><div style="display:flex;gap:12px;align-items:center"><div style="flex:1;min-width:0">логин : пароль</div><span style="flex:none;width:1px"></span><div style="flex:1.45;min-width:0">прокси</div></div><div></div></div>';
   let body="", lastG=null;
   vis.forEach(a=>{ const g=bucket(a);
     if(g!==lastG){ body+='<div style="padding:8px 24px;background:var(--soft);font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:#9b9797;border-bottom:1px solid var(--accent-bg)">'+GRP[g]+'</div>'; lastG=g; }
@@ -430,7 +430,7 @@ function drawDetBody(p,tickets){
 // подпись папки под именем: 🗂 Имя папки (имя впереди). guess=true — жёлтым «проверить»
 function fldChip(name, guess){ return '<span style="color:'+(guess?"#a86a12":"var(--muted)")+'">🗂 '+esc(name)+(guess?' · проверить':'')+'</span>'; }
 // одинаковая иконка-кнопка второстепенного действия строки (name уже экранирован)
-function iconAct(name, act, glyph, title, danger, disabled){ return '<button class="btn sm'+(danger&&!disabled?" dgr":"")+'"'+(disabled?' disabled':' data-act="'+act+'" data-name="'+name+'"')+' title="'+title+'" style="width:34px;height:34px;padding:0;display:inline-flex;align-items:center;justify-content:center;font-size:15px;line-height:1;color:var(--faint)'+(disabled?';opacity:.4;cursor:default':'')+'">'+glyph+'</button>'; }
+function iconAct(name, act, glyph, title, danger, disabled){ return '<button class="btn sm'+(danger&&!disabled?" dgr":"")+'"'+(disabled?' disabled':' data-act="'+act+'" data-name="'+name+'"')+' title="'+title+'" style="width:30px;height:30px;flex:none;padding:0;display:inline-flex;align-items:center;justify-content:center;font-size:14px;line-height:1;color:var(--faint)'+(disabled?';opacity:.4;cursor:default':'')+'">'+glyph+'</button>'; }
 function detRow(a){
   const b=bucket(a), editable=(b==="waiting"||b==="problem"||b==="progress");
   let cred;
@@ -482,10 +482,12 @@ function detRow(a){
   const retryIc=iconAct(nm,"retry","↻","Повторить вход");
   const stopIc=iconAct(nm,"stop","⏸","Остановить вход");
   const delIc=iconAct(nm,"del","✕","Удалить из заявки",true);   // 🗑 у всех, admin+issuer
+  // вошли руками (капча/код) → строка встаёт в общий ряд, а не висит в проблемах
+  const doneIc=iconAct(nm,"done","✓","Отметить готовым — вход сделан вручную");
   let act="";
   if(paused) act='<button class="btn sm pri" data-give="'+nm+'" title="Пересоздать профиль" style="padding:7px 14px">Заменить</button> <button class="btn sm" data-resume="'+nm+'" title="Вернуть в очередь на вход">Продолжить</button> '+delIc;
   else if(b==="waiting") act='<button class="btn sm pri" data-give="'+nm+'" style="padding:7px 16px">Выдать</button> '+delIc;
-  else if(b==="problem") act='<button class="btn sm pri" data-give="'+nm+'" style="padding:7px 14px">Заменить</button> '+retryIc+stopIc+delIc;
+  else if(b==="problem") act='<button class="btn sm pri" data-give="'+nm+'" style="padding:7px 14px">Заменить</button> '+doneIc+retryIc+stopIc+delIc;
   else if(b==="progress") act='<button class="btn sm" data-give="'+nm+'" style="padding:7px 14px">Заменить</button> '+stopIc+delIc;
   // выдан: одна понятная кнопка копирования с выбором, что именно копируем.
   // Выключенный ✕ не рисуем совсем — мёртвый контрол только шумит.
@@ -499,7 +501,7 @@ function detRow(a){
   // текст только шумит), у остальных — кликабельная ссылка
   const fassign=(b==="ready")?''
     :'<span class="lnk fassign" data-assign="'+esc(a.name)+'" style="font-size:11px">'+fLabel+'</span>';
-  return '<div class="drow" style="display:grid;grid-template-columns:minmax(168px,1fr) 0.45fr minmax(0,3fr) 230px;gap:14px;align-items:start;padding:14px 24px;border-bottom:1px solid var(--line2)">'+
+  return '<div class="drow" style="display:grid;grid-template-columns:minmax(168px,1fr) 0.45fr minmax(0,2.85fr) 240px;gap:14px;align-items:start;padding:14px 24px;border-bottom:1px solid var(--line2)">'+
     '<div style="min-width:0;display:flex;gap:10px;align-items:flex-start">'+selbox+'<div style="min-width:0">'+
       '<div style="display:flex;align-items:center;gap:6px;min-width:0"><span class="lnk" data-log="'+esc(a.name)+'" title="Открыть лог аккаунта" style="flex:1 1 auto;min-width:0;font-size:13px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer">'+esc(a.name)+'</span>'+
         '<button class="npcopy" data-nm="'+nm+'" title="Скопировать имя + прокси" style="flex:none;border:none;background:transparent;cursor:pointer;color:var(--faint);font-size:13px;line-height:1;padding:2px">⧉</button></div>'+
@@ -625,7 +627,15 @@ async function doStop(name){ if(!await confirmModal({danger:true,title:"Оста
   try{ const r=await api("/api/pause",{method:"POST",body:JSON.stringify({names:[name]})}); toast(r.paused.length?"Остановлен":"Уже завершён — останавливать нечего"); refresh(); }catch(e){ toast(e.message); } }
 async function doDel(name){ if(!await confirmModal({danger:true,icon:"🗑",title:"Удалить аккаунт из заявки?",okText:"Удалить",message:"«"+esc(name)+"» будет снят с доски заявки (аккаунт и профиль остаются в «Аккаунтах»)."})) return;
   try{ const r=await api("/api/request/delete",{method:"POST",body:JSON.stringify({names:[name]})}); toast((r.deleted.length+r.cancelled.length)?"Удалён из заявки":"Не удалось"); refresh(); }catch(e){ toast(e.message); } }
-const ROWACT={retry:doRetry, stop:doStop, del:doDel};
+// «Готово вручную» — оператор сам довёл вход (капча, код из SMS): строка встаёт в
+// общий ряд, а не остаётся в проблемах, и заявитель получает «замена готова».
+async function doDone(name){
+  if(!await confirmModal({icon:"✓",title:"Отметить готовым?",okText:"Готово",
+    message:"«"+esc(name)+"» будет считаться выполненным, как после успешного входа. Заявитель получит уведомление «замена готова». Так помечают аккаунт, в который вошли вручную."})) return;
+  try{ const r=await api("/api/done",{method:"POST",body:JSON.stringify({names:[name]})});
+    toast(r.done.length?"Отмечен готовым":"Уже готов"); refresh(); }catch(e){ toast(e.message); }
+}
+const ROWACT={retry:doRetry, stop:doStop, del:doDel, done:doDone};
 function wireDetRows(box){
   box.querySelectorAll("[data-give]").forEach(b=>b.onclick=async()=>{ const inp=document.querySelector('.cr[data-name="'+cssq(b.dataset.give)+'"]');
     const cr=inp&&parseCred(inp.value); if(!cr) return toast("Впишите логин:пароль"); b.disabled=true; try{ await issueItems([{name:b.dataset.give,login:cr.login,password:cr.password}]); } finally { b.disabled=false; } });

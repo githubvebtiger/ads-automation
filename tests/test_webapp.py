@@ -1315,3 +1315,41 @@ def test_issuer_still_sees_drafts_and_proxy(client):
         db.set_proxy(c, "acc", "1.2.3.4:8000:u:p")
     item = client.get("/api/board", headers=_hdr({"id": 777})).json()["items"][0]
     assert item["password"] == "draft" and item["proxy"] == "1.2.3.4:8000:u:p"
+
+
+def test_done_marks_problem_account_as_ready(client):
+    """«Готово вручную»: аккаунт из проблем встаёт в общий ряд, как после входа."""
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        db.request_replacement(c, "acc-p", requested_by="@i", requested_chat="555",
+                               reason="ban_hook")
+        db.fulfill_request(c, "acc-p", "+79990000001", "pw")     # action='replace'
+        db.set_status(c, "acc-p", "captcha")
+    r = client.post("/api/done", json={"names": ["acc-p"]}, headers=_hdr({"id": 777}))
+    assert r.json()["done"] == ["acc-p"]
+    with db.connect() as c:
+        a = db.get_account(c, "acc-p")
+        assert bot._status_class(a["status"]) == "ok"
+        assert not (a["action"] or "")        # команда снята — воркер не пересоздаст
+        # заявителю ушло «замена готова», журнал замен закрыт
+        assert any("готова" in t["text"] for t in db.take_unsent(c))
+        assert any(e["kind"] == "manual" for e in db.account_log(c, "acc-p"))
+
+
+def test_done_skips_already_ready(client):
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        db.request_replacement(c, "acc-ok", requested_chat="555", reason="ban_hook")
+        db.fulfill_request(c, "acc-ok", "+79990000002", "pw")
+        db.set_status(c, "acc-ok", "logged_in")
+    r = client.post("/api/done", json={"names": ["acc-ok", "нет-такого"]},
+                    headers=_hdr({"id": 777}))
+    assert r.json() == {"done": [], "skipped": ["acc-ok", "нет-такого"]}
+
+
+def test_done_forbidden_for_employee(client):
+    with db.connect() as c:
+        db.set_role(c, "555", "user")
+        db.request_replacement(c, "acc-x", requested_chat="555", reason="ban_hook")
+    assert client.post("/api/done", json={"names": ["acc-x"]},
+                       headers=_hdr({"id": 555})).status_code == 403
