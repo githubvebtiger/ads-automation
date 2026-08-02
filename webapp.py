@@ -355,6 +355,27 @@ def _split_name_proxy(line: str):
     return line, ""
 
 
+def _names_of(raw: str) -> list:
+    """Имена профилей из текста заявки (без прокси) — для предварительных проверок."""
+    out = []
+    for line in (raw or "").split("\n"):
+        n, _ = _split_name_proxy(line)
+        if n:
+            out.append(n)
+    return out
+
+
+def _nick_of(conn, chat: str) -> str:
+    """Ник сотрудника в антике (по нему подписаны его папки); иначе @username."""
+    return (db.get_nick(conn, str(chat)) or _default_nick(conn, str(chat)) or "").strip().lower().lstrip("@")
+
+
+def _folder_is_mine(folder: str, nick: str) -> bool:
+    """Папка принадлежит этому сотруднику? Сравнение как в api_employee_all_profiles:
+    имя папки содержит его ник («Рилликс 4» ↔ ник «рилликс»)."""
+    return bool(nick and folder and nick in folder.strip().lower())
+
+
 @app.post("/api/request")
 def api_request(body: RequestBody, u: dict = Depends(require("admin", "issuer", "user"))):
     """Создать заявки на замену. Каждая строка: `имя_профиля [прокси]` — прокси
@@ -369,6 +390,8 @@ def api_request(body: RequestBody, u: dict = Depends(require("admin", "issuer", 
         target = ""
     created, seen, names_made, foreign = 0, set(), [], []
     ticket = db.new_ticket()        # одна заявка = один id, даже если её подали секунда в секунду
+    # для проверки «своей» папки: живые папки тянем ОДНИМ запросом, а не по имени
+    live_folders = _live_folders(_names_of(body.names)) if u["role"] == "user" else {}
     staff = bot._staff_ids()        # до открытия транзакции: _staff_ids сам ходит в БД
     with db.connect() as conn:
         if target:                                  # на конкретного сотрудника
@@ -377,18 +400,25 @@ def api_request(body: RequestBody, u: dict = Depends(require("admin", "issuer", 
         else:                                       # на себя
             chat = str(u["chat_id"])
             who = u["username"] or str(u["chat_id"])
+        nick = _nick_of(conn, chat) if u["role"] == "user" else ""
         for raw in (body.names or "").split("\n"):
             name, proxy = _split_name_proxy(raw)
             if not name or name in seen:
                 continue
             seen.add(name)
-            # сотрудник не может перехватить чужой аккаунт (имена профилей предсказуемы):
-            # если строка уже закреплена за другим заявителем — отказываем
+            # Сотрудник не может перехватить ЧУЖОЙ аккаунт (имена профилей
+            # предсказуемы, а после выдачи заявитель видит креды). «Свой» — это его
+            # папка: исторически все заявки подавал выдающий, и по прошлому заявителю
+            # владение определять нельзя. Папку берём из БД, а если её там нет —
+            # из живого профиля (одним запросом на всю пачку, best-effort).
             if u["role"] == "user":
                 owner = db.owner_chat(conn, name)
                 if owner and owner != chat:
-                    foreign.append(name)
-                    continue
+                    acc = db.get_account(conn, name) or {}
+                    folder = (acc.get("folder") or "").strip() or live_folders.get(name, "")
+                    if not _folder_is_mine(folder, nick):
+                        foreign.append(name)
+                        continue
             if db.request_replacement(conn, name, requested_by=who,
                                       requested_chat=chat, reason=reason, ticket=ticket):
                 created += 1
@@ -403,9 +433,11 @@ def api_request(body: RequestBody, u: dict = Depends(require("admin", "issuer", 
     if not seen:
         raise HTTPException(status_code=400, detail="Не разобрал имена профилей.")
     if foreign and not created:
-        raise HTTPException(status_code=403,
-                            detail="Эти профили закреплены за другим сотрудником: "
-                                   + ", ".join(foreign))
+        raise HTTPException(
+            status_code=403,
+            detail="Эти профили не в ваших папках: " + ", ".join(foreign)
+                   + ". Если они всё-таки ваши — попросите выдающего оформить заявку "
+                     "на вас, после этого они закрепятся за вами.")
     # Ловим опечатки в именах СРАЗУ (как превью в боте): иначе профиль не найдётся
     # только на этапе входа, часами позже. Не блокируем — Undetectable может лежать,
     # да и профиль иногда создаётся позже; просто предупреждаем.

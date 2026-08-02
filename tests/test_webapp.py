@@ -1396,3 +1396,45 @@ def test_vkid_cleared_by_empty_value(client):
                 headers=_hdr({"id": 777}))
     with db.connect() as c:
         assert db.get_account(c, "acc-c")["vk_id"] == ""
+
+
+def test_employee_may_request_account_in_own_folder(client):
+    """Исторически все заявки подавал выдающий, и по прошлому заявителю владение
+    определять нельзя. Свой аккаунт = аккаунт в СВОЕЙ папке (папка подписана ником)."""
+    with db.connect() as c:
+        db.set_role(c, "555", "user")
+        db.set_nick(c, "555", "Рилликс")
+        # заявку когда-то подал выдающий — аккаунт числится за ним
+        db.request_replacement(c, "8.4.1 Иван", requested_by="@issuer", requested_chat="777",
+                               reason="ban_hook")
+        db.set_folder(c, "8.4.1 Иван", "Рилликс 4")
+    r = client.post("/api/request", json={"names": "8.4.1 Иван", "reason": "ban_hook"},
+                    headers=_hdr({"id": 555}))
+    assert r.status_code == 200 and r.json()["created"] == 1
+    with db.connect() as c:                       # владение переехало на сотрудника
+        assert db.get_account(c, "8.4.1 Иван")["requested_chat"] == "555"
+
+
+def test_employee_cannot_request_foreign_folder(client):
+    """Чужая папка — по-прежнему отказ: иначе сотрудник вычитает чужие креды."""
+    with db.connect() as c:
+        db.set_role(c, "555", "user")
+        db.set_nick(c, "555", "Рилликс")
+        db.request_replacement(c, "8.4.2 Пётр", requested_by="@issuer", requested_chat="777",
+                               reason="ban_hook")
+        db.set_folder(c, "8.4.2 Пётр", "Зевс 4 пачка")
+    r = client.post("/api/request", json={"names": "8.4.2 Пётр", "reason": "ban_hook"},
+                    headers=_hdr({"id": 555}))
+    assert r.status_code == 403
+    with db.connect() as c:
+        assert db.get_account(c, "8.4.2 Пётр")["requested_chat"] == "777"   # не тронут
+
+
+def test_employee_without_folder_still_blocked(client):
+    """Папка неизвестна — прежнее поведение: чужой аккаунт не отдаём."""
+    with db.connect() as c:
+        db.set_role(c, "555", "user")
+        db.set_nick(c, "555", "Рилликс")
+        db.request_replacement(c, "no-folder-acc", requested_chat="777", reason="ban_hook")
+    assert client.post("/api/request", json={"names": "no-folder-acc", "reason": "ban_hook"},
+                       headers=_hdr({"id": 555})).status_code == 403
