@@ -413,6 +413,9 @@ function drawDetBody(p,tickets){
     const rows=sel.size?items.filter(a=>sel.has(a.name)):items;
     const prows=(sel.size?items.filter(a=>sel.has(a.name)):vis).filter(a=>a.status==="paused");
     const menu=[
+    {label:"Скопировать всё ("+rows.length+")"+(sel.size?" — выбранные":""),
+     icon:"⧉", onClick:()=>{ const txt=fullLines(rows, box);
+       copyText(txt, "Скопировано строк: "+rows.length); }},
     {label:"Скопировать имя + прокси ("+rows.length+")"+(sel.size?" — выбранные":""),
      icon:"⧉", onClick:()=>copyNameProxy(rows, box)},
     ...(prows.length?[{label:"Продолжить остановленным ("+prows.length+")"+(sel.size?" — выбранные":""),
@@ -543,6 +546,20 @@ function nameProxyLines(rows, box){
 // выданным аккаунтам)
 function credLine(a){ const l=(a.login||"").trim(), p=(a.password||"").trim();
   return (l||p)?(l+":"+p):""; }
+// Полная строка об аккаунте: имя, логин:пароль, прокси, ID ВК — в этом порядке.
+// Пустые значения В СЕРЕДИНЕ оставляем пустой колонкой, чтобы в таблице ничего не
+// съезжало; хвостовые пустые отбрасываем, иначе строка кончается табами.
+function fullLines(rows, box){
+  return rows.map(a=>{
+    const pin=box&&box.querySelector('.px[data-name="'+cssq(a.name)+'"]');
+    const idin=box&&box.querySelector('.vkid[data-name="'+cssq(a.name)+'"]');
+    const cols=[a.name, credLine(a),
+      (((pin&&pin.value)||a.proxy||PXCACHE[a.name]||"")+"").trim(),
+      (((idin&&idin.value)||a.vk_id||"")+"").trim()];
+    while(cols.length>1 && !cols[cols.length-1]) cols.pop();
+    return cols.join("\t");
+  }).join("\n");
+}
 function copyText(txt, msg){
   if(!txt) return toast("Нечего копировать");
   try{ navigator.clipboard.writeText(txt); }catch(e){}
@@ -666,6 +683,8 @@ function wireDetRows(box){
     const put=(v,what)=>{ if(!v) return toast("Нечего копировать: "+what);
       try{ navigator.clipboard.writeText(v); }catch(e){} toast(what+" — скопировано"); };
     openMenu(btn, [
+      {label:"всё одной строкой", icon:"⧉",
+       onClick:()=>put(fullLines([a], box), "Имя, логин:пароль, прокси и ID")},
       {label:"логин : пароль", icon:"🔑", onClick:()=>put((a.login||"")+":"+(a.password||""), "Логин:пароль")},
       {label:"прокси", icon:"🔌", onClick:()=>put(px, "Прокси")},
       {label:"имя + прокси"+(a.vk_id?" + ID":""), icon:"⧉", onClick:()=>copyNameProxy([a], box)},
