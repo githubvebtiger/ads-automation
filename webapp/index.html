@@ -158,7 +158,7 @@ function stStyle(a){ const s=a.status||""; if(STATUS_STYLE[s]) return STATUS_STY
 // два индикатора одного и того же (в боте эмодзи остаётся: там точки нет)
 function stText(label){ return String(label||"").replace(/^[^\p{L}\d]+/u,"").trim(); }
 function stChip(a,lg){ const c=stStyle(a), live=bucket(a)==="progress"?" live":"";
-  return '<span class="chip'+(lg?" lg":"")+'" style="background:'+c.bg+';color:'+c.fg+'"><span class="dot'+live+'" style="background:'+c.dot+'"></span>'+esc(stText(a.label)||GRP[bucket(a)])+'</span>'; }
+  return '<span class="chip'+(lg?" lg":"")+'" style="background:'+c.bg+';color:'+c.fg+';max-width:100%;white-space:normal;text-align:left"><span class="dot'+live+'" style="flex:none;background:'+c.dot+'"></span>'+esc(stText(a.label)||GRP[bucket(a)])+'</span>'; }
 
 // причины замены (для формы заявки и статистики). Подпись на показ берём с сервера
 // (a.reason_label), а этот список — для выпадашки при создании заявки.
@@ -367,7 +367,7 @@ function drawDetBody(p,tickets){
       '<button class="btn pri" id="giveAll"'+(waitN?'':' disabled title="На этой вкладке нечего выдавать"')+'>Выдать всё · '+waitN+'</button>'+
       '<button class="btn" id="moreBtn" title="Ещё действия для заявки">Ещё <span style="font-size:9px;color:var(--faint)">▾</span></button>'+
     '</div></div>';
-  const headRow='<div style="display:grid;grid-template-columns:minmax(168px,1fr) 0.45fr minmax(0,2.85fr) 240px;gap:14px;padding:10px 24px;background:var(--bg);border-bottom:1px solid var(--line);font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);position:sticky;top:0;z-index:2"><div style="display:flex;align-items:center;gap:10px"><input type="checkbox" id="selall" title="Отметить все — тогда выдастся только отмеченное" style="width:15px;height:15px;cursor:pointer;accent-color:var(--accent)">аккаунт</div><div>статус</div><div style="display:flex;gap:12px;align-items:center"><div style="flex:1;min-width:0">логин : пароль</div><span style="flex:none;width:1px"></span><div style="flex:1.45;min-width:0">прокси</div></div><div></div></div>';
+  const headRow='<div style="display:grid;grid-template-columns:minmax(168px,1fr) 116px minmax(0,3.6fr) 232px;gap:14px;padding:10px 24px;background:var(--bg);border-bottom:1px solid var(--line);font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);position:sticky;top:0;z-index:2"><div style="display:flex;align-items:center;gap:10px"><input type="checkbox" id="selall" title="Отметить все — тогда выдастся только отмеченное" style="width:15px;height:15px;cursor:pointer;accent-color:var(--accent)">аккаунт</div><div>статус</div><div style="display:flex;gap:12px;align-items:center"><div style="flex:1;min-width:0">логин : пароль</div><span style="flex:none;width:1px"></span><div style="flex:1.3;min-width:0">прокси</div><div style="flex:0.5;min-width:0">id вк</div></div><div></div></div>';
   let body="", lastG=null;
   vis.forEach(a=>{ const g=bucket(a);
     if(g!==lastG){ body+='<div style="padding:8px 24px;background:var(--soft);font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:#9b9797;border-bottom:1px solid var(--accent-bg)">'+GRP[g]+'</div>'; lastG=g; }
@@ -472,19 +472,29 @@ function detRow(a){
   }
   // разделитель между «логин:пароль» и «прокси» — иначе две моно-строки сливаются
   // в одну кашу (в шапке они разведены точкой, в строке разделения не было)
-  const divider=editable?'':'<span style="flex:none;width:1px;align-self:stretch;background:var(--line);margin:2px 0"></span>';
+  // всегда в разметке (иначе колонки строк с полями и без них не совпадают),
+  // но виден только там, где поля не разделены рамками
+  const divider='<span style="flex:none;width:1px;align-self:stretch;background:'+(editable?'transparent':'var(--line)')+';margin:2px 0"></span>';
   // ID страницы VK. Кладём во ВТОРУЮ строку ячейки (туда же, где подпись про прокси):
   // первая строка тогда не сужается, и «логин:пароль» с прокси по-прежнему целиком.
+  // ID ВК — своя колонка ПОСЛЕ прокси, в той же строке: он относится к аккаунту,
+  // а не к кредам, и под «логин:пароль» читался как их продолжение.
   const vkid=(a.vk_id||"");
   const idCell=editable
-    ? '<input class="f vkid" data-name="'+esc(a.name)+'" value="'+esc(vkid)+'" placeholder="ID ВК" style="width:100%;padding:4px 8px;font-family:var(--mono);font-size:11px;border-color:var(--line);color:'+(vkid?"inherit":"#6b6b76")+'">'
-    : (vkid?'<span class="mono" style="font-size:11px;color:var(--muted)">ID '+esc(vkid)+'</span>':'');
-  const secondLine=(idCell||pxNote)
-    ? '<div style="display:flex;gap:12px;margin-top:4px;align-items:center"><div style="flex:1;min-width:0">'+idCell+'</div>'+
-      '<div style="flex:1.45;min-width:0;font-size:10.5px">'+(pxNote||"")+'</div></div>'
+    ? '<input class="f vkid" data-name="'+esc(a.name)+'" value="'+esc(vkid)+'" placeholder="ID ВК" style="width:100%;padding:8px 10px;font-family:var(--mono);font-size:12px;border-color:var(--line);color:'+(vkid?"inherit":"#6b6b76")+'">'
+    : (vkid?'<span class="mono" title="'+esc(vkid)+'" style="display:block;font-size:12px;color:#a0a0aa;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(vkid)+'</span>'
+          :'<span style="color:var(--faint)">—</span>');
+  // вторая строка остаётся только под подпись о прокси — она привязана к своему полю
+  const secondLine=pxNote
+    ? '<div style="display:flex;gap:12px;margin-top:3px"><div style="flex:1;min-width:0"></div>'+
+      '<div style="flex:1.3;min-width:0;font-size:10.5px">'+pxNote+'</div>'+
+      '<div style="flex:0.5;min-width:0"></div></div>'
     : '';
   const credCell='<div style="min-width:0">'+
-    '<div style="display:flex;gap:12px;align-items:center"><div style="flex:1;min-width:0">'+cred+'</div>'+divider+'<div style="flex:1.45;min-width:0">'+pxInput+'</div></div>'+
+    '<div style="display:flex;gap:12px;align-items:center">'+
+      '<div style="flex:1;min-width:0">'+cred+'</div>'+divider+
+      '<div style="flex:1.3;min-width:0">'+pxInput+'</div>'+
+      '<div style="flex:0.5;min-width:0">'+idCell+'</div></div>'+
     secondLine+
     '</div>';
   const paused=a.status==="paused", nm=esc(a.name);
@@ -499,10 +509,10 @@ function detRow(a){
   // вошли руками (капча/код) → строка встаёт в общий ряд, а не висит в проблемах
   const doneIc=iconAct(nm,"done","✓","Отметить готовым — вход сделан вручную");
   let act="";
-  if(paused) act='<button class="btn sm pri" data-give="'+nm+'" title="Пересоздать профиль" style="padding:7px 14px">Заменить</button> <button class="btn sm" data-resume="'+nm+'" title="Вернуть в очередь на вход">Продолжить</button> '+delIc;
+  if(paused) act='<button class="btn sm pri" data-give="'+nm+'" title="Пересоздать профиль" style="padding:7px 11px">Заменить</button> <button class="btn sm" data-resume="'+nm+'" title="Вернуть в очередь на вход">Продолжить</button> '+delIc;
   else if(b==="waiting") act='<button class="btn sm pri" data-give="'+nm+'" style="padding:7px 16px">Выдать</button> '+delIc;
-  else if(b==="problem") act='<button class="btn sm pri" data-give="'+nm+'" style="padding:7px 14px">Заменить</button> '+doneIc+retryIc+stopIc+delIc;
-  else if(b==="progress") act='<button class="btn sm" data-give="'+nm+'" style="padding:7px 14px">Заменить</button> '+stopIc+delIc;
+  else if(b==="problem") act='<button class="btn sm pri" data-give="'+nm+'" style="padding:7px 11px">Заменить</button> '+doneIc+retryIc+stopIc+delIc;
+  else if(b==="progress") act='<button class="btn sm" data-give="'+nm+'" style="padding:7px 11px">Заменить</button> '+stopIc+delIc;
   // выдан: одна понятная кнопка копирования с выбором, что именно копируем.
   // Выключенный ✕ не рисуем совсем — мёртвый контрол только шумит.
   else if(b==="ready") act='<button class="btn sm" data-copymenu="'+nm+'" title="Скопировать данные аккаунта" style="padding:7px 12px">Копировать <span style="font-size:9px;color:var(--faint)">▾</span></button>';
@@ -515,7 +525,7 @@ function detRow(a){
   // текст только шумит), у остальных — кликабельная ссылка
   const fassign=(b==="ready")?''
     :'<span class="lnk fassign" data-assign="'+esc(a.name)+'" style="font-size:11px">'+fLabel+'</span>';
-  return '<div class="drow" style="display:grid;grid-template-columns:minmax(168px,1fr) 0.45fr minmax(0,2.85fr) 240px;gap:14px;align-items:start;padding:14px 24px;border-bottom:1px solid var(--line2)">'+
+  return '<div class="drow" style="display:grid;grid-template-columns:minmax(168px,1fr) 116px minmax(0,3.6fr) 232px;gap:14px;align-items:start;padding:14px 24px;border-bottom:1px solid var(--line2)">'+
     '<div style="min-width:0;display:flex;gap:10px;align-items:flex-start">'+selbox+'<div style="min-width:0">'+
       '<div style="display:flex;align-items:center;gap:6px;min-width:0"><span class="lnk" data-log="'+esc(a.name)+'" title="Открыть лог аккаунта" style="flex:1 1 auto;min-width:0;font-size:13px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer">'+esc(a.name)+'</span>'+
         '<button class="npcopy" data-nm="'+nm+'" title="Скопировать имя + прокси" style="flex:none;border:none;background:transparent;cursor:pointer;color:var(--faint);font-size:13px;line-height:1;padding:2px">⧉</button></div>'+
