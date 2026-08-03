@@ -569,6 +569,10 @@ function nameProxyLines(rows, box){
 // выданным аккаунтам)
 function credLine(a){ const l=(a.login||"").trim(), p=(a.password||"").trim();
   return (l||p)?(l+":"+p):""; }
+// то же для БУФЕРА: номер без ведущего «+» (в VK его вводят без плюса).
+// На экране плюс оставляем — так номер читается привычнее.
+function credCopy(a){ const l=(a.login||"").trim().replace(/^\+/,""), p=(a.password||"").trim();
+  return (l||p)?(l+":"+p):""; }
 // Полная строка об аккаунте: имя, логин:пароль, прокси, ID ВК — в этом порядке.
 // Пустые значения В СЕРЕДИНЕ оставляем пустой колонкой, чтобы в таблице ничего не
 // съезжало; хвостовые пустые отбрасываем, иначе строка кончается табами.
@@ -576,7 +580,7 @@ function fullLines(rows, box){
   return rows.map(a=>{
     const pin=box&&box.querySelector('.px[data-name="'+cssq(a.name)+'"]');
     const idin=box&&box.querySelector('.vkid[data-name="'+cssq(a.name)+'"]');
-    const cols=[a.name, credLine(a),
+    const cols=[a.name, credCopy(a),
       (((pin&&pin.value)||a.proxy||PXCACHE[a.name]||"")+"").trim(),
       (((idin&&idin.value)||a.vk_id||"")+"").trim()];
     while(cols.length>1 && !cols[cols.length-1]) cols.pop();
@@ -708,7 +712,7 @@ function wireDetRows(box){
     openMenu(btn, [
       {label:"всё одной строкой", icon:"⧉",
        onClick:()=>put(fullLines([a], box), "Имя, логин:пароль, прокси и ID")},
-      {label:"логин : пароль", icon:"🔑", onClick:()=>put((a.login||"")+":"+(a.password||""), "Логин:пароль")},
+      {label:"логин : пароль", icon:"🔑", onClick:()=>put(credCopy(a), "Логин:пароль")},
       {label:"прокси", icon:"🔌", onClick:()=>put(px, "Прокси")},
       {label:"имя + прокси"+(a.vk_id?" + ID":""), icon:"⧉", onClick:()=>copyNameProxy([a], box)},
       ...(a.vk_id?[{label:"ID ВК", icon:"🆔", onClick:()=>put(a.vk_id, "ID ВК")}]:[]),
@@ -1255,9 +1259,9 @@ async function drawMyRequests(){
     // сервер не отдаёт) — показываем их и даём скопировать: строкой и всей пачкой.
     const withCreds=t.items.filter(a=>a.login||a.password);
     const rows=t.items.map(a=>{
-      const cr=credLine(a), vid=(a.vk_id||"").trim();
+      const cr=credLine(a), crc=credCopy(a), vid=(a.vk_id||"").trim();
       // копируем в том же порядке, что и «всё»: креды, потом id ВК
-      const cp=vid?(cr+"\t"+vid):cr;
+      const cp=vid?(crc+"\t"+vid):crc;
       // плашка кредов: значение и копирование — ОДИН элемент во всю ширину.
       // Раньше это был текст плюс кнопка сбоку: ширина текста у всех разная,
       // кнопки вставали лесенкой, и строка читалась как случайный набор.
@@ -1302,7 +1306,7 @@ async function drawMyRequests(){
     const t=tickets[+b.dataset.cpall]; if(!t) return;
     // «имя⇥логин:пароль» построчно — так вставляется в таблицу двумя колонками
     const lines=t.items.filter(a=>a.login||a.password)
-      .map(a=>[a.name, credLine(a), (a.vk_id||"").trim()].filter((v,i)=>i<2||v).join("\t"));
+      .map(a=>[a.name, credCopy(a), (a.vk_id||"").trim()].filter((v,i)=>i<2||v).join("\t"));
     copyText(lines.join("\n"), "Скопировано аккаунтов: "+lines.length); });
   const sc=box.querySelector("#myscope");
   if(sc) sc.onclick=()=>{ MYSCOPE=(MYSCOPE==="open"?"all":"open"); MYLIMIT=50; drawMyRequests(); };
