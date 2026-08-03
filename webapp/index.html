@@ -670,14 +670,28 @@ function openMenu(anchor, items){
   document.querySelectorAll(".menu-pop").forEach(m=>m.remove());
   const r=anchor.getBoundingClientRect();
   const m=document.createElement("div"); m.className="menu-pop";
-  m.style.cssText="position:fixed;top:"+(r.bottom+6)+"px;right:"+Math.max(8,window.innerWidth-r.right)+"px;background:#fff;border:1px solid var(--line);border-radius:11px;box-shadow:0 10px 30px rgba(20,20,40,.14);z-index:70;min-width:210px;padding:5px";
+  // позицию ставим ПОСЛЕ вставки — нужны реальные размеры меню (см. place())
+  m.style.cssText="position:fixed;left:0;top:0;visibility:hidden;background:#fff;border:1px solid var(--line);border-radius:11px;box-shadow:0 10px 30px rgba(20,20,40,.14);z-index:70;min-width:210px;padding:5px";
   m.innerHTML=items.map((it,i)=>'<div data-mi="'+i+'" style="padding:9px 11px;border-radius:8px;cursor:pointer;font-size:13.5px;font-weight:500;color:'+(it.danger?"#c23b3b":"var(--text)")+';display:flex;align-items:center;gap:10px"><span style="width:18px;text-align:center">'+(it.icon||"")+'</span>'+esc(it.label)+'</div>').join("");
   const close=()=>{ m.remove(); document.removeEventListener("click",onDoc,true); document.removeEventListener("keydown",onKey); };
   const onDoc=e=>{ if(!m.contains(e.target)&&e.target!==anchor) close(); };
   const onKey=e=>{ if(e.key==="Escape") close(); };
   m.querySelectorAll("[data-mi]").forEach(el=>{ el.onmouseenter=()=>el.style.background="var(--soft)"; el.onmouseleave=()=>el.style.background=""; el.onclick=()=>{ close(); items[+el.dataset.mi].onClick(); }; });
   document.body.appendChild(m);
+  place();
   setTimeout(()=>{ document.addEventListener("click",onDoc,true); document.addEventListener("keydown",onKey); },0);
+  function place(){
+    const w=m.offsetWidth, h=m.offsetHeight, W=window.innerWidth, H=window.innerHeight, pad=8;
+    // по горизонтали: как раньше — правые края вровень; не влезло влево → по левому краю кнопки
+    let left=r.right-w;
+    if(left<pad) left=r.left;
+    left=Math.max(pad, Math.min(left, W-w-pad));
+    // по вертикали: вниз, а если упирается в низ окна — вверх от кнопки
+    let top=r.bottom+6;
+    if(top+h>H-pad) top=r.top-h-6;
+    top=Math.max(pad, Math.min(top, H-h-pad));
+    m.style.left=left+"px"; m.style.top=top+"px"; m.style.visibility="visible";
+  }
 }
 async function issueItems(items){
   const n=items.length;
