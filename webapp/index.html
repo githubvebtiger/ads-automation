@@ -230,7 +230,13 @@ function shell(inner){
     '</aside>';
   document.getElementById("root").innerHTML='<div style="display:flex;height:100vh;overflow:hidden">'+rail+'<main style="flex:1;display:flex;flex-direction:column;overflow:hidden;min-width:0">'+inner+'</main></div>';
   document.querySelectorAll("[data-sec]").forEach(e=>e.onclick=()=>{ SECTION=e.dataset.sec; go(); });
-  const av=document.getElementById("meAvatar"); if(av&&!(tg&&tg.initData)) av.onclick=async()=>{ if(await confirmModal({title:"Выйти?",okText:"Выйти",message:"Завершить сессию в панели?"})) location.href="/auth/logout"; };
+  const av=document.getElementById("meAvatar");
+  if(av) av.onclick=()=>openMenu(av, [
+    {label:"Как видит сотрудник", icon:"👁", onClick:()=>{ DEMO=true; userHome(); }},
+    ...((tg&&tg.initData)?[]:[{label:"Выйти", icon:"⎋", danger:true, onClick:async()=>{
+      if(await confirmModal({title:"Выйти?",okText:"Выйти",message:"Завершить сессию в панели?"}))
+        location.href="/auth/logout"; }}]),
+  ]);
 }
 function meLabel(){ return ME.name?ME.name:(ME.username?"@"+ME.username:"id "+ME.chat_id); }
 
@@ -1172,6 +1178,39 @@ async function showLogin(){ let cfg={}; try{ cfg=await (await fetch("/api/config
   if(!cfg.bot_username){ root.innerHTML='<div class="empty">Вход не настроен. Сообщите администратору.</div>'; return; }
   root.innerHTML='<div style="max-width:360px;margin:12vh auto 0;padding:0 16px"><div style="background:#fff;border:1px solid var(--line);border-radius:16px;text-align:center;padding:30px 24px"><div style="width:46px;height:46px;border-radius:13px;background:var(--accent);margin:0 auto 16px"></div><div style="font-weight:700;font-size:18px;margin-bottom:6px">Замены аккаунтов</div><div style="color:var(--muted);margin-bottom:20px;font-size:13.5px">Вход — через бота. Откройте и нажмите «Открыть сайт».</div><a class="btn pri" href="https://t.me/'+esc(cfg.bot_username)+'" target="_blank" rel="noopener" style="width:100%;justify-content:center">Открыть бота @'+esc(cfg.bot_username)+'</a></div></div>'; }
 // --- КАБИНЕТ СОТРУДНИКА (роль user): форма заявки + свои заявки со статусом --------
+// --- ДЕМО: «как видит сотрудник» ------------------------------------------------
+// Включается только у выдающего/админа. Кабинет рисуется настоящим кодом, но данные
+// берутся отсюда, а отправка заявки не уходит на сервер — посмотреть можно, сломать нечего.
+let DEMO=false;
+const DEMO_TICKET="demo-1", DEMO_TICKET2="demo-2";
+let DEMO_BOARD={
+  counts:{waiting:1,progress:2,problem:1,ready:1,cancelled:0,total:5},
+  has_more:false, scope:"open",
+  items:[
+    {name:"1.4.1 Кирилл Олегович", status:"created", label:"⏳ в очереди на вход", cls:"wait",
+     ticket:DEMO_TICKET, requested_at:"2026-08-02T09:00:00+00:00", reason:"ban_hook", reason_label:"Бан за хук",
+     login:"+79001110022", password:"Pw!7xQ", vk_id:"id556677", updated_at:"2026-08-02T09:05:00+00:00"},
+    {name:"1.4.2 Кирилл Игоревич", status:"created", label:"⏳ в очереди на вход", cls:"wait",
+     ticket:DEMO_TICKET, requested_at:"2026-08-02T09:00:00+00:00", reason:"ban_hook", reason_label:"Бан за хук",
+     login:"+79001110033", password:"Zz2@wR9", vk_id:"", updated_at:"2026-08-02T09:05:00+00:00"},
+    {name:"1.4.3 Кирилл Степанович", status:"requested", label:"⏳ ждёт выдачи", cls:"wait",
+     ticket:DEMO_TICKET, requested_at:"2026-08-02T09:00:00+00:00", reason:"ban_hook", reason_label:"Бан за хук",
+     updated_at:"2026-08-02T09:00:00+00:00"},
+    {name:"9.3.1 Андрей Никитич", status:"logged_in", label:"✅ готов", cls:"ok",
+     ticket:DEMO_TICKET2, requested_at:"2026-08-01T12:00:00+00:00", reason:"suspicious",
+     reason_label:"Подозрительная активность",
+     login:"+79004445566", password:"Kd8#nQ2", vk_id:"889900", updated_at:"2026-08-01T12:40:00+00:00"},
+    {name:"9.3.2 Андрей Захарович", status:"captcha", label:"🧩 капча", cls:"problem",
+     ticket:DEMO_TICKET2, requested_at:"2026-08-01T12:00:00+00:00", reason:"suspicious",
+     reason_label:"Подозрительная активность", updated_at:"2026-08-01T12:30:00+00:00"}
+  ]};
+function demoBanner(){
+  return '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 14px;margin-bottom:14px;'+
+    'background:#f7efdc;border:1px solid #e8dcbb;border-radius:10px;font-size:12.5px;color:#7a6a3a">'+
+    '<b style="font-weight:700">Демо</b><span>так кабинет выглядит у сотрудника. Данные вымышленные, '+
+    'ничего не сохраняется.</span>'+
+    '<a class="lnk" id="demoOut" style="margin-left:auto;font-weight:600">вернуться в панель</a></div>';
+}
 // Кабинет — ДВА ЭКРАНА, а не одна простыня: форма заявки подаётся редко, а список
 // растёт, и раньше он уезжал под форму — приходилось листать мимо неё каждый раз.
 // По умолчанию открыт список (основная работа: следить за статусом и забирать креды).
@@ -1182,6 +1221,7 @@ async function userHome(){
   const lbl='font-size:12.5px;font-weight:600;color:var(--sub)';   // sentence-case подпись поля (стиль Dub/Literal)
   document.getElementById("root").innerHTML=
     '<div style="max-width:560px;margin:0 auto;padding:28px 18px 64px">'+
+      (DEMO?demoBanner():'')+
       '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:18px">'+
         '<div><div style="font-size:22px;font-weight:700;letter-spacing:-.02em">Заявки на замену</div>'+
           '<div style="font-size:12.5px;color:var(--muted);margin-top:3px">'+esc(meLabel())+logout+'</div></div>'+
@@ -1206,12 +1246,25 @@ async function userHome(){
     '</div>';
   const root=document.getElementById("root");
   wireReasonPick(root);
+  const dout=root.querySelector("#demoOut");
+  if(dout) dout.onclick=()=>{ DEMO=false; history.replaceState(null,"","/"); go(); };
   root.querySelectorAll("[data-uscr]").forEach(b=>b.onclick=()=>userScreen(b.dataset.uscr));
   root.querySelector("#usend").onclick=async ev=>{
     const names=root.querySelector("#uta").value;
     if(!names.trim()) return toast("Впишите имена профилей");
     const rr=readReason(root); if(!rr.ok) return toast(rr.need?("Впишите "+rr.need):"Выберите причину замены");
     ev.target.disabled=true;
+    if(DEMO){                                       // демо: ничего не отправляем
+      const tk="demo-"+(DEMO_BOARD.items.length+1), lab=REASONS.filter(x=>x[0]===rr.reason.split(":")[0])[0];
+      const at=new Date().toISOString();
+      names.split("\n").map(x=>x.trim()).filter(Boolean).forEach(nm=>{
+        DEMO_BOARD.items.unshift({name:nm, status:"requested", label:"⏳ ждёт выдачи", cls:"wait",
+          ticket:tk, requested_at:at, updated_at:at, reason:rr.reason,
+          reason_label:(lab?lab[1]:"").replace(/^\S+\s/,"")});
+        DEMO_BOARD.counts.waiting++; DEMO_BOARD.counts.total++; });
+      root.querySelector("#uta").value="";
+      userScreen("list"); await drawMyRequests();
+      toast("Демо: заявка добавлена только на экран"); ev.target.disabled=false; return; }
     try{ const r=await api("/api/request",{method:"POST",body:JSON.stringify({names,reason:rr.reason})});
       requestResultToast(r); root.querySelector("#uta").value="";
       userScreen("list");                      // заявка ушла — сразу показываем её в списке
@@ -1233,8 +1286,10 @@ function userScreen(scr){
 let MYSCOPE="open", MYLIMIT=50;   // «Мои заявки»: показывать активные / все, сколько тянуть
 async function drawMyRequests(){
   const box=document.getElementById("mylist"); if(!box) return;
-  let d; try{ d=await api("/api/board?scope="+MYSCOPE+"&limit="+MYLIMIT); }
-  catch(e){ box.innerHTML='<div class="empty">'+esc(e.message)+'</div>'; return; }
+  let d;
+  if(DEMO){ d=DEMO_BOARD; }                       // демо: запроса на сервер нет
+  else { try{ d=await api("/api/board?scope="+MYSCOPE+"&limit="+MYLIMIT); }
+    catch(e){ box.innerHTML='<div class="empty">'+esc(e.message)+'</div>'; return; } }
   // сводка считается сервером по ВСЕМ заявкам, а список по умолчанию — только активные
   const items=d.items||[], cnt=d.counts||{}, done=(cnt.ready||0)+(cnt.cancelled||0);
   // счётчик на вкладке — то, что ещё в работе (готовое и отменённое не считаем)
@@ -1328,6 +1383,8 @@ async function init(){
   if(!ME.role){ const u=ME.username?"@"+esc(ME.username):"id "+esc(ME.chat_id);
     document.getElementById("root").innerHTML='<div class="empty"><div style="font-size:15px;font-weight:700;color:var(--text);margin-bottom:6px">Доступ ещё не выдан</div>Сообщите админу свой ник: <b>'+u+'</b>.'+(inTg?"":' <a href="/auth/logout" class="lnk">выйти</a>')+'</div>'; return; }
   if(ME.role==="user") return userHome();
+  // прямая ссылка на демо — чтобы можно было просто скинуть её выдающему
+  if(/[?&]demo=employee/.test(location.search)){ DEMO=true; return userHome(); }
   go();
 }
 init();
