@@ -569,6 +569,8 @@ function nameProxyLines(rows, box){
 // выданным аккаунтам)
 function credLine(a){ const l=(a.login||"").trim(), p=(a.password||"").trim();
   return (l||p)?(l+":"+p):""; }
+// ID для буфера: без ведущих букв «id» — в буфер нужен сам номер страницы.
+function idCopy(a){ return String((a&&a.vk_id)||"").trim().replace(/^id\s*/i,""); }
 // то же для БУФЕРА: номер без ведущего «+» (в VK его вводят без плюса).
 // На экране плюс оставляем — так номер читается привычнее.
 function credCopy(a){ const l=(a.login||"").trim().replace(/^\+/,""), p=(a.password||"").trim();
@@ -582,7 +584,7 @@ function fullLines(rows, box){
     const idin=box&&box.querySelector('.vkid[data-name="'+cssq(a.name)+'"]');
     const cols=[a.name, credCopy(a),
       (((pin&&pin.value)||a.proxy||PXCACHE[a.name]||"")+"").trim(),
-      (((idin&&idin.value)||a.vk_id||"")+"").trim()];
+      String(((idin&&idin.value)||a.vk_id||"")).trim().replace(/^id\s*/i,"")];
     while(cols.length>1 && !cols[cols.length-1]) cols.pop();
     return cols.join("\t");
   }).join("\n");
@@ -1261,7 +1263,9 @@ async function drawMyRequests(){
     const rows=t.items.map(a=>{
       const cr=credLine(a), crc=credCopy(a), vid=(a.vk_id||"").trim();
       // копируем в том же порядке, что и «всё»: креды, потом id ВК
-      const cp=vid?(crc+"\t"+vid):crc;
+      // ID через двоеточие, следом за паролем — строка вставляется целиком
+      const vidc=idCopy(a);
+      const cp=vidc?(crc+":"+vidc):crc;
       // плашка кредов: значение и копирование — ОДИН элемент во всю ширину.
       // Раньше это был текст плюс кнопка сбоку: ширина текста у всех разная,
       // кнопки вставали лесенкой, и строка читалась как случайный набор.
@@ -1306,7 +1310,8 @@ async function drawMyRequests(){
     const t=tickets[+b.dataset.cpall]; if(!t) return;
     // «имя⇥логин:пароль» построчно — так вставляется в таблицу двумя колонками
     const lines=t.items.filter(a=>a.login||a.password)
-      .map(a=>[a.name, credCopy(a), (a.vk_id||"").trim()].filter((v,i)=>i<2||v).join("\t"));
+      .map(a=>{ const v=idCopy(a);
+        return [a.name, credCopy(a)+(v?":"+v:"")].join("\t"); });
     copyText(lines.join("\n"), "Скопировано аккаунтов: "+lines.length); });
   const sc=box.querySelector("#myscope");
   if(sc) sc.onclick=()=>{ MYSCOPE=(MYSCOPE==="open"?"all":"open"); MYLIMIT=50; drawMyRequests(); };
