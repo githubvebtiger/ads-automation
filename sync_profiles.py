@@ -14,6 +14,7 @@
 """
 
 import os
+import random
 import sys
 
 import db
@@ -30,6 +31,21 @@ SAVED_SITE = os.environ.get("VK_SAVED_SITE", "https://vk.ru/")
 # Сколько раз пробуем выполнить команду (create/replace), прежде чем снять с очереди:
 # без ограничения постоянная ошибка крутится вечно каждые VK_RECREATE_INTERVAL.
 RECREATE_MAX_ATTEMPTS = int(os.environ.get("VK_RECREATE_MAX_ATTEMPTS", "5"))
+# Разрешение экрана новых профилей. Без этого поля Undetectable подбирает его сам и
+# иногда выдаёт мелкое (1280x720, 1366x768) — на таком окне ВК рисует мобильную
+# вёрстку и кнопки входа уезжают. Берём случайное из списка реальных десктопных,
+# чтобы профили не были одинаковыми. Переопределяется VK_PROFILE_SCREENS
+# (через запятую), пустая строка = не задавать (поведение как раньше).
+_SCREENS_DEFAULT = "1920x1080,1920x1080,2560x1440,2560x1440,1920x1200,1600x900"
+PROFILE_SCREENS = [s.strip() for s in
+                   os.environ.get("VK_PROFILE_SCREENS", _SCREENS_DEFAULT).split(",")
+                   if s.strip()]
+
+
+def pick_screen(screens=None, rnd=random.choice) -> str | None:
+    """Разрешение для нового профиля (None — не задавать, пусть решает Undetectable)."""
+    lst = PROFILE_SCREENS if screens is None else screens
+    return rnd(lst) if lst else None
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -64,6 +80,9 @@ def _do_create(acc, create_profile, to_cloud, get_profile, proxy_type,
     созданный профиль и не создадим дубль на следующем прогоне.
     """
     config = {"name": acc["name"], "os": "Windows", "browser": "Chrome"}
+    _screen = pick_screen()
+    if _screen:
+        config["screen"] = _screen
     if proxy_override:
         config["proxy"] = proxy_override
     elif acc.get("proxy"):

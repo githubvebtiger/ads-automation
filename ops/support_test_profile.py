@@ -17,6 +17,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import sync_profiles  # noqa: E402  (берём оттуда список разрешений — чтобы совпадало с продом)
 import undetectable  # noqa: E402
 
 for _s in (sys.stdout, sys.stderr):
@@ -53,6 +54,9 @@ def main() -> None:
 
     # ровно тот конфиг, что уходит в бой
     config = {"name": name, "os": "Windows", "browser": "Chrome"}
+    _screen = sync_profiles.pick_screen()
+    if _screen:
+        config["screen"] = _screen
     if proxy:
         config["proxy"] = f"{PROXY_TYPE}://{proxy}"
     config["accounts"] = [{"website": SAVED_SITE,

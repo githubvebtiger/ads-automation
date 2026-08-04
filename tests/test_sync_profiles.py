@@ -73,6 +73,29 @@ def test_create_sets_cloud_id_and_clears_action(conn):
     assert cloud_calls == [(["PID"], "GroupX")]              # отправлен в заданную группу
 
 
+def test_create_sets_screen_from_whitelist(conn):
+    """Разрешение задаём сами — иначе Undetectable иногда выдаёт мелкое (1280x720)."""
+    db.upsert_account(conn, acc("vk-1", action="create"), now="T1")
+    created = {}
+    sp.process_actions(
+        conn, apply=True, now="T2",
+        find_by_name=lambda name: [],
+        create_profile=lambda cfg: created.update(cfg) or "PID",
+        get_profile=lambda pid: {},
+    )
+    assert created["screen"] in sp.PROFILE_SCREENS
+    w, h = (int(x) for x in created["screen"].split("x"))
+    assert w >= 1600 and h >= 900
+
+
+def test_pick_screen_without_list_lets_undetectable_decide():
+    assert sp.pick_screen([]) is None
+
+
+def test_pick_screen_uses_given_list():
+    assert sp.pick_screen(["1920x1080"]) == "1920x1080"
+
+
 def test_create_persists_profile_id(conn):
     db.upsert_account(conn, acc("vk-1", action="create"), now="T1")
     sp.process_actions(

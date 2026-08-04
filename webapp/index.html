@@ -581,16 +581,18 @@ function idCopy(a){ return String((a&&a.vk_id)||"").trim().replace(/^id\s*/i,"")
 // На экране плюс оставляем — так номер читается привычнее.
 function credCopy(a){ const l=(a.login||"").trim().replace(/^\+/,""), p=(a.password||"").trim();
   return (l||p)?(l+":"+p):""; }
-// Полная строка об аккаунте: имя, логин:пароль, прокси, ID ВК — в этом порядке.
+// Полная строка об аккаунте: ID ВК, имя, логин:пароль, прокси — в этом порядке,
+// как колонки в таблице у выдающего. Разделитель — табуляция, поэтому каждое
+// значение встаёт в свою ячейку.
 // Пустые значения В СЕРЕДИНЕ оставляем пустой колонкой, чтобы в таблице ничего не
 // съезжало; хвостовые пустые отбрасываем, иначе строка кончается табами.
 function fullLines(rows, box){
   return rows.map(a=>{
     const pin=box&&box.querySelector('.px[data-name="'+cssq(a.name)+'"]');
     const idin=box&&box.querySelector('.vkid[data-name="'+cssq(a.name)+'"]');
-    const cols=[a.name, credCopy(a),
-      (((pin&&pin.value)||a.proxy||PXCACHE[a.name]||"")+"").trim(),
-      String(((idin&&idin.value)||a.vk_id||"")).trim().replace(/^id\s*/i,"")];
+    const cols=[String(((idin&&idin.value)||a.vk_id||"")).trim().replace(/^id\s*/i,""),
+      a.name, credCopy(a),
+      (((pin&&pin.value)||a.proxy||PXCACHE[a.name]||"")+"").trim()];
     while(cols.length>1 && !cols[cols.length-1]) cols.pop();
     return cols.join("\t");
   }).join("\n");
@@ -733,7 +735,7 @@ function wireDetRows(box){
       try{ navigator.clipboard.writeText(v); }catch(e){} toast(what+" — скопировано"); };
     openMenu(btn, [
       {label:"всё одной строкой", icon:"⧉",
-       onClick:()=>put(fullLines([a], box), "Имя, логин:пароль, прокси и ID")},
+       onClick:()=>put(fullLines([a], box), "ID, имя, логин:пароль и прокси")},
       {label:"логин : пароль", icon:"🔑", onClick:()=>put(credCopy(a), "Логин:пароль")},
       {label:"прокси", icon:"🔌", onClick:()=>put(px, "Прокси")},
       {label:"имя + прокси"+(a.vk_id?" + ID":""), icon:"⧉", onClick:()=>copyNameProxy([a], box)},
