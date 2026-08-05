@@ -110,7 +110,7 @@ import worker
 
 # Фоновый воркер (сек / параллельность).
 RECREATE_INTERVAL = int(os.environ.get("VK_RECREATE_INTERVAL", "120"))   # пересоздание профилей
-LOGIN_INTERVAL = int(os.environ.get("VK_LOGIN_INTERVAL", "60"))          # частота волн логина
+LOGIN_INTERVAL = int(os.environ.get("VK_LOGIN_INTERVAL", "30"))          # частота волн логина
 RETRY_INTERVAL = int(os.environ.get("VK_RETRY_INTERVAL", "600"))         # авто-ретрай failed/flood
 SWEEP_INTERVAL = int(os.environ.get("VK_SWEEP_INTERVAL", "600"))         # метёлка зависших профилей (0=выкл)
 NOTIFY_INTERVAL = int(os.environ.get("VK_NOTIFY_INTERVAL", "20"))        # разгребание очереди уведомлений
@@ -118,8 +118,10 @@ NOTIFY_KEEP_DAYS = int(os.environ.get("VK_NOTIFY_KEEP_DAYS", "14"))      # ск�
 # Публичный HTTPS-адрес Mini App (из Cloudflare Tunnel). Пусто = веб-интерфейс выключен.
 WEBAPP_URL = os.environ.get("VK_WEBAPP_URL", "").strip()
 # Профили независимы (свой аккаунт+прокси) — общего лимита VK нет; ограничивают
-# только время входа и RAM/CPU VPS. На «Старт» (4 ГБ) держим 1.
-LOGIN_CONCURRENCY = int(os.environ.get("VK_LOGIN_CONCURRENCY", "1"))
+# только время входа и RAM/CPU VPS: каждый параллельный вход это ещё один Chrome.
+# Значение читается ЗДЕСЬ: задача планировщика запускает `python bot.py` напрямую,
+# без ops\run-bot.ps1, поэтому правка обёртки на прод не влияет.
+LOGIN_CONCURRENCY = int(os.environ.get("VK_LOGIN_CONCURRENCY", "2"))
 # Проверять прокси при добавлении аккаунтов (мёртвые отклоняются сразу).
 CHECK_PROXY_ON_ADD = os.environ.get("VK_CHECK_PROXY_ON_ADD", "1") == "1"
 # Сколько заявок показывать кнопками «Выдать»; больше — только список + пачка.
