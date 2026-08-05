@@ -16,11 +16,18 @@ function Write-Log($msg) {
     Add-Content -Path $log -Value "$ts $msg" -Encoding utf8
 }
 
+# Tuning kept here so it ships with the code and survives a task reinstall.
+# An environment variable set on the machine still wins - we only fill the blanks.
+# Two logins at a time: the profiles are independent (own account, proxy and
+# fingerprint), so VK has no shared limit between them; the real cost is one more
+# Chrome. Raise only after checking login times in logs\bot.log.
+if (-not $env:VK_LOGIN_CONCURRENCY) { $env:VK_LOGIN_CONCURRENCY = '2' }
+
 # Prefer venv python if present, else system python.
 $py = Join-Path $root '.venv\Scripts\python.exe'
 if (-not (Test-Path $py)) { $py = 'python' }
 
-Write-Log "supervisor: start ($py)"
+Write-Log "supervisor: start ($py), login concurrency $env:VK_LOGIN_CONCURRENCY"
 while ($true) {
     Write-Log 'starting bot.py'
     & $py bot.py
