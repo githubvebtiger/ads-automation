@@ -581,6 +581,11 @@ function idCopy(a){ return String((a&&a.vk_id)||"").trim().replace(/^id\s*/i,"")
 // На экране плюс оставляем — так номер читается привычнее.
 function credCopy(a){ const l=(a.login||"").trim().replace(/^\+/,""), p=(a.password||"").trim();
   return (l||p)?(l+":"+p):""; }
+// Строка аккаунта для сотрудника: ID ВК, имя, логин:пароль — те же колонки, что у
+// выдающего, но без прокси (его сотруднику не выдают). Разделитель — табуляция:
+// каждое значение встаёт в свою ячейку таблицы. Пустой ID оставляем пустой
+// колонкой, иначе имя и креды съедут влево относительно соседних строк.
+function empLine(a){ return [idCopy(a), a.name, credCopy(a)].join("\t"); }
 // Полная строка об аккаунте: ID ВК, имя, логин:пароль, прокси — в этом порядке,
 // как колонки в таблице у выдающего. Разделитель — табуляция, поэтому каждое
 // значение встаёт в свою ячейку.
@@ -1332,18 +1337,17 @@ async function drawMyRequests(){
     // сервер не отдаёт) — показываем их и даём скопировать: строкой и всей пачкой.
     const withCreds=t.items.filter(a=>a.login||a.password);
     const rows=t.items.map(a=>{
-      const cr=credLine(a), crc=credCopy(a), vidc=idCopy(a);
-      // копируем в том же порядке, что и «всё»: креды, потом id ВК
-      // ID через двоеточие, следом за паролем — строка вставляется целиком
-      const cp=vidc?(crc+":"+vidc):crc;
+      const cr=credLine(a), vidc=idCopy(a);
+      // в буфер — колонками (ID, имя, логин:пароль), как и кнопка «вся заявка»
+      const cp=empLine(a);
       // плашка кредов: значение и копирование — ОДИН элемент во всю ширину.
       // Раньше это был текст плюс кнопка сбоку: ширина текста у всех разная,
       // кнопки вставали лесенкой, и строка читалась как случайный набор.
       const credBox=cr
         ? '<div style="display:flex;align-items:stretch;margin-top:8px;border:1px solid var(--line);border-radius:8px;background:var(--soft);overflow:hidden">'+
-            '<span class="mono" title="'+esc(cp)+'" style="flex:1;min-width:0;padding:8px 11px;font-size:12px;color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:18px">'+esc(cr)+
+            '<span class="mono" title="'+esc(cr)+(vidc?" · ID "+esc(vidc):"")+'" style="flex:1;min-width:0;padding:8px 11px;font-size:12px;color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:18px">'+esc(cr)+
               (vidc?' <span style="color:var(--faint)">· ID '+esc(vidc)+'</span>':"")+'</span>'+
-            '<button class="cpbtn" data-cpone="'+esc(cp)+'" title="'+(vidc?"Скопировать логин, пароль и ID":"Скопировать логин и пароль")+'" style="flex:none;width:36px;border:none;border-left:1px solid var(--line);background:transparent;color:var(--muted);font-size:14px;cursor:pointer">⧉</button>'+
+            '<button class="cpbtn" data-cpone="'+esc(cp)+'" title="Скопировать строкой для таблицы: ID, имя, логин:пароль" style="flex:none;width:36px;border:none;border-left:1px solid var(--line);background:transparent;color:var(--muted);font-size:14px;cursor:pointer">⧉</button>'+
           '</div>'
         : '';
       return '<div style="padding:12px 14px;border-top:1px solid var(--line2)">'+
@@ -1373,15 +1377,12 @@ async function drawMyRequests(){
   // живёт в шапке карточки, а клик по шапке сворачивает заявку
   box.querySelectorAll("[data-cpone]").forEach(b=>b.onclick=ev=>{
     ev.stopPropagation();
-    copyText(b.dataset.cpone, b.dataset.cpone.indexOf("\t")>=0
-      ? "Логин, пароль и ID скопированы" : "Логин и пароль скопированы"); });
+    copyText(b.dataset.cpone, "Скопировано — вставится колонками"); });
   box.querySelectorAll("[data-cpall]").forEach(b=>b.onclick=ev=>{
     ev.stopPropagation();
     const t=tickets[+b.dataset.cpall]; if(!t) return;
-    // «имя⇥логин:пароль» построчно — так вставляется в таблицу двумя колонками
-    const lines=t.items.filter(a=>a.login||a.password)
-      .map(a=>{ const v=idCopy(a);
-        return [a.name, credCopy(a)+(v?":"+v:"")].join("\t"); });
+    // построчно, колонками ID / имя / логин:пароль — вставляется прямо в таблицу
+    const lines=t.items.filter(a=>a.login||a.password).map(empLine);
     copyText(lines.join("\n"), "Скопировано аккаунтов: "+lines.length); });
   const sc=box.querySelector("#myscope");
   if(sc) sc.onclick=()=>{ MYSCOPE=(MYSCOPE==="open"?"all":"open"); MYLIMIT=50; drawMyRequests(); };
