@@ -6,3 +6,4 @@ gspread>=6.0,<7
 python-telegram-bot[job-queue]>=21,<23
 fastapi>=0.110,<1
 uvicorn[standard]>=0.29,<1
+python-multipart>=0.0.9,<1    # загрузка файлов сессий (multipart/form-data)

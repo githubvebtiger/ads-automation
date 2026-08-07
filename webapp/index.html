@@ -215,13 +215,16 @@ const ICON={
   employees:'<span style="width:18px;height:18px;display:inline-flex;align-items:flex-end;justify-content:center;position:relative"><span style="width:7px;height:7px;border-radius:50%;background:currentColor;position:absolute;top:0"></span><span style="width:15px;height:9px;border-radius:10px;background:currentColor"></span></span>',
   accounts:'<span style="width:18px;height:18px;display:inline-flex;flex-direction:column;justify-content:center;gap:3px"><span style="height:2px;border-radius:2px;background:currentColor"></span><span style="height:2px;border-radius:2px;background:currentColor"></span><span style="height:2px;border-radius:2px;background:currentColor"></span></span>',
   stats:'<span style="width:18px;height:18px;display:inline-flex;align-items:flex-end;gap:3px"><span style="width:3px;height:8px;border-radius:2px;background:currentColor"></span><span style="width:3px;height:15px;border-radius:2px;background:currentColor"></span><span style="width:3px;height:11px;border-radius:2px;background:currentColor"></span></span>',
-  access:'<span style="width:18px;height:18px;display:inline-flex;align-items:center;gap:2px"><span style="width:9px;height:9px;border:2px solid currentColor;border-radius:50%"></span><span style="width:7px;height:2px;border-radius:2px;background:currentColor;margin-left:-1px"></span></span>' };
+  access:'<span style="width:18px;height:18px;display:inline-flex;align-items:center;gap:2px"><span style="width:9px;height:9px;border:2px solid currentColor;border-radius:50%"></span><span style="width:7px;height:2px;border-radius:2px;background:currentColor;margin-left:-1px"></span></span>',
+  // «бумажный самолётик» — узнаваемый знак Телеграма, нарисован теми же средствами,
+  // что и остальные иконки рельсы (без внешних картинок и шрифтов)
+  tg:'<span style="width:18px;height:18px;display:inline-flex;align-items:center;justify-content:center"><span style="width:0;height:0;border-left:13px solid currentColor;border-top:5px solid transparent;border-bottom:5px solid transparent;transform:rotate(-12deg)"></span></span>' };
 function railBtn(id,title){ const on=SECTION===id;
   const style="position:relative;width:40px;height:40px;display:flex;align-items:center;justify-content:center;border-radius:10px;cursor:pointer;"+(on?"background:var(--accent-bg);color:var(--text)":"color:#8a8a94");
   const badge=(id==="employees"&&window._openTotal)?'<span style="position:absolute;top:5px;right:9px;min-width:16px;height:16px;padding:0 4px;border-radius:10px;background:var(--accent);color:#fff;font-size:10px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;border:2px solid #fff">'+window._openTotal+'</span>':"";
   return '<div data-sec="'+id+'" title="'+title+'" style="'+style+'">'+ICON[id]+badge+'</div>'; }
 function shell(inner){
-  const secs=[["employees","Сотрудники"],["accounts","Аккаунты"],["stats","Статистика"]];
+  const secs=[["employees","Сотрудники"],["accounts","Аккаунты"],["tg","Телеграм"],["stats","Статистика"]];
   if(ME.role==="admin") secs.push(["access","Доступы"]);
   const rail='<aside style="width:64px;flex:none;background:#fff;border-right:1px solid var(--line);display:flex;flex-direction:column;align-items:center;padding:22px 0">'+
     '<div style="width:34px;height:34px;border-radius:10px;background:var(--accent);display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(30,64,175,.20);margin-bottom:22px"><div style="width:15px;height:15px;border:2.5px solid #fff;border-radius:50%;border-right-color:transparent;transform:rotate(-45deg)"></div></div>'+
@@ -244,6 +247,7 @@ function go(){
   stopPoll();
   if(SECTION==="employees") return renderEmployees();
   if(SECTION==="accounts") return renderAccounts();
+  if(SECTION==="tg") return renderTg();
   if(SECTION==="stats") return renderStats();
   if(SECTION==="access") return renderAccess();
 }
@@ -1140,6 +1144,247 @@ function parseBulk(text){ const out=[]; (text||"").split(/\r?\n/).forEach(line=>
   const before=line.slice(0,ci).trim().split(/\s+/).filter(Boolean); const after=line.slice(ci+1).trim().split(/\s+/).filter(Boolean);
   if(before.length<2||!after.length) return; out.push({name:before.slice(0,-1).join(" "),login:before[before.length-1],password:after[0]}); }); return out; }
 
+// --- ЭКРАН: Телеграм ---------------------------------------------------------
+// Группы (они же пачки) слева, содержимое выбранной группы справа. Сессии создаются
+// вне сайта и приходят готовыми файлами — здесь только учёт, права и загрузка.
+let TGROUP=null, TGROUPS=[], TGQ="", TGUP=null;
+async function renderTg(){
+  shell('<div style="display:flex;height:100%;overflow:hidden"><div id="tgcol" style="width:248px;flex:none;background:#fff;border-right:1px solid var(--line);display:flex;flex-direction:column"></div><div id="tgdetail" style="flex:1;display:flex;flex-direction:column;overflow:hidden;min-width:0"></div></div>');
+  await ensureRoster();
+  await loadTgGroups();
+}
+async function loadTgGroups(){
+  try{ TGROUPS=(await api("/api/tg/groups")).items||[]; }
+  catch(e){ const d=document.getElementById("tgdetail"); if(d) d.innerHTML='<div class="empty">'+esc(e.message)+'</div>'; return; }
+  if(!TGROUP||!TGROUPS.some(g=>g.id===TGROUP)) TGROUP=TGROUPS.length?TGROUPS[0].id:null;
+  drawTgList(); drawTgDetail();
+}
+function tgRow(g){
+  const on=g.id===TGROUP;
+  const who=g.chat?esc(g.employee):'<span style="color:var(--faint)">без сотрудника</span>';
+  return '<div data-tgg="'+g.id+'" style="padding:9px 11px;border-radius:9px;cursor:pointer;'+(on?"background:var(--accent-bg)":"")+'">'+
+    '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">'+
+      '<span style="font-size:13.5px;font-weight:600">Группа '+g.number+'</span>'+
+      '<span style="font-size:11.5px;color:var(--muted)">'+g.clients+'</span></div>'+
+    '<div style="font-size:11.5px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+who+'</div></div>';
+}
+function drawTgList(){
+  const col=document.getElementById("tgcol"); if(!col) return;
+  const total=TGROUPS.reduce((a,g)=>a+g.clients,0);
+  const q=TGQ.trim().toLowerCase();
+  const list=q?TGROUPS.filter(g=>("группа "+g.number+" "+(g.employee||"")).toLowerCase().includes(q)):TGROUPS;
+  col.innerHTML='<div style="padding:20px 18px 12px"><h1 style="margin:0 0 4px;font-size:19px;font-weight:700;letter-spacing:-.02em">Телеграм</h1>'+
+    '<div style="font-size:12px;color:var(--muted);margin-bottom:13px">'+total+' '+plural(total,"аккаунт","аккаунта","аккаунтов")+' в '+TGROUPS.length+' '+plural(TGROUPS.length,"группе","группах","группах")+'</div>'+
+    searchField("tgq",TGQ,"поиск группы","","width:100%;padding:9px 13px 9px 33px")+
+    '<button class="btn pri" id="tgAdd" style="width:100%;justify-content:center;margin-top:10px"><span style="font-size:15px;line-height:1">+</span> Создать группу</button></div>'+
+    '<div style="flex:1;overflow-y:auto;padding:0 10px 16px;display:flex;flex-direction:column;gap:2px">'+
+    (list.length?list.map(tgRow).join(""):'<div class="empty" style="padding:24px 14px">Групп нет.</div>')+'</div>';
+  col.querySelector("#tgAdd").onclick=tgCreate;
+  const inp=col.querySelector("#tgq");
+  inp.oninput=()=>{ TGQ=inp.value; const c=inp.selectionStart; drawTgList(); const n=document.getElementById("tgq"); if(n){ n.focus(); n.setSelectionRange(c,c); } };
+  col.querySelectorAll("[data-tgg]").forEach(e=>e.onclick=()=>{ TGROUP=+e.dataset.tgg; TGUP=null; drawTgList(); drawTgDetail(); });
+}
+async function drawTgDetail(){
+  const box=document.getElementById("tgdetail"); if(!box) return;
+  const g=TGROUPS.find(x=>x.id===TGROUP);
+  if(!g){ box.innerHTML='<div class="empty">Создайте группу, чтобы загружать аккаунты.</div>'; return; }
+  box.innerHTML='<div class="empty">Загрузка…</div>';
+  let items=[];
+  try{ items=(await api("/api/tg/clients?group_id="+g.id)).items||[]; }
+  catch(e){ box.innerHTML='<div class="empty">'+esc(e.message)+'</div>'; return; }
+  const bad=items.filter(c=>c.status!=="ready").length;
+  box.innerHTML=
+    '<div style="padding:20px 24px 14px;border-bottom:1px solid var(--line);display:flex;align-items:flex-start;gap:14px;flex-wrap:wrap">'+
+      '<div style="min-width:0"><div style="font-size:17px;font-weight:700">Группа '+g.number+'</div>'+
+      '<div style="font-size:12.5px;color:var(--muted);margin-top:3px">'+
+        (g.chat?esc(g.employee):'<span style="color:#c23b3b">сотрудник не назначен — загрузка недоступна</span>')+
+        ' · '+items.length+' '+plural(items.length,"аккаунт","аккаунта","аккаунтов")+
+        (bad?' · <span style="color:#c23b3b">'+bad+' с проблемой</span>':"")+'</div></div>'+
+      '<div style="margin-left:auto;display:flex;gap:8px">'+
+        '<button class="btn" id="tgAssign">'+(g.chat?"Сменить сотрудника":"Назначить сотрудника")+'</button>'+
+        '<button class="btn" id="tgDel" style="color:#c23b3b">Удалить группу</button></div></div>'+
+    '<div style="flex:1;overflow-y:auto;padding:18px 24px 24px">'+
+      (g.chat?tgDropZone():"")+
+      (items.length?('<div style="border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#fff">'+
+        items.map(tgClientRow).join("")+'</div>'):
+        '<div class="empty" style="padding:28px 14px">Аккаунтов пока нет.</div>')+
+    '</div>';
+  box.querySelector("#tgAssign").onclick=()=>tgAssign(g);
+  box.querySelector("#tgDel").onclick=()=>tgDeleteGroup(g);
+  if(g.chat) wireTgDrop(box, g);
+  box.querySelectorAll("[data-tgcode]").forEach(b=>b.onclick=()=>tgAskCode(+b.dataset.tgcode));
+  box.querySelectorAll("[data-tgdel]").forEach(b=>b.onclick=()=>tgDeleteClient(+b.dataset.tgdel, b.dataset.tgname));
+}
+function tgClientRow(c){
+  const ok=c.status==="ready";
+  const chip='<span class="chip" style="background:'+(ok?"#eaf6ee":"#fdecec")+';color:'+(ok?"#2f7d4d":"#c23b3b")+'">'+(ok?"✓ готов":"⚠ "+esc(c.error||"проблема"))+'</span>';
+  return '<div style="display:flex;align-items:center;gap:12px;padding:11px 14px;border-top:1px solid var(--line2)">'+
+    '<span class="mono" style="flex:1;min-width:0;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(c.name)+'</span>'+
+    chip+
+    '<button class="btn" data-tgcode="'+c.id+'" style="flex:none;padding:5px 11px;font-size:12px"'+(ok?"":" disabled")+'>Код</button>'+
+    '<button class="btn" data-tgdel="'+c.id+'" data-tgname="'+esc(c.name)+'" title="Удалить аккаунт" style="flex:none;padding:5px 9px;font-size:12px;color:#c23b3b">✕</button></div>';
+}
+function tgDropZone(){
+  return '<div id="tgdrop" style="border:1.5px dashed var(--line);border-radius:12px;padding:22px;text-align:center;margin-bottom:16px;background:var(--soft);cursor:pointer">'+
+    '<div style="font-size:13.5px;font-weight:600;margin-bottom:4px">Перетащите файлы сессий сюда</div>'+
+    '<div style="font-size:12px;color:var(--muted)">Пары <span class="mono">1.2.3 Имя.session</span> и <span class="mono">1.2.3 Имя.json</span>. '+
+    'Имя аккаунта берётся из имени файла — печатать ничего не нужно.</div>'+
+    '<input type="file" id="tgfiles" multiple accept=".session,.json" style="display:none">'+
+    '<div id="tgupres" style="margin-top:12px;font-size:12px;text-align:left'+(TGUP?"":";display:none")+'">'+
+      (TGUP?tgUpResult(TGUP):"")+'</div></div>';
+}
+// Итог последней загрузки: сколько легло и ЧТО не легло. Держим отдельно от разметки,
+// потому что после загрузки список групп перерисовывается и стёр бы этот блок —
+// вместе с единственным объяснением, почему часть файлов пропущена.
+function tgUpResult(d){
+  if(d.pending) return '<span style="color:var(--muted)">'+esc(d.pending)+'</span>';
+  if(d.fail) return '<span style="color:#c23b3b">'+esc(d.fail)+'</span>';
+  return '<div style="font-weight:600;color:'+(d.saved?"#2f7d4d":"var(--muted)")+'">Загружено аккаунтов: '+d.saved+'</div>'+
+    ((d.errors||[]).length?'<div style="margin-top:6px;color:#c23b3b">Пропущено: '+d.errors.length+'<br>'+
+      d.errors.map(esc).join("<br>")+'</div>':"");
+}
+function wireTgDrop(box, g){
+  const zone=box.querySelector("#tgdrop"), inp=box.querySelector("#tgfiles");
+  if(!zone||!inp) return;
+  zone.onclick=ev=>{ if(ev.target!==inp) inp.click(); };
+  inp.onchange=()=>{ if(inp.files.length) tgUpload(g, inp.files); };
+  // подсветка при переносе: без неё непонятно, попал ли курсор в зону
+  const hi=on=>{ zone.style.borderColor=on?"var(--accent)":"var(--line)"; zone.style.background=on?"var(--accent-bg)":"var(--soft)"; };
+  zone.ondragover=ev=>{ ev.preventDefault(); hi(true); };
+  zone.ondragleave=()=>hi(false);
+  zone.ondrop=ev=>{ ev.preventDefault(); hi(false); if(ev.dataTransfer.files.length) tgUpload(g, ev.dataTransfer.files); };
+}
+async function tgUpload(g, files){
+  const res=document.getElementById("tgupres");
+  const fd=new FormData();
+  fd.append("group_id", g.id);
+  for(const f of files) fd.append("files", f, f.name);
+  TGUP={pending:"Загрузка "+files.length+" "+plural(files.length,"файла","файлов","файлов")+"…"};
+  if(res){ res.style.display="block"; res.innerHTML=tgUpResult(TGUP); }
+  const h={}; if(tg&&tg.initData) h["X-Telegram-Init-Data"]=tg.initData;
+  let d;
+  try{
+    const r=await fetch("/api/tg/upload",{method:"POST",headers:h,body:fd});
+    if(!r.ok){ let m="Ошибка "+r.status; try{ m=(await r.json()).detail||m; }catch(e){} throw new Error(m); }
+    d=await r.json();
+  }catch(e){ TGUP={fail:e.message}; if(res) res.innerHTML=tgUpResult(TGUP); return; }
+  TGUP=d;
+  toast(d.saved?("Загружено: "+d.saved):"Ничего не загружено");
+  await loadTgGroups();
+}
+async function tgCreate(){
+  const num=await tgNumberModal();
+  if(num===null) return;
+  const n=parseInt(String(num).trim(),10);
+  if(!(n>0)) return toast("Номер должен быть числом больше нуля");
+  const chat=await tgPickEmployee("Кому эта группа?", true);
+  if(chat===null) return;
+  try{ await api("/api/tg/groups",{method:"POST",body:JSON.stringify({number:n, chat:chat})}); }
+  catch(e){ return toast(e.message); }
+  toast("Группа "+n+" создана");
+  await loadTgGroups();
+}
+async function tgAssign(g){
+  const chat=await tgPickEmployee("Группа "+g.number+" — кому?", true);
+  if(chat===null) return;
+  try{ await api("/api/tg/groups/"+g.id+"/assign",{method:"POST",body:JSON.stringify({chat:chat})}); }
+  catch(e){ return toast(e.message); }
+  toast("Сотрудник изменён");
+  await loadTgGroups();
+}
+async function tgDeleteGroup(g){
+  if(!await confirmModal({title:"Удалить группу "+g.number+"?", danger:true, okText:"Удалить", icon:"🗑",
+    message:"В группе "+g.clients+" "+plural(g.clients,"аккаунт","аккаунта","аккаунтов")+
+      ". Файлы уйдут в корзину на сервере, восстановить их сможет только администратор сервера."})) return;
+  try{ await api("/api/tg/groups/"+g.id,{method:"DELETE"}); }
+  catch(e){ return toast(e.message); }
+  TGROUP=null; toast("Группа удалена");
+  await loadTgGroups();
+}
+async function tgDeleteClient(id, name){
+  if(!await confirmModal({title:"Удалить аккаунт?", danger:true, okText:"Удалить", icon:"🗑",
+    message:esc(name)+" — файлы уйдут в корзину на сервере."})) return;
+  try{ await api("/api/tg/clients/"+id,{method:"DELETE"}); }
+  catch(e){ return toast(e.message); }
+  toast("Аккаунт удалён");
+  await loadTgGroups();
+}
+async function tgAskCode(id){
+  let d;
+  try{ d=await api("/api/tg/code/"+id,{method:"POST"}); }
+  catch(e){ return toast(e.message); }
+  // Заглушку показываем ЗАГЛУШКОЙ: никакого правдоподобного пятизначного числа,
+  // иначе кто-нибудь попробует им воспользоваться и потратит время впустую.
+  if(d.stub) return tgInfoModal("Скрипт ещё не подключён",
+    '<div>Кнопка и права уже работают, но настоящий код появится здесь только после '+
+    'подключения скрипта получения кода.</div>');
+  tgInfoModal("Код из Telegram",
+    '<div class="mono" style="font-size:26px;letter-spacing:.12em;color:var(--text);text-align:center;padding:10px 0">'+esc(d.code)+'</div>');
+}
+// простое окно «прочитал и закрыл» — confirmModal для этого не годится, у него две кнопки
+function tgInfoModal(title, html){
+  return new Promise(resolve=>{
+    const o=document.createElement("div"); o.className="over";
+    o.innerHTML='<div class="modal" style="width:400px"><div style="padding:22px 24px">'+
+      '<div style="font-size:16.5px;font-weight:700;margin-bottom:10px">'+esc(title)+'</div>'+
+      '<div style="font-size:13.5px;color:var(--muted);line-height:1.55">'+html+'</div></div>'+
+      '<div style="padding:14px 24px;border-top:1px solid var(--line);display:flex;justify-content:flex-end">'+
+      '<button class="btn pri" id="iok">Понятно</button></div></div>';
+    const done=()=>{ document.removeEventListener("keydown",onKey); o.remove(); resolve(); };
+    const onKey=e=>{ if(e.key==="Escape"||e.key==="Enter") done(); };
+    o.onclick=e=>{ if(e.target===o) done(); };
+    document.addEventListener("keydown",onKey);
+    document.body.appendChild(o);
+    o.querySelector("#iok").onclick=done;
+    o.querySelector("#iok").focus();
+  });
+}
+// ввод номера группы
+function tgNumberModal(){
+  return new Promise(resolve=>{
+    const o=document.createElement("div"); o.className="over";
+    o.innerHTML='<div class="modal" style="width:400px"><div style="padding:22px 24px">'+
+      '<div style="font-size:16.5px;font-weight:700;margin-bottom:10px">Новая группа</div>'+
+      '<div style="font-size:12.5px;color:var(--muted);margin-bottom:10px">Номер группы — это второе число в имени аккаунта: 1.<b>2</b>.3 Имя.</div>'+
+      '<input id="gnum" type="number" min="1" placeholder="например 2" style="width:100%;padding:10px 13px;border:1px solid var(--line);border-radius:9px;font-size:14px;font-family:inherit"></div>'+
+      '<div style="padding:14px 24px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:8px">'+
+      '<button class="btn" id="gno">Отмена</button><button class="btn pri" id="gyes">Далее</button></div></div>';
+    const done=v=>{ document.removeEventListener("keydown",onKey); o.remove(); resolve(v); };
+    const inp=()=>o.querySelector("#gnum");
+    const onKey=e=>{ if(e.key==="Escape") done(null); if(e.key==="Enter") done(inp().value); };
+    o.onclick=e=>{ if(e.target===o) done(null); };
+    document.addEventListener("keydown",onKey);
+    document.body.appendChild(o);
+    o.querySelector("#gno").onclick=()=>done(null);
+    o.querySelector("#gyes").onclick=()=>done(inp().value);
+    inp().focus();
+  });
+}
+// выбор сотрудника из ролей; allowNone — можно оставить группу ничьей
+function tgPickEmployee(title, allowNone){
+  const list=(ROSTER||[]);
+  return new Promise(resolve=>{
+    const o=document.createElement("div"); o.className="over";
+    o.innerHTML='<div class="modal" style="width:420px"><div style="padding:22px 24px">'+
+      '<div style="font-size:16.5px;font-weight:700;margin-bottom:14px">'+esc(title)+'</div>'+
+      '<div style="max-height:300px;overflow-y:auto;display:flex;flex-direction:column;gap:2px">'+
+      (allowNone?'<div data-pick="" style="padding:9px 11px;border-radius:8px;cursor:pointer;font-size:13px;color:var(--muted)">— пока без сотрудника —</div>':"")+
+      (list.length?list.map(e=>'<div data-pick="'+esc(e.chat)+'" style="padding:9px 11px;border-radius:8px;cursor:pointer;font-size:13px">'+esc(e.name)+'</div>').join(""):
+        '<div class="empty" style="padding:18px">Сотрудников нет.</div>')+
+      '</div><div style="display:flex;justify-content:flex-end;margin-top:16px"><button class="btn" id="pcancel">Отмена</button></div>'+
+      '</div></div>';
+    document.body.appendChild(o);
+    const close=v=>{ o.remove(); resolve(v); };
+    o.querySelector("#pcancel").onclick=()=>close(null);
+    o.onclick=ev=>{ if(ev.target===o) close(null); };
+    o.querySelectorAll("[data-pick]").forEach(e=>{
+      e.onmouseenter=()=>e.style.background="var(--soft)";
+      e.onmouseleave=()=>e.style.background="";
+      e.onclick=()=>close(e.dataset.pick);
+    });
+  });
+}
+
 // --- ЭКРАН: Статистика -------------------------------------------------------
 async function renderStats(){
   shell('<header style="flex:none;display:flex;align-items:center;justify-content:space-between;padding:22px 32px;border-bottom:1px solid var(--line);background:var(--bg)"><h1 style="margin:0;font-size:21px;font-weight:700;letter-spacing:-.02em">Статистика</h1></header><div id="statbody" style="flex:1;overflow-y:auto;padding:26px 32px 40px"><div class="empty">Загрузка…</div></div>');
@@ -1254,6 +1499,7 @@ async function userHome(){
         '<div class="seg" style="background:#fff;border:1px solid var(--line);width:100%">'+
           '<button data-uscr="list" class="'+(USCREEN==="list"?"on":"")+'" style="flex:1;justify-content:center">Мои заявки <span class="n" id="uscnt"></span></button>'+
           '<button data-uscr="new" class="'+(USCREEN==="new"?"on":"")+'" style="flex:1;justify-content:center">Новая заявка</button>'+
+          '<button data-uscr="tg" class="'+(USCREEN==="tg"?"on":"")+'" style="flex:1;justify-content:center">Телеграм</button>'+
         '</div>'+
       '</div>'+
       '<section id="uform" style="'+(USCREEN==="new"?"":"display:none;")+'background:#fff;border:1px solid var(--line);border-radius:16px;padding:22px">'+
@@ -1264,6 +1510,7 @@ async function userHome(){
         '<button class="btn pri" id="usend" style="width:100%;justify-content:center;margin-top:16px;padding:13px">Отправить заявку</button>'+
       '</section>'+
       '<div id="mylist"'+(USCREEN==="list"?"":' style="display:none"')+'><div class="empty">Загрузка…</div></div>'+
+      '<div id="mytg"'+(USCREEN==="tg"?"":' style="display:none"')+'><div class="empty">Загрузка…</div></div>'+
     '</div>';
   const root=document.getElementById("root");
   wireReasonPick(root);
@@ -1296,13 +1543,65 @@ async function userHome(){
 // Переключение экранов кабинета. Отдельной перерисовки не делаем: форма хранит
 // набранное, и потерять его при переключении нельзя.
 function userScreen(scr){
-  USCREEN=(scr==="new")?"new":"list";
-  const f=document.getElementById("uform"), l=document.getElementById("mylist");
-  if(f) f.style.display=(USCREEN==="new")?"":"none";
-  if(l) l.style.display=(USCREEN==="list")?"":"none";
+  USCREEN=(scr==="new"||scr==="tg")?scr:"list";
+  const pane={uform:"new", mylist:"list", mytg:"tg"};
+  Object.keys(pane).forEach(id=>{ const el=document.getElementById(id);
+    if(el) el.style.display=(USCREEN===pane[id])?"":"none"; });
   document.querySelectorAll("[data-uscr]").forEach(b=>
     b.classList.toggle("on", b.dataset.uscr===USCREEN));
+  if(USCREEN==="tg") drawMyTg();
   window.scrollTo({top:0,behavior:"smooth"});
+}
+// --- Телеграм в кабинете сотрудника ------------------------------------------
+let MYTGQ="";
+// В демо-режиме показываем вымышленную пачку: выдающий смотрит на вёрстку, а не
+// на свои настоящие группы (их у него обычно нет, и экран выглядел бы пустым).
+const DEMO_TG={groups:[{id:-1, number:4, items:[
+  {id:-11, name:"1.4.1 Кирилл Олегович", status:"ready", error:null},
+  {id:-12, name:"1.4.2 Кирилл Игоревич", status:"ready", error:null},
+  {id:-13, name:"1.4.3 Кирилл Степанович", status:"error", error:"не хватает файлов: json"}]}]};
+async function drawMyTg(){
+  const box=document.getElementById("mytg"); if(!box) return;
+  let d;
+  if(DEMO){ d=DEMO_TG; }
+  else { try{ d=await api("/api/tg/my"); }
+    catch(e){ box.innerHTML='<div class="empty">'+esc(e.message)+'</div>'; return; } }
+  const groups=d.groups||[];
+  const total=groups.reduce((a,g)=>a+(g.items||[]).length,0);
+  if(!total){ box.innerHTML='<div class="empty" style="padding:34px 16px">Телеграм-аккаунтов за вами пока нет.</div>'; return; }
+  const q=MYTGQ.trim().toLowerCase();
+  box.innerHTML=
+    '<div style="margin-bottom:12px">'+searchField("mytgq",MYTGQ,"поиск по номеру, например 1.4.1","","width:100%;padding:10px 13px 10px 33px")+'</div>'+
+    groups.map(g=>{
+      const items=(g.items||[]).filter(c=>!q||c.name.toLowerCase().includes(q));
+      if(!items.length) return "";
+      return '<section style="background:#fff;border:1px solid var(--line);border-radius:14px;overflow:hidden;margin-bottom:12px">'+
+        '<div style="padding:13px 16px;font-size:13.5px;font-weight:700">Пачка '+g.number+
+          ' <span style="font-weight:400;color:var(--muted)">· '+items.length+' '+plural(items.length,"аккаунт","аккаунта","аккаунтов")+'</span></div>'+
+        items.map(myTgRow).join("")+'</section>';
+    }).join("")||'<div class="empty" style="padding:28px 16px">Ничего не найдено.</div>';
+  const inp=box.querySelector("#mytgq");
+  if(inp) inp.oninput=()=>{ MYTGQ=inp.value; const c=inp.selectionStart; drawMyTg().then(()=>{
+    const n=document.getElementById("mytgq"); if(n){ n.focus(); n.setSelectionRange(c,c); } }); };
+  box.querySelectorAll("[data-mycode]").forEach(b=>b.onclick=()=>myTgCode(+b.dataset.mycode));
+}
+function myTgRow(c){
+  const ok=c.status==="ready";
+  return '<div style="display:flex;align-items:center;gap:10px;padding:12px 16px;border-top:1px solid var(--line2)">'+
+    '<span class="mono" style="flex:1;min-width:0;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(c.name)+'</span>'+
+    (ok?"":'<span class="chip" style="background:#fdecec;color:#c23b3b">⚠ '+esc(c.error||"проблема")+'</span>')+
+    '<button class="btn'+(ok?" pri":"")+'" data-mycode="'+c.id+'" style="flex:none;padding:7px 13px;font-size:12.5px"'+(ok?"":" disabled")+'>Запросить код</button></div>';
+}
+async function myTgCode(id){
+  if(DEMO||id<0) return tgInfoModal("Скрипт ещё не подключён",
+    '<div>Кнопка и права уже работают. Настоящий код из Telegram появится здесь после подключения скрипта.</div>');
+  let d;
+  try{ d=await api("/api/tg/code/"+id,{method:"POST"}); }
+  catch(e){ return toast(e.message); }
+  if(d.stub) return tgInfoModal("Скрипт ещё не подключён",
+    '<div>Кнопка и права уже работают. Настоящий код из Telegram появится здесь после подключения скрипта.</div>');
+  tgInfoModal("Код из Telegram",
+    '<div class="mono" style="font-size:26px;letter-spacing:.12em;color:var(--text);text-align:center;padding:10px 0">'+esc(d.code)+'</div>');
 }
 let MYSCOPE="open", MYLIMIT=50;   // «Мои заявки»: показывать активные / все, сколько тянуть
 async function drawMyRequests(){

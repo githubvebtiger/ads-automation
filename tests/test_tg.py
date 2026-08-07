@@ -1,0 +1,319 @@
+"""Телеграм-модуль: учёт групп/клиентов в БД и файлы на диске.
+
+Хранилище подменяем на временную папку — тесты не должны трогать боевое.
+"""
+
+import importlib
+import sqlite3
+
+import pytest
+
+import db
+import tg_store
+
+
+@pytest.fixture
+def conn():
+    c = sqlite3.connect(":memory:")
+    c.row_factory = sqlite3.Row
+    db.init(c)
+    yield c
+    c.close()
+
+
+@pytest.fixture
+def storage(tmp_path, monkeypatch):
+    monkeypatch.setattr(tg_store, "STORAGE", tmp_path / "storage_tg")
+    return tg_store.STORAGE
+
+
+# --- разбор наименования ------------------------------------------------------
+
+def test_parse_name_takes_group_from_second_number():
+    assert tg_store.parse_name("1.2.3 Имя клиента") == ("1.2.3 Имя клиента", 2)
+
+
+def test_parse_name_rejects_bad_format():
+    for bad in ("1.2 Имя", "1.A.3 Имя", "1.2.3", "", "просто текст"):
+        with pytest.raises(tg_store.TgStoreError):
+            tg_store.parse_name(bad)
+
+
+def test_safe_part_keeps_a_normal_name():
+    assert tg_store.safe_part("  1.2.3 Имя клиента.  ") == "1.2.3 Имя клиента"
+
+
+def test_safe_part_rejects_dangerous_characters():
+    for bad in ('Имя/x', "Имя\\x", "Имя:x", "Имя*", 'Имя"', "Имя|x", "Имя?"):
+        with pytest.raises(tg_store.TgStoreError):
+            tg_store.safe_part(bad)
+
+
+def test_safe_part_rejects_traversal():
+    for bad in ("..", ".", "  ", "///"):
+        with pytest.raises(tg_store.TgStoreError):
+            tg_store.safe_part(bad)
+
+
+def test_client_path_stays_inside_storage(storage):
+    """Имя с «..» не должно вывести запись за пределы хранилища."""
+    with pytest.raises(tg_store.TgStoreError):
+        tg_store.client_dir("55", 2, "../../etc")
+
+
+# --- группы в БД --------------------------------------------------------------
+
+def test_group_number_unique_per_employee(conn):
+    db.tg_add_group(conn, 2, "55")
+    with pytest.raises(ValueError):
+        db.tg_add_group(conn, 2, "55")
+
+
+def test_same_number_allowed_for_different_employees(conn):
+    a = db.tg_add_group(conn, 2, "55")
+    b = db.tg_add_group(conn, 2, "77")
+    assert a != b
+
+
+def test_group_can_exist_without_employee(conn):
+    gid = db.tg_add_group(conn, 3)
+    assert db.tg_get_group(conn, gid)["chat_id"] is None
+
+
+def test_assign_rejects_taken_number(conn):
+    db.tg_add_group(conn, 2, "77")
+    gid = db.tg_add_group(conn, 2, "55")
+    with pytest.raises(ValueError):
+        db.tg_assign_group(conn, gid, "77")
+
+
+def test_assign_moves_group_to_new_owner(conn):
+    gid = db.tg_add_group(conn, 2, "55")
+    assert db.tg_assign_group(conn, gid, "77")["chat_id"] == "77"
+
+
+def test_delete_group_removes_its_clients(conn):
+    gid = db.tg_add_group(conn, 2, "55")
+    db.tg_upsert_client(conn, gid, "1.2.3 Иван")
+    db.tg_delete_group(conn, gid)
+    assert db.tg_clients(conn, gid) == []
+
+
+def test_my_groups_are_filtered_by_employee(conn):
+    db.tg_add_group(conn, 2, "55")
+    db.tg_add_group(conn, 4, "77")
+    assert [g["number"] for g in db.tg_groups(conn, "55")] == [2]
+
+
+# --- файлы --------------------------------------------------------------------
+
+def test_save_files_makes_client_ready(storage):
+    status, error = tg_store.save_client_files(
+        "55", 2, "1.2.3 Иван", {"session": b"S", "json": b"{}"})
+    assert (status, error) == ("ready", "")
+    assert tg_store.session_file("55", 2, "1.2.3 Иван").read_bytes() == b"S"
+
+
+def test_missing_json_marks_error(storage):
+    status, error = tg_store.save_client_files("55", 2, "1.2.3 Иван", {"session": b"S"})
+    assert status == "error" and "json" in error
+
+
+def test_empty_file_rejected(storage):
+    with pytest.raises(tg_store.TgStoreError):
+        tg_store.save_client_files("55", 2, "1.2.3 Иван", {"session": b""})
+
+
+def test_oversized_file_rejected(storage):
+    big = b"x" * (tg_store.MAX_FILE_BYTES + 1)
+    with pytest.raises(tg_store.TgStoreError):
+        tg_store.save_client_files("55", 2, "1.2.3 Иван", {"session": big})
+
+
+def test_no_part_files_left_behind(storage):
+    tg_store.save_client_files("55", 2, "1.2.3 Иван", {"session": b"S", "json": b"{}"})
+    left = [p.name for p in tg_store.client_dir("55", 2, "1.2.3 Иван").iterdir()]
+    assert sorted(left) == ["1.2.3 Иван.json", "1.2.3 Иван.session"]
+
+
+def test_move_group_carries_the_files(storage):
+    tg_store.save_client_files("55", 2, "1.2.3 Иван", {"session": b"S", "json": b"{}"})
+    tg_store.move_group("55", "77", 2)
+    assert tg_store.session_file("77", 2, "1.2.3 Иван").is_file()
+    assert not tg_store.group_dir("55", 2).exists()
+
+
+def test_move_group_refuses_when_target_folder_exists(storage):
+    tg_store.ensure_group("55", 2)
+    tg_store.ensure_group("77", 2)
+    with pytest.raises(tg_store.TgStoreError):
+        tg_store.move_group("55", "77", 2)
+
+
+def test_move_group_without_old_folder_just_creates(storage):
+    tg_store.move_group(None, "77", 5)
+    assert tg_store.group_dir("77", 5).is_dir()
+
+
+def test_delete_group_moves_to_trash_not_oblivion(storage):
+    """Сессия это доступ к аккаунту — удаление не должно быть безвозвратным."""
+    tg_store.save_client_files("55", 2, "1.2.3 Иван", {"session": b"S", "json": b"{}"})
+    tg_store.delete_group("55", 2)
+    assert not tg_store.group_dir("55", 2).exists()
+    trash = list((tg_store.STORAGE / "_deleted").rglob("*.session"))
+    assert trash and trash[0].read_bytes() == b"S"
+
+
+def test_second_delete_does_not_clobber_the_first(storage):
+    for blob in (b"first", b"second"):
+        tg_store.save_client_files("55", 2, "1.2.3 Иван", {"session": blob, "json": b"{}"})
+        tg_store.delete_client("55", 2, "1.2.3 Иван")
+    kept = sorted(p.read_bytes() for p in (tg_store.STORAGE / "_deleted").rglob("*.session"))
+    assert kept == [b"first", b"second"]
+
+
+def test_scan_group_reports_what_is_on_disk(storage):
+    tg_store.save_client_files("55", 2, "1.2.3 Иван", {"session": b"S", "json": b"{}"})
+    tg_store.save_client_files("55", 2, "1.2.4 Пётр", {"session": b"S"})
+    scan = {c["name"]: c["status"] for c in tg_store.scan_group("55", 2)}
+    assert scan == {"1.2.3 Иван": "ready", "1.2.4 Пётр": "error"}
+
+
+# --- эндпоинты -----------------------------------------------------------------
+# Отдельный клиент: тут важны права и разбор загрузки, а не файлы сами по себе.
+
+fastapi = pytest.importorskip("fastapi")
+from fastapi.testclient import TestClient          # noqa: E402
+
+import bot                                          # noqa: E402
+import webapp                                       # noqa: E402
+import webauth                                      # noqa: E402
+
+TOKEN = "123456:TEST_TOKEN_abcDEF"
+
+
+@pytest.fixture
+def client(monkeypatch, tmp_path):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db")
+    monkeypatch.setattr(tg_store, "STORAGE", tmp_path / "storage_tg")
+    for env in ("TELEGRAM_ADMINS", "TELEGRAM_ISSUERS", "TELEGRAM_USERS"):
+        monkeypatch.delenv(env, raising=False)
+    monkeypatch.setattr(bot, "ADMINS_FILE", tmp_path / "noadm.txt")
+    monkeypatch.setattr(bot, "ISSUERS_FILE", tmp_path / "noiss.txt")
+    monkeypatch.setattr(bot, "USERS_FILE", tmp_path / "nousr.txt")
+    monkeypatch.setattr(webapp, "_bot_token", lambda: TOKEN)
+    with db.connect() as c:
+        db.set_role(c, "999", "admin")
+        db.set_role(c, "55", "user")
+        db.set_role(c, "77", "user")
+    return TestClient(webapp.app, base_url="https://testserver")
+
+
+def _hdr(chat):
+    return {"X-Telegram-Init-Data": webauth.build_init_data(TOKEN, {"id": chat})}
+
+
+def _files(*names):
+    return [("files", (n, b"BODY", "application/octet-stream")) for n in names]
+
+
+def test_employee_cannot_manage_groups(client):
+    assert client.get("/api/tg/groups", headers=_hdr(55)).status_code == 403
+    assert client.post("/api/tg/groups", json={"number": 2},
+                       headers=_hdr(55)).status_code == 403
+
+
+def test_admin_creates_group_and_assigns(client):
+    r = client.post("/api/tg/groups", json={"number": 2, "chat": "55"}, headers=_hdr(999))
+    assert r.status_code == 200
+    assert tg_store.group_dir("55", 2).is_dir()      # папка появилась сразу
+
+
+def test_group_without_employee_has_no_folder(client):
+    client.post("/api/tg/groups", json={"number": 7}, headers=_hdr(999))
+    assert not (tg_store.STORAGE / "Сотрудник None").exists()
+
+
+def test_upload_needs_an_employee(client):
+    gid = client.post("/api/tg/groups", json={"number": 2},
+                      headers=_hdr(999)).json()["id"]
+    r = client.post("/api/tg/upload", data={"group_id": gid},
+                    files=_files("1.2.3 Иван.session"), headers=_hdr(999))
+    assert r.status_code == 400 and "сотрудник" in r.json()["detail"].lower()
+
+
+def test_upload_pairs_files_by_name(client):
+    gid = client.post("/api/tg/groups", json={"number": 2, "chat": "55"},
+                      headers=_hdr(999)).json()["id"]
+    r = client.post("/api/tg/upload", data={"group_id": gid},
+                    files=_files("1.2.3 Иван.session", "1.2.3 Иван.json"),
+                    headers=_hdr(999))
+    assert r.json() == {"ok": True, "saved": 1, "errors": []}
+    items = client.get(f"/api/tg/clients?group_id={gid}", headers=_hdr(999)).json()["items"]
+    assert [(i["name"], i["status"]) for i in items] == [("1.2.3 Иван", "ready")]
+
+
+def test_upload_rejects_wrong_group_and_bad_names(client):
+    """Файл чужой группы не должен молча уехать не тому сотруднику."""
+    gid = client.post("/api/tg/groups", json={"number": 2, "chat": "55"},
+                      headers=_hdr(999)).json()["id"]
+    r = client.post("/api/tg/upload", data={"group_id": gid},
+                    files=_files("1.9.1 Чужой.session", "мусор.session", "1.2.4 Пётр.txt"),
+                    headers=_hdr(999)).json()
+    assert r["saved"] == 0 and len(r["errors"]) == 3
+    assert any("группа 9" in e for e in r["errors"])
+
+
+def test_upload_without_json_marks_problem(client):
+    gid = client.post("/api/tg/groups", json={"number": 2, "chat": "55"},
+                      headers=_hdr(999)).json()["id"]
+    r = client.post("/api/tg/upload", data={"group_id": gid},
+                    files=_files("1.2.3 Иван.session"), headers=_hdr(999)).json()
+    assert r["saved"] == 1 and any("json" in e for e in r["errors"])
+
+
+def test_employee_sees_only_own_accounts(client):
+    a = client.post("/api/tg/groups", json={"number": 2, "chat": "55"},
+                    headers=_hdr(999)).json()["id"]
+    b = client.post("/api/tg/groups", json={"number": 3, "chat": "77"},
+                    headers=_hdr(999)).json()["id"]
+    for gid, name in ((a, "1.2.3 Мой"), (b, "1.3.1 Чужой")):
+        client.post("/api/tg/upload", data={"group_id": gid},
+                    files=_files(f"{name}.session", f"{name}.json"), headers=_hdr(999))
+    mine = client.get("/api/tg/my", headers=_hdr(55)).json()["groups"]
+    assert [g["number"] for g in mine] == [2]
+    assert [c["name"] for c in mine[0]["items"]] == ["1.2.3 Мой"]
+
+
+def test_employee_cannot_ask_code_for_foreign_account(client):
+    gid = client.post("/api/tg/groups", json={"number": 3, "chat": "77"},
+                      headers=_hdr(999)).json()["id"]
+    client.post("/api/tg/upload", data={"group_id": gid},
+                files=_files("1.3.1 Чужой.session", "1.3.1 Чужой.json"), headers=_hdr(999))
+    cid = client.get(f"/api/tg/clients?group_id={gid}",
+                     headers=_hdr(999)).json()["items"][0]["id"]
+    assert client.post(f"/api/tg/code/{cid}", headers=_hdr(55)).status_code == 403
+    assert client.post(f"/api/tg/code/{cid}", headers=_hdr(77)).status_code == 200
+
+
+def test_assign_to_busy_number_leaves_db_untouched(client):
+    """При отказе БД не должна разойтись с диском."""
+    client.post("/api/tg/groups", json={"number": 2, "chat": "77"}, headers=_hdr(999))
+    gid = client.post("/api/tg/groups", json={"number": 2, "chat": "55"},
+                      headers=_hdr(999)).json()["id"]
+    r = client.post(f"/api/tg/groups/{gid}/assign", json={"chat": "77"}, headers=_hdr(999))
+    assert r.status_code == 400
+    with db.connect() as c:
+        assert db.tg_get_group(c, gid)["chat_id"] == "55"
+    assert tg_store.group_dir("55", 2).is_dir()
+
+
+def test_delete_group_clears_db_and_disk(client):
+    gid = client.post("/api/tg/groups", json={"number": 2, "chat": "55"},
+                      headers=_hdr(999)).json()["id"]
+    client.post("/api/tg/upload", data={"group_id": gid},
+                files=_files("1.2.3 Иван.session", "1.2.3 Иван.json"), headers=_hdr(999))
+    assert client.delete(f"/api/tg/groups/{gid}", headers=_hdr(999)).status_code == 200
+    assert not tg_store.group_dir("55", 2).exists()
+    with db.connect() as c:
+        assert db.tg_groups(c) == []

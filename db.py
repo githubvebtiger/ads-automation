@@ -106,6 +106,26 @@ CREATE TABLE IF NOT EXISTS notifications (
     last_error TEXT              -- последняя ошибка отправки (для разбора)
 );
 CREATE INDEX IF NOT EXISTS idx_notif_unsent ON notifications(sent_at);
+-- Телеграм-аккаунты: группы (они же пачки) и клиенты внутри них. Сами файлы
+-- (session/json) лежат на диске — здесь только учёт и принадлежность сотруднику.
+CREATE TABLE IF NOT EXISTS tg_groups (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    number     INTEGER,         -- номер группы = второе число в имени клиента
+    chat_id    TEXT,            -- сотрудник-владелец; NULL = группа пока ничья
+    created_at TEXT
+);
+-- Номер уникален В ПРЕДЕЛАХ сотрудника: у разных сотрудников группа 2 своя.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_tggroup_owner ON tg_groups(chat_id, number);
+CREATE TABLE IF NOT EXISTS tg_clients (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_id   INTEGER,
+    name       TEXT,            -- полное наименование: «1.2.3 Имя клиента»
+    status     TEXT,            -- ready | error
+    error      TEXT,            -- текст проблемы (чего не хватает)
+    created_at TEXT,
+    updated_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_tgclient_name ON tg_clients(group_id, name);
 """
 
 # Колонки notifications, добавленные позже — миграция старых БД.
@@ -920,3 +940,107 @@ def accounts_needing_login(conn) -> list[dict]:
         NEEDS_LOGIN_STATUSES,
     ).fetchall()
     return [dict(r) for r in rows]
+
+
+# --- Телеграм: группы и клиенты ----------------------------------------------
+# Файлы (session/json) живут на диске, здесь только учёт: чья группа, какие в ней
+# клиенты и всё ли у клиента на месте. Путь к файлам собирает tg_store по этим же
+# данным — из браузера путь не приходит никогда.
+
+def tg_add_group(conn, number: int, chat_id=None, now: str | None = None) -> int:
+    """Заводит группу. Вернёт id. Дубль номера у ТОГО ЖЕ сотрудника — ValueError."""
+    now = now or _now()
+    chat = str(chat_id) if chat_id not in (None, "") else None
+    if tg_find_group(conn, int(number), chat):
+        raise ValueError(f"группа {number} у этого сотрудника уже есть")
+    cur = conn.execute("INSERT INTO tg_groups(number, chat_id, created_at) VALUES(?,?,?)",
+                       (int(number), chat, now))
+    conn.commit()
+    return int(cur.lastrowid)
+
+
+def tg_find_group(conn, number: int, chat_id=None) -> dict | None:
+    """Группа с таким номером у этого сотрудника (chat_id=None — ничья группа)."""
+    chat = str(chat_id) if chat_id not in (None, "") else None
+    row = conn.execute(
+        "SELECT * FROM tg_groups WHERE number=? AND chat_id IS ?", (int(number), chat)).fetchone()
+    return dict(row) if row else None
+
+
+def tg_get_group(conn, group_id: int) -> dict | None:
+    row = conn.execute("SELECT * FROM tg_groups WHERE id=?", (int(group_id),)).fetchone()
+    return dict(row) if row else None
+
+
+def tg_groups(conn, chat_id=None) -> list[dict]:
+    """Группы: все, либо только этого сотрудника. С числом клиентов в каждой."""
+    sql = ("SELECT g.*, (SELECT COUNT(*) FROM tg_clients c WHERE c.group_id=g.id) AS clients "
+           "FROM tg_groups g")
+    args: tuple = ()
+    if chat_id not in (None, ""):
+        sql += " WHERE g.chat_id=?"
+        args = (str(chat_id),)
+    sql += " ORDER BY g.chat_id IS NULL DESC, g.number"
+    return [dict(r) for r in conn.execute(sql, args).fetchall()]
+
+
+def tg_assign_group(conn, group_id: int, chat_id, now: str | None = None) -> dict:
+    """Меняет владельца группы. Занятый номер у нового сотрудника — ValueError.
+    Файлы двигает вызывающий (tg_store): БД не знает про диск."""
+    g = tg_get_group(conn, group_id)
+    if not g:
+        raise ValueError("группа не найдена")
+    chat = str(chat_id) if chat_id not in (None, "") else None
+    if chat == g["chat_id"]:
+        return g
+    if chat is not None and tg_find_group(conn, g["number"], chat):
+        raise ValueError(f"у сотрудника уже есть группа {g['number']}")
+    conn.execute("UPDATE tg_groups SET chat_id=? WHERE id=?", (chat, int(group_id)))
+    conn.commit()
+    return tg_get_group(conn, group_id)
+
+
+def tg_delete_group(conn, group_id: int) -> None:
+    """Удаляет группу вместе с записями клиентов. Файлы удаляет вызывающий."""
+    conn.execute("DELETE FROM tg_clients WHERE group_id=?", (int(group_id),))
+    conn.execute("DELETE FROM tg_groups WHERE id=?", (int(group_id),))
+    conn.commit()
+
+
+def tg_upsert_client(conn, group_id: int, name: str, status: str = "ready",
+                     error: str = "", now: str | None = None) -> int:
+    """Заводит клиента или обновляет его состояние. Вернёт id."""
+    now = now or _now()
+    name = (name or "").strip()
+    row = conn.execute("SELECT id FROM tg_clients WHERE group_id=? AND name=?",
+                       (int(group_id), name)).fetchone()
+    if row:
+        conn.execute("UPDATE tg_clients SET status=?, error=?, updated_at=? WHERE id=?",
+                     (status, error or None, now, row["id"]))
+        conn.commit()
+        return int(row["id"])
+    cur = conn.execute(
+        "INSERT INTO tg_clients(group_id, name, status, error, created_at, updated_at) "
+        "VALUES(?,?,?,?,?,?)", (int(group_id), name, status, error or None, now, now))
+    conn.commit()
+    return int(cur.lastrowid)
+
+
+def tg_clients(conn, group_id: int) -> list[dict]:
+    return [dict(r) for r in conn.execute(
+        "SELECT * FROM tg_clients WHERE group_id=? ORDER BY name", (int(group_id),)).fetchall()]
+
+
+def tg_get_client(conn, client_id: int) -> dict | None:
+    """Клиент вместе с номером группы и её владельцем — этого хватает и для
+    проверки прав, и для сборки пути к файлам."""
+    row = conn.execute(
+        "SELECT c.*, g.number AS group_number, g.chat_id AS group_chat "
+        "FROM tg_clients c JOIN tg_groups g ON g.id=c.group_id WHERE c.id=?",
+        (int(client_id),)).fetchone()
+    return dict(row) if row else None
+
+
+def tg_delete_client(conn, client_id: int) -> None:
+    conn.execute("DELETE FROM tg_clients WHERE id=?", (int(client_id),))
+    conn.commit()

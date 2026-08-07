@@ -14,7 +14,7 @@
 import os
 import re
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -23,6 +23,7 @@ from pathlib import Path
 
 import bot
 import db
+import tg_store
 import undetectable
 import webauth
 
@@ -1247,6 +1248,186 @@ def api_roles_remove(body: RoleBody, u: dict = Depends(require("admin"))):
     applied, protected = bot._apply_role_changes([(subj, "off")], _owners())
     bot._roles_cache_clear()
     return {"applied": applied, "protected": protected}
+
+
+# --- Телеграм: группы, клиенты, файлы -----------------------------------------
+# Первый этап: сайт занимается только учётом и файлами. Сессии создаются вне сайта
+# и приходят готовыми парами session+json. Выдача кода пока заглушка — её место
+# займёт скрипт, когда интерфейс обкатается.
+
+class TgGroupBody(BaseModel):
+    number: int
+    chat: str = ""          # сотрудник; пусто = группа пока ничья
+
+
+class TgAssignBody(BaseModel):
+    chat: str = ""
+
+
+def _tg_group_view(g: dict, names: dict) -> dict:
+    chat = g.get("chat_id")
+    return {"id": g["id"], "number": g["number"], "chat": chat or "",
+            "employee": (names.get(str(chat)) or ("id " + str(chat))) if chat else "",
+            "clients": g.get("clients", 0)}
+
+
+@app.get("/api/tg/groups")
+def api_tg_groups(u: dict = Depends(require("admin", "issuer"))):
+    with db.connect() as conn:
+        names = db.list_names(conn)          # один раз на весь список, не на группу
+        return {"items": [_tg_group_view(g, names) for g in db.tg_groups(conn)]}
+
+
+@app.post("/api/tg/groups")
+def api_tg_group_add(body: TgGroupBody, u: dict = Depends(require("admin", "issuer"))):
+    if body.number < 1:
+        raise HTTPException(status_code=400, detail="Номер группы должен быть больше нуля")
+    with db.connect() as conn:
+        try:
+            gid = db.tg_add_group(conn, body.number, body.chat or None)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if body.chat:                       # папка появляется только у назначенной группы
+            tg_store.ensure_group(body.chat, body.number)
+        return {"ok": True, "id": gid}
+
+
+@app.post("/api/tg/groups/{group_id}/assign")
+def api_tg_group_assign(group_id: int, body: TgAssignBody,
+                        u: dict = Depends(require("admin", "issuer"))):
+    """Назначает или меняет сотрудника. Папку двигаем ПОСЛЕ проверки в БД: если
+    номер у нового занят, до диска дело не дойдёт."""
+    with db.connect() as conn:
+        g = db.tg_get_group(conn, group_id)
+        if not g:
+            raise HTTPException(status_code=404, detail="Группа не найдена")
+        old = g.get("chat_id")
+        new = body.chat or None
+        if str(old or "") == str(new or ""):
+            return {"ok": True, "unchanged": True}
+        try:
+            db.tg_assign_group(conn, group_id, new)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if new:
+            try:
+                tg_store.move_group(old, new, g["number"])
+            except tg_store.TgStoreError as exc:
+                db.tg_assign_group(conn, group_id, old)     # откат: БД не должна врать про диск
+                raise HTTPException(status_code=400, detail=str(exc))
+        return {"ok": True}
+
+
+@app.delete("/api/tg/groups/{group_id}")
+def api_tg_group_delete(group_id: int, u: dict = Depends(require("admin", "issuer"))):
+    with db.connect() as conn:
+        g = db.tg_get_group(conn, group_id)
+        if not g:
+            raise HTTPException(status_code=404, detail="Группа не найдена")
+        tg_store.delete_group(g.get("chat_id"), g["number"])
+        db.tg_delete_group(conn, group_id)
+        return {"ok": True}
+
+
+@app.get("/api/tg/clients")
+def api_tg_clients(group_id: int, u: dict = Depends(require("admin", "issuer"))):
+    with db.connect() as conn:
+        g = db.tg_get_group(conn, group_id)
+        if not g:
+            raise HTTPException(status_code=404, detail="Группа не найдена")
+        return {"items": db.tg_clients(conn, group_id)}
+
+
+@app.post("/api/tg/upload")
+async def api_tg_upload(group_id: int = Form(...), files: list[UploadFile] = File(...),
+                        u: dict = Depends(require("admin", "issuer"))):
+    """Загрузка готовых сессий пачкой.
+
+    Имя клиента берём ИЗ ИМЕНИ ФАЙЛА («1.2.3 Иван.session» → клиент «1.2.3 Иван»),
+    поэтому админу ничего печатать не нужно — он просто кидает сюда пары файлов.
+    Номер группы в имени обязан совпасть с номером выбранной группы: иначе аккаунт
+    уехал бы не тому сотруднику, а это молчаливая ошибка.
+    """
+    with db.connect() as conn:
+        g = db.tg_get_group(conn, group_id)
+        if not g:
+            raise HTTPException(status_code=404, detail="Группа не найдена")
+        if not g.get("chat_id"):
+            raise HTTPException(status_code=400,
+                                detail="У группы нет сотрудника — сначала назначьте")
+        picked: dict[str, dict[str, bytes]] = {}
+        errors: list[str] = []
+        for f in files:
+            fname = os.path.basename(f.filename or "")
+            stem, ext = os.path.splitext(fname)
+            kind = {tg_store.SESSION_EXT: "session", tg_store.JSON_EXT: "json"}.get(ext.lower())
+            if not kind:
+                errors.append(f"{fname}: не .session и не .json")
+                continue
+            try:
+                name, number = tg_store.parse_name(stem)
+            except tg_store.TgStoreError as exc:
+                errors.append(f"{fname}: {exc}")
+                continue
+            if number != g["number"]:
+                errors.append(f"{fname}: это группа {number}, а выбрана {g['number']}")
+                continue
+            picked.setdefault(name, {})[kind] = await f.read()
+        saved = 0
+        for name, blobs in picked.items():
+            try:
+                status, error = tg_store.save_client_files(g["chat_id"], g["number"], name, blobs)
+            except tg_store.TgStoreError as exc:
+                errors.append(f"{name}: {exc}")
+                continue
+            db.tg_upsert_client(conn, group_id, name, status, error)
+            saved += 1
+            if status != "ready":
+                errors.append(f"{name}: {error}")
+        return {"ok": True, "saved": saved, "errors": errors}
+
+
+@app.delete("/api/tg/clients/{client_id}")
+def api_tg_client_delete(client_id: int, u: dict = Depends(require("admin", "issuer"))):
+    with db.connect() as conn:
+        c = db.tg_get_client(conn, client_id)
+        if not c:
+            raise HTTPException(status_code=404, detail="Клиент не найден")
+        tg_store.delete_client(c["group_chat"], c["group_number"], c["name"])
+        db.tg_delete_client(conn, client_id)
+        return {"ok": True}
+
+
+@app.get("/api/tg/my")
+def api_tg_my(u: dict = Depends(require("admin", "issuer", "user"))):
+    """Свои группы и аккаунты — по chat_id того, кто спрашивает."""
+    with db.connect() as conn:
+        out = []
+        for g in db.tg_groups(conn, u["chat_id"]):
+            out.append({"id": g["id"], "number": g["number"],
+                        "items": db.tg_clients(conn, g["id"])})
+        return {"groups": out}
+
+
+@app.post("/api/tg/code/{client_id}")
+def api_tg_code(client_id: int, u: dict = Depends(require("admin", "issuer", "user"))):
+    """ЗАГЛУШКА: сюда встанет вызов скрипта получения кода.
+
+    Права проверяем уже сейчас — чтобы при подключении скрипта не пришлось
+    вспоминать, кому что можно: клиент отдаётся только владельцу его группы
+    (админ и выдающий видят всё).
+    """
+    with db.connect() as conn:
+        c = db.tg_get_client(conn, client_id)
+        if not c:
+            raise HTTPException(status_code=404, detail="Аккаунт не найден")
+        if u["role"] == "user" and str(c.get("group_chat") or "") != str(u["chat_id"]):
+            raise HTTPException(status_code=403, detail="Это не ваш аккаунт")
+        if c.get("status") != "ready":
+            raise HTTPException(status_code=400,
+                                detail=c.get("error") or "Файлы аккаунта не готовы")
+        return {"ok": True, "stub": True, "code": "00000",
+                "message": "Заглушка: скрипт получения кода ещё не подключён"}
 
 
 # --- статика (фронтенд Mini App) ----------------------------------------------
