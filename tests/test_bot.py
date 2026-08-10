@@ -703,15 +703,47 @@ def test_menu_has_no_test_button_without_url(monkeypatch):
     assert "🧪 Тестовая копия" not in _menu_texts(bot._menu_markup("admin"))
 
 
-def test_test_button_opens_the_test_host(monkeypatch):
+def test_menu_has_no_embedded_app_buttons(monkeypatch):
+    """Встроенного приложения (Mini App) в меню быть не должно.
+
+    Оно открывало сайт внутри Telegram, и когда подпись входа не доезжала, человек
+    попадал на заглушку «войдите через бота» — то есть обратно в бота, по кругу.
+    Вход остался один: ссылка-автологин, она несёт подпись в адресе."""
     pytest.importorskip("telegram")
     monkeypatch.setattr(bot, "WEBAPP_URL", "https://app.example.com")
     monkeypatch.setattr(bot, "TEST_WEBAPP_URL", "https://test.example.com")
-    btn = bot._menu_markup("admin").keyboard[-1][0]
-    assert btn.web_app.url == "https://test.example.com"
+    for role in ("admin", "issuer", "user"):
+        buttons = [b for row in bot._menu_markup(role).keyboard for b in row]
+        assert all(getattr(b, "web_app", None) is None for b in buttons), role
+
+
+def test_test_button_leads_to_the_command(monkeypatch):
+    """Кнопка — обычный текст: её нажатие обрабатывается как /testsite."""
+    pytest.importorskip("telegram")
+    monkeypatch.setattr(bot, "WEBAPP_URL", "https://app.example.com")
+    monkeypatch.setattr(bot, "TEST_WEBAPP_URL", "https://test.example.com")
+    assert bot._menu_markup("admin").keyboard[-1][0].text == bot.BTN_TESTSITE
 
 
 def test_test_button_absent_without_role(monkeypatch):
     pytest.importorskip("telegram")
     monkeypatch.setattr(bot, "TEST_WEBAPP_URL", "https://test.example.com")
     assert "🧪 Тестовая копия" not in _menu_texts(bot._menu_markup(None))
+
+
+def test_pressing_the_test_button_runs_the_command(monkeypatch):
+    """Кнопка бесполезна, если нажатие никуда не ведёт — проверяем маршрут."""
+    pytest.importorskip("telegram")
+    called = []
+    monkeypatch.setattr(bot, "_remember_contact", lambda *a, **k: None)
+    monkeypatch.setattr(bot, "_role", lambda *a, **k: "admin")
+
+    async def fake_cmd(update, context):
+        called.append(True)
+
+    monkeypatch.setattr(bot, "cmd_testsite", fake_cmd)
+    upd = _FakeUpdate()
+    upd.message.text = bot.BTN_TESTSITE
+    ctx = type("C", (), {"user_data": {}})()
+    asyncio.run(bot.on_text(upd, ctx))
+    assert called == [True]
