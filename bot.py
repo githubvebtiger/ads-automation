@@ -117,6 +117,10 @@ NOTIFY_INTERVAL = int(os.environ.get("VK_NOTIFY_INTERVAL", "20"))        # ра�
 NOTIFY_KEEP_DAYS = int(os.environ.get("VK_NOTIFY_KEEP_DAYS", "14"))      # сколько дней держим отправленные
 # Публичный HTTPS-адрес Mini App (из Cloudflare Tunnel). Пусто = веб-интерфейс выключен.
 WEBAPP_URL = os.environ.get("VK_WEBAPP_URL", "").strip()
+# Адрес ТЕСТОВОЙ копии сайта (второй uvicorn на другом порту за тем же Caddy).
+# Пусто = команды /testsite нет смысла показывать. Кнопку Mini App на него НЕ вешаем:
+# в меню должен быть один боевой вход, иначе люди начнут работать в копии.
+TEST_WEBAPP_URL = os.environ.get("VK_TEST_WEBAPP_URL", "").strip()
 # Профили независимы (свой аккаунт+прокси) — общего лимита VK нет; ограничивают
 # только время входа и RAM/CPU VPS: каждый параллельный вход это ещё один Chrome.
 # Значение читается ЗДЕСЬ: задача планировщика запускает `python bot.py` напрямую,
@@ -714,17 +718,22 @@ def _menu_markup(role: str | None):
     return ReplyKeyboardMarkup(rows, resize_keyboard=True)
 
 
-def _web_login_link(chat_id, username) -> str | None:
+def _web_login_link(chat_id, username, base: str | None = None) -> str | None:
     """Одноразовая ссылка-автологин на сайт: бот подписывает (chat_id, username)
     общим с веб-приложением секретом. Человек жмёт — браузер открывается уже
     залогиненным (без номера/виджета). Токен живёт недолго (проверка на стороне
-    веба, VK_WEBAPP_LINK_MAX_AGE). None, если адрес сайта не задан."""
-    if not WEBAPP_URL:
+    веба, VK_WEBAPP_LINK_MAX_AGE). None, если адрес сайта не задан.
+
+    base — другой адрес того же приложения (тестовая копия). Подпись общая, потому
+    что секрет выводится из токена бота: одна и та же ссылка подошла бы обеим
+    копиям, меняется только домен."""
+    target = (base or WEBAPP_URL or "").strip()
+    if not target:
         return None
     from urllib.parse import urlsplit, quote
     secret = webauth.session_secret(load_token(), os.environ.get("VK_WEBAPP_SECRET"))
     tok = webauth.make_session({"chat_id": int(chat_id), "username": username or None}, secret)
-    p = urlsplit(WEBAPP_URL)
+    p = urlsplit(target)
     return f"{p.scheme}://{p.netloc}/auth/tg?s={quote(tok)}"
 
 
@@ -747,6 +756,34 @@ async def cmd_site(update, context):
     kb = InlineKeyboardMarkup([[InlineKeyboardButton("🌐 Открыть сайт", url=link)]])
     await update.message.reply_text(
         "Ссылка для входа на сайт (действует 5 минут, без номера и пароля):",
+        reply_markup=kb)
+
+
+async def cmd_testsite(update, context):
+    """Ссылка на ТЕСТОВУЮ копию сайта — чтобы смотреть новое, не трогая боевое.
+
+    Отдельной командой, а не кнопкой в меню: тестовая копия живёт не всегда, и
+    случайно попавший туда человек работал бы впустую — его действия в боевую базу
+    не попадут. Поэтому вход сюда только осознанный."""
+    chat_id = update.effective_chat.id
+    username = update.effective_user.username
+    await asyncio.to_thread(_remember_contact, chat_id, username, update.effective_user.full_name)
+    role = _role(chat_id, username)
+    if not role:
+        await update.message.reply_text("Доступ не настроен — сообщите админу свой @username.")
+        return
+    if not TEST_WEBAPP_URL:
+        await update.message.reply_text(
+            "Тестовая копия не настроена (не задан VK_TEST_WEBAPP_URL).",
+            reply_markup=_menu_markup(role))
+        return
+    link = await asyncio.to_thread(_web_login_link, chat_id, username, TEST_WEBAPP_URL)
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+    kb = InlineKeyboardMarkup([[InlineKeyboardButton("🧪 Открыть тестовую копию", url=link)]])
+    await update.message.reply_text(
+        "Тестовая копия сайта (ссылка действует 5 минут).\n\n"
+        "Это отдельная база — заявки и правки отсюда в рабочую систему НЕ попадут, "
+        "а рабочие изменения не видны здесь. Копия может быть выключена.",
         reply_markup=kb)
 
 
@@ -1940,6 +1977,7 @@ def main() -> None:
     app.add_handler(CommandHandler("requests", cmd_requests))
     app.add_handler(CommandHandler("log", cmd_log))
     app.add_handler(CommandHandler("site", cmd_site))
+    app.add_handler(CommandHandler("testsite", cmd_testsite))
     app.add_handler(CallbackQueryHandler(on_callback))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
 
