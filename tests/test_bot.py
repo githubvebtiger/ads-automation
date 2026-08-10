@@ -678,3 +678,40 @@ def test_testsite_says_so_when_not_configured(monkeypatch):
 def test_testsite_refuses_without_role(monkeypatch):
     text, _ = _run_testsite(monkeypatch, "https://test.example.com", role=None)
     assert "Доступ не настроен" in text
+
+
+def _menu_texts(markup):
+    """Подписи всех кнопок меню одним списком."""
+    return [b.text for row in markup.keyboard for b in row]
+
+
+def test_menu_shows_test_copy_button_when_configured(monkeypatch):
+    pytest.importorskip("telegram")
+    monkeypatch.setattr(bot, "WEBAPP_URL", "https://app.example.com")
+    monkeypatch.setattr(bot, "TEST_WEBAPP_URL", "https://test.example.com")
+    for role in ("admin", "issuer", "user"):
+        texts = _menu_texts(bot._menu_markup(role))
+        assert "🧪 Тестовая копия" in texts, role
+        assert texts[-1] == "🧪 Тестовая копия", "кнопка внизу, чтобы не путать с боевыми"
+
+
+def test_menu_has_no_test_button_without_url(monkeypatch):
+    """Убрали переменную — кнопка исчезла. Так тестовую копию и выключают."""
+    pytest.importorskip("telegram")
+    monkeypatch.setattr(bot, "WEBAPP_URL", "https://app.example.com")
+    monkeypatch.setattr(bot, "TEST_WEBAPP_URL", "")
+    assert "🧪 Тестовая копия" not in _menu_texts(bot._menu_markup("admin"))
+
+
+def test_test_button_opens_the_test_host(monkeypatch):
+    pytest.importorskip("telegram")
+    monkeypatch.setattr(bot, "WEBAPP_URL", "https://app.example.com")
+    monkeypatch.setattr(bot, "TEST_WEBAPP_URL", "https://test.example.com")
+    btn = bot._menu_markup("admin").keyboard[-1][0]
+    assert btn.web_app.url == "https://test.example.com"
+
+
+def test_test_button_absent_without_role(monkeypatch):
+    pytest.importorskip("telegram")
+    monkeypatch.setattr(bot, "TEST_WEBAPP_URL", "https://test.example.com")
+    assert "🧪 Тестовая копия" not in _menu_texts(bot._menu_markup(None))

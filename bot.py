@@ -715,6 +715,12 @@ def _menu_markup(role: str | None):
             rows = [[KeyboardButton("🚀 Открыть приложение",
                                     web_app=WebAppInfo(url=WEBAPP_URL))]] + rows
         rows = [[BTN_SITE]] + rows
+    # Тестовая копия — отдельной кнопкой в самом низу, чтобы не путалась с боевыми.
+    # Появляется только когда задан VK_TEST_WEBAPP_URL: убрали переменную — кнопки нет.
+    # Это Mini App, а не ссылка: вход по подписи Telegram, ничего копировать не надо.
+    if TEST_WEBAPP_URL and role in ("admin", "issuer", "user"):
+        rows = rows + [[KeyboardButton("🧪 Тестовая копия",
+                                       web_app=WebAppInfo(url=TEST_WEBAPP_URL))]]
     return ReplyKeyboardMarkup(rows, resize_keyboard=True)
 
 
