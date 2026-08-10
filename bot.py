@@ -654,6 +654,7 @@ BTN_LOG = "🪵 Логи"
 BTN_CANCEL_REQ = "🚫 Отменить заявки"
 BTN_ROLES = "🔑 Доступы"
 BTN_SITE = "🌐 Открыть сайт"
+BTN_TESTSITE = "🧪 Тестовая копия"
 
 _CANCEL = "\n\n(для отмены — /cancel)"
 REQUEST_HINT = ("Пришлите имена профилей, которым нужна замена — "
@@ -696,7 +697,7 @@ def _role(chat_id, username=None) -> str | None:
 
 
 def _menu_markup(role: str | None):
-    from telegram import KeyboardButton, ReplyKeyboardMarkup, WebAppInfo
+    from telegram import ReplyKeyboardMarkup
     if role == "admin":
         rows = [[BTN_STATUS, BTN_BY_EMPLOYEE], [BTN_ADD, BTN_DELETE],
                 [BTN_REQUESTS, BTN_CANCEL_REQ], [BTN_REQUEST, BTN_RETRY],
@@ -711,16 +712,11 @@ def _menu_markup(role: str | None):
     # «Открыть сайт» — автологин в обычном браузере (удобно на ПК/Desktop);
     # «Открыть приложение» — Mini App прямо в Telegram (удобно на телефоне).
     if WEBAPP_URL and role in ("admin", "issuer", "user"):   # сотрудник теперь тоже подаёт заявки на сайте
-        if role != "user":      # сотруднику хватает «Открыть сайт» — Mini App его дублирует
-            rows = [[KeyboardButton("🚀 Открыть приложение",
-                                    web_app=WebAppInfo(url=WEBAPP_URL))]] + rows
         rows = [[BTN_SITE]] + rows
     # Тестовая копия — отдельной кнопкой в самом низу, чтобы не путалась с боевыми.
     # Появляется только когда задан VK_TEST_WEBAPP_URL: убрали переменную — кнопки нет.
-    # Это Mini App, а не ссылка: вход по подписи Telegram, ничего копировать не надо.
     if TEST_WEBAPP_URL and role in ("admin", "issuer", "user"):
-        rows = rows + [[KeyboardButton("🧪 Тестовая копия",
-                                       web_app=WebAppInfo(url=TEST_WEBAPP_URL))]]
+        rows = rows + [[BTN_TESTSITE]]
     return ReplyKeyboardMarkup(rows, resize_keyboard=True)
 
 
@@ -1348,7 +1344,7 @@ async def on_text(update, context):
     # --- кнопки --- (любая кнопка прерывает незавершённый ввод)
     if text in (BTN_STATUS, BTN_APPLY, BTN_REQUESTS, BTN_REQUEST, BTN_ADD, BTN_DELETE,
                 BTN_MY_REQUESTS, BTN_BY_EMPLOYEE, BTN_RETRY, BTN_CHECK_PROXY, BTN_LOG,
-                BTN_CANCEL_REQ, BTN_ROLES, BTN_SITE):
+                BTN_CANCEL_REQ, BTN_ROLES, BTN_SITE, BTN_TESTSITE):
         context.user_data["awaiting"] = None
         # сбрасываем незавершённые сценарии, чтобы старые inline-кнопки не сработали
         for _k in ("delete_names", "fulfill_target", "add_accounts", "request_names", "role_add"):
@@ -1357,6 +1353,8 @@ async def on_text(update, context):
         return await cmd_status(update, context)
     if text == BTN_SITE:
         return await cmd_site(update, context)
+    if text == BTN_TESTSITE:
+        return await cmd_testsite(update, context)
     if text == BTN_MY_REQUESTS:
         return await cmd_my_requests(update, context)
     if text == BTN_BY_EMPLOYEE:
@@ -1959,17 +1957,18 @@ def main() -> None:
         return
 
     async def _post_init(application):
-        """Ставим кнопку-меню Telegram на Mini App (если задан адрес)."""
-        if not WEBAPP_URL:
-            return
+        """Возвращаем обычную кнопку-меню (список команд).
+
+        Раньше здесь висел Mini App: сайт открывался внутри Telegram. От него
+        отказались — когда подпись входа не доезжала, человек попадал на заглушку
+        «войдите через бота» и ходил по кругу. Вход теперь один: ссылка-автологин,
+        она несёт подпись в адресе. Сбрасываем явно, иначе у тех, кому кнопку уже
+        поставили раньше, она осталась бы навсегда."""
         try:
-            from telegram import MenuButtonWebApp, WebAppInfo
-            await application.bot.set_chat_menu_button(
-                menu_button=MenuButtonWebApp(text="Открыть",
-                                             web_app=WebAppInfo(url=WEBAPP_URL)))
-            log.info("Mini App подключён: %s", WEBAPP_URL)
+            from telegram import MenuButtonCommands
+            await application.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
         except Exception:
-            log.exception("не удалось поставить кнопку Mini App")
+            log.exception("не удалось вернуть обычную кнопку-меню")
 
     app = Application.builder().token(load_token()).post_init(_post_init).build()
     app.add_handler(CommandHandler("start", cmd_start))
