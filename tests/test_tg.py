@@ -317,3 +317,105 @@ def test_delete_group_clears_db_and_disk(client):
     assert not tg_store.group_dir("55", 2).exists()
     with db.connect() as c:
         assert db.tg_groups(c) == []
+
+
+# --- названия пачек -------------------------------------------------------------
+
+def test_folder_name_keeps_the_number(storage):
+    assert tg_store.group_folder_name(4) == "Группа 4"
+    assert tg_store.group_folder_name(4, "Рилликс") == "Группа 4 - Рилликс"
+
+
+def test_folder_name_rejects_slashes_in_title(storage):
+    """Название идёт в имя папки — разделители пути туда пускать нельзя."""
+    with pytest.raises(tg_store.TgStoreError):
+        tg_store.group_folder_name(4, "Рилликс/../..")
+
+
+def test_files_land_in_the_named_folder(storage):
+    tg_store.save_client_files("55", 4, "1.4.1 Иван", {"session": b"S", "json": b"{}"},
+                               "Рилликс")
+    assert tg_store.session_file("55", 4, "1.4.1 Иван", "Рилликс").is_file()
+    assert not tg_store.group_dir("55", 4).exists()      # безымянной папки не появилось
+
+
+def test_rename_moves_the_folder_with_its_files(storage):
+    tg_store.save_client_files("55", 4, "1.4.1 Иван", {"session": b"S", "json": b"{}"})
+    tg_store.rename_group("55", 4, "", "Рилликс")
+    assert tg_store.session_file("55", 4, "1.4.1 Иван", "Рилликс").read_bytes() == b"S"
+    assert not tg_store.group_dir("55", 4).exists()
+
+
+def test_rename_refuses_when_target_exists(storage):
+    tg_store.ensure_group("55", 4)
+    tg_store.ensure_group("55", 4, "Рилликс")
+    with pytest.raises(tg_store.TgStoreError):
+        tg_store.rename_group("55", 4, "", "Рилликс")
+
+
+def test_rename_without_folder_is_harmless(storage):
+    tg_store.rename_group(None, 4, "", "Рилликс")        # группа ничья — папки нет
+    tg_store.rename_group("55", 4, "", "Рилликс")        # папку ещё не заводили
+
+
+def test_title_survives_in_db(conn):
+    gid = db.tg_add_group(conn, 4, "55", "Рилликс")
+    assert db.tg_get_group(conn, gid)["title"] == "Рилликс"
+    db.tg_set_title(conn, gid, "")
+    assert db.tg_get_group(conn, gid)["title"] is None    # пустое = названия нет
+
+
+def test_title_is_optional(conn):
+    gid = db.tg_add_group(conn, 4, "55")
+    assert db.tg_get_group(conn, gid)["title"] is None
+
+
+def test_old_database_gets_the_title_column(tmp_path):
+    """Тестовая копия уже создана без названия — миграция должна её добить."""
+    import sqlite3
+    path = tmp_path / "old.db"
+    old = sqlite3.connect(str(path))
+    old.execute("CREATE TABLE tg_groups (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "number INTEGER, chat_id TEXT, created_at TEXT)")
+    old.commit()
+    old.close()
+    with db.connect(path) as c:
+        gid = db.tg_add_group(c, 4, "55", "Рилликс")
+        assert db.tg_get_group(c, gid)["title"] == "Рилликс"
+
+
+def test_rename_endpoint_moves_folder_and_record(client):
+    gid = client.post("/api/tg/groups", json={"number": 4, "chat": "55"},
+                      headers=_hdr(999)).json()["id"]
+    client.post("/api/tg/upload", data={"group_id": gid},
+                files=_files("1.4.1 Иван.session", "1.4.1 Иван.json"), headers=_hdr(999))
+    r = client.post(f"/api/tg/groups/{gid}/title", json={"title": "Рилликс"},
+                    headers=_hdr(999))
+    assert r.status_code == 200
+    assert tg_store.session_file("55", 4, "1.4.1 Иван", "Рилликс").is_file()
+    groups = client.get("/api/tg/groups", headers=_hdr(999)).json()["items"]
+    assert groups[0]["title"] == "Рилликс"
+
+
+def test_rename_failure_leaves_the_record_alone(client, monkeypatch):
+    """Если папку переименовать не вышло, база не должна врать про диск."""
+    gid = client.post("/api/tg/groups", json={"number": 4, "chat": "55", "title": "Старое"},
+                      headers=_hdr(999)).json()["id"]
+
+    def boom(*a, **k):
+        raise tg_store.TgStoreError("папка занята")
+
+    monkeypatch.setattr(tg_store, "rename_group", boom)
+    r = client.post(f"/api/tg/groups/{gid}/title", json={"title": "Новое"}, headers=_hdr(999))
+    assert r.status_code == 400
+    with db.connect() as c:
+        assert db.tg_get_group(c, gid)["title"] == "Старое"
+
+
+def test_upload_still_checks_the_number_with_a_title(client):
+    """Название — только для людей: аккаунты по-прежнему сверяются по номеру."""
+    gid = client.post("/api/tg/groups", json={"number": 4, "chat": "55", "title": "Рилликс"},
+                      headers=_hdr(999)).json()["id"]
+    r = client.post("/api/tg/upload", data={"group_id": gid},
+                    files=_files("1.9.1 Чужой.session"), headers=_hdr(999)).json()
+    assert r["saved"] == 0 and any("группа 9" in e for e in r["errors"])

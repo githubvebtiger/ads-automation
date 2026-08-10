@@ -111,6 +111,7 @@ CREATE INDEX IF NOT EXISTS idx_notif_unsent ON notifications(sent_at);
 CREATE TABLE IF NOT EXISTS tg_groups (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     number     INTEGER,         -- номер группы = второе число в имени клиента
+    title      TEXT,            -- название пачки (необязательно): «Рилликс», «Эссенс»
     chat_id    TEXT,            -- сотрудник-владелец; NULL = группа пока ничья
     created_at TEXT
 );
@@ -218,6 +219,9 @@ def init(conn) -> None:
     for col, coltype in _LATER_COLUMNS_NOTIF:
         if col not in ncols:
             conn.execute(f"ALTER TABLE notifications ADD COLUMN {col} {coltype}")
+    gcols = {r[1] for r in conn.execute("PRAGMA table_info(tg_groups)").fetchall()}
+    if "title" not in gcols:          # название пачки добавлено позже номера
+        conn.execute("ALTER TABLE tg_groups ADD COLUMN title TEXT")
 
 
 def upsert_account(conn, account: dict, now: str | None = None) -> None:
@@ -947,16 +951,28 @@ def accounts_needing_login(conn) -> list[dict]:
 # клиенты и всё ли у клиента на месте. Путь к файлам собирает tg_store по этим же
 # данным — из браузера путь не приходит никогда.
 
-def tg_add_group(conn, number: int, chat_id=None, now: str | None = None) -> int:
-    """Заводит группу. Вернёт id. Дубль номера у ТОГО ЖЕ сотрудника — ValueError."""
+def tg_add_group(conn, number: int, chat_id=None, title: str = "",
+                 now: str | None = None) -> int:
+    """Заводит группу. Вернёт id. Дубль номера у ТОГО ЖЕ сотрудника — ValueError.
+
+    title — название пачки, необязательное: оно для людей, а сопоставление
+    аккаунтов с группой идёт по номеру."""
     now = now or _now()
     chat = str(chat_id) if chat_id not in (None, "") else None
     if tg_find_group(conn, int(number), chat):
         raise ValueError(f"группа {number} у этого сотрудника уже есть")
-    cur = conn.execute("INSERT INTO tg_groups(number, chat_id, created_at) VALUES(?,?,?)",
-                       (int(number), chat, now))
+    cur = conn.execute(
+        "INSERT INTO tg_groups(number, title, chat_id, created_at) VALUES(?,?,?,?)",
+        (int(number), (title or "").strip() or None, chat, now))
     conn.commit()
     return int(cur.lastrowid)
+
+
+def tg_set_title(conn, group_id: int, title: str) -> None:
+    """Переименовывает пачку. Папку на диске двигает вызывающий (tg_store)."""
+    conn.execute("UPDATE tg_groups SET title=? WHERE id=?",
+                 ((title or "").strip() or None, int(group_id)))
+    conn.commit()
 
 
 def tg_find_group(conn, number: int, chat_id=None) -> dict | None:
@@ -1035,7 +1051,8 @@ def tg_get_client(conn, client_id: int) -> dict | None:
     """Клиент вместе с номером группы и её владельцем — этого хватает и для
     проверки прав, и для сборки пути к файлам."""
     row = conn.execute(
-        "SELECT c.*, g.number AS group_number, g.chat_id AS group_chat "
+        "SELECT c.*, g.number AS group_number, g.chat_id AS group_chat, "
+        "       g.title AS group_title "
         "FROM tg_clients c JOIN tg_groups g ON g.id=c.group_id WHERE c.id=?",
         (int(client_id),)).fetchone()
     return dict(row) if row else None

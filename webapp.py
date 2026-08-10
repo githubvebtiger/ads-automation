@@ -1273,6 +1273,11 @@ def api_roles_remove(body: RoleBody, u: dict = Depends(require("admin"))):
 class TgGroupBody(BaseModel):
     number: int
     chat: str = ""          # сотрудник; пусто = группа пока ничья
+    title: str = ""         # название пачки, необязательное (для людей)
+
+
+class TgTitleBody(BaseModel):
+    title: str = ""
 
 
 class TgAssignBody(BaseModel):
@@ -1281,7 +1286,8 @@ class TgAssignBody(BaseModel):
 
 def _tg_group_view(g: dict, names: dict) -> dict:
     chat = g.get("chat_id")
-    return {"id": g["id"], "number": g["number"], "chat": chat or "",
+    return {"id": g["id"], "number": g["number"], "title": g.get("title") or "",
+            "chat": chat or "",
             "employee": (names.get(str(chat)) or ("id " + str(chat))) if chat else "",
             "clients": g.get("clients", 0)}
 
@@ -1298,13 +1304,36 @@ def api_tg_group_add(body: TgGroupBody, u: dict = Depends(require("admin", "issu
     if body.number < 1:
         raise HTTPException(status_code=400, detail="Номер группы должен быть больше нуля")
     with db.connect() as conn:
+        title = (body.title or "").strip()
         try:
-            gid = db.tg_add_group(conn, body.number, body.chat or None)
+            gid = db.tg_add_group(conn, body.number, body.chat or None, title)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         if body.chat:                       # папка появляется только у назначенной группы
-            tg_store.ensure_group(body.chat, body.number)
+            try:
+                tg_store.ensure_group(body.chat, body.number, title)
+            except tg_store.TgStoreError as exc:
+                db.tg_delete_group(conn, gid)      # без папки запись бессмысленна
+                raise HTTPException(status_code=400, detail=str(exc))
         return {"ok": True, "id": gid}
+
+
+@app.post("/api/tg/groups/{group_id}/title")
+def api_tg_group_title(group_id: int, body: TgTitleBody,
+                       u: dict = Depends(require("admin", "issuer"))):
+    """Переименование пачки: сначала папка, потом запись — если папку переименовать
+    не вышло, база не должна врать про диск."""
+    with db.connect() as conn:
+        g = db.tg_get_group(conn, group_id)
+        if not g:
+            raise HTTPException(status_code=404, detail="Группа не найдена")
+        try:
+            tg_store.rename_group(g.get("chat_id"), g["number"],
+                                  g.get("title") or "", body.title)
+        except tg_store.TgStoreError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        db.tg_set_title(conn, group_id, body.title)
+        return {"ok": True}
 
 
 @app.post("/api/tg/groups/{group_id}/assign")
@@ -1326,7 +1355,7 @@ def api_tg_group_assign(group_id: int, body: TgAssignBody,
             raise HTTPException(status_code=400, detail=str(exc))
         if new:
             try:
-                tg_store.move_group(old, new, g["number"])
+                tg_store.move_group(old, new, g["number"], g.get("title") or "")
             except tg_store.TgStoreError as exc:
                 db.tg_assign_group(conn, group_id, old)     # откат: БД не должна врать про диск
                 raise HTTPException(status_code=400, detail=str(exc))
@@ -1339,7 +1368,7 @@ def api_tg_group_delete(group_id: int, u: dict = Depends(require("admin", "issue
         g = db.tg_get_group(conn, group_id)
         if not g:
             raise HTTPException(status_code=404, detail="Группа не найдена")
-        tg_store.delete_group(g.get("chat_id"), g["number"])
+        tg_store.delete_group(g.get("chat_id"), g["number"], g.get("title") or "")
         db.tg_delete_group(conn, group_id)
         return {"ok": True}
 
@@ -1391,7 +1420,8 @@ async def api_tg_upload(group_id: int = Form(...), files: list[UploadFile] = Fil
         saved = 0
         for name, blobs in picked.items():
             try:
-                status, error = tg_store.save_client_files(g["chat_id"], g["number"], name, blobs)
+                status, error = tg_store.save_client_files(
+                    g["chat_id"], g["number"], name, blobs, g.get("title") or "")
             except tg_store.TgStoreError as exc:
                 errors.append(f"{name}: {exc}")
                 continue
@@ -1408,7 +1438,8 @@ def api_tg_client_delete(client_id: int, u: dict = Depends(require("admin", "iss
         c = db.tg_get_client(conn, client_id)
         if not c:
             raise HTTPException(status_code=404, detail="Клиент не найден")
-        tg_store.delete_client(c["group_chat"], c["group_number"], c["name"])
+        tg_store.delete_client(c["group_chat"], c["group_number"], c["name"],
+                               c.get("group_title") or "")
         db.tg_delete_client(conn, client_id)
         return {"ok": True}
 
@@ -1420,6 +1451,7 @@ def api_tg_my(u: dict = Depends(require("admin", "issuer", "user"))):
         out = []
         for g in db.tg_groups(conn, u["chat_id"]):
             out.append({"id": g["id"], "number": g["number"],
+                        "title": g.get("title") or "",
                         "items": db.tg_clients(conn, g["id"])})
         return {"groups": out}
 

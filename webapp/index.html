@@ -1159,12 +1159,15 @@ async function loadTgGroups(){
   if(!TGROUP||!TGROUPS.some(g=>g.id===TGROUP)) TGROUP=TGROUPS.length?TGROUPS[0].id:null;
   drawTgList(); drawTgDetail();
 }
+// Номер в подписи остаётся всегда: по нему аккаунты и сопоставляются с пачкой,
+// а «Рилликс» без номера пришлось бы держать в голове.
+function tgName(g){ return "Группа "+g.number+(g.title?" — "+esc(g.title):""); }
 function tgRow(g){
   const on=g.id===TGROUP;
   const who=g.chat?esc(g.employee):'<span style="color:var(--faint)">без сотрудника</span>';
   return '<div data-tgg="'+g.id+'" style="padding:9px 11px;border-radius:9px;cursor:pointer;'+(on?"background:var(--accent-bg)":"")+'">'+
     '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">'+
-      '<span style="font-size:13.5px;font-weight:600">Группа '+g.number+'</span>'+
+      '<span style="font-size:13.5px;font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+tgName(g)+'</span>'+
       '<span style="font-size:11.5px;color:var(--muted)">'+g.clients+'</span></div>'+
     '<div style="font-size:11.5px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+who+'</div></div>';
 }
@@ -1195,12 +1198,13 @@ async function drawTgDetail(){
   const bad=items.filter(c=>c.status!=="ready").length;
   box.innerHTML=
     '<div style="padding:20px 24px 14px;border-bottom:1px solid var(--line);display:flex;align-items:flex-start;gap:14px;flex-wrap:wrap">'+
-      '<div style="min-width:0"><div style="font-size:17px;font-weight:700">Группа '+g.number+'</div>'+
+      '<div style="min-width:0"><div style="font-size:17px;font-weight:700">'+tgName(g)+'</div>'+
       '<div style="font-size:12.5px;color:var(--muted);margin-top:3px">'+
         (g.chat?esc(g.employee):'<span style="color:#c23b3b">сотрудник не назначен — загрузка недоступна</span>')+
         ' · '+items.length+' '+plural(items.length,"аккаунт","аккаунта","аккаунтов")+
         (bad?' · <span style="color:#c23b3b">'+bad+' с проблемой</span>':"")+'</div></div>'+
       '<div style="margin-left:auto;display:flex;gap:8px">'+
+        '<button class="btn" id="tgRename">'+(g.title?"Переименовать":"Дать название")+'</button>'+
         '<button class="btn" id="tgAssign">'+(g.chat?"Сменить сотрудника":"Назначить сотрудника")+'</button>'+
         '<button class="btn" id="tgDel" style="color:#c23b3b">Удалить группу</button></div></div>'+
     '<div style="flex:1;overflow-y:auto;padding:18px 24px 24px">'+
@@ -1209,6 +1213,7 @@ async function drawTgDetail(){
         items.map(tgClientRow).join("")+'</div>'):
         '<div class="empty" style="padding:28px 14px">Аккаунтов пока нет.</div>')+
     '</div>';
+  box.querySelector("#tgRename").onclick=()=>tgRename(g);
   box.querySelector("#tgAssign").onclick=()=>tgAssign(g);
   box.querySelector("#tgDel").onclick=()=>tgDeleteGroup(g);
   if(g.chat) wireTgDrop(box, g);
@@ -1273,16 +1278,48 @@ async function tgUpload(g, files){
   await loadTgGroups();
 }
 async function tgCreate(){
-  const num=await tgNumberModal();
-  if(num===null) return;
-  const n=parseInt(String(num).trim(),10);
+  const got=await tgNumberModal();
+  if(got===null) return;
+  const n=parseInt(String(got.num).trim(),10);
   if(!(n>0)) return toast("Номер должен быть числом больше нуля");
   const chat=await tgPickEmployee("Кому эта группа?", true);
   if(chat===null) return;
-  try{ await api("/api/tg/groups",{method:"POST",body:JSON.stringify({number:n, chat:chat})}); }
+  try{ await api("/api/tg/groups",{method:"POST",
+    body:JSON.stringify({number:n, chat:chat, title:got.title})}); }
   catch(e){ return toast(e.message); }
   toast("Группа "+n+" создана");
   await loadTgGroups();
+}
+async function tgRename(g){
+  const t=await tgTextModal("Название пачки", g.title||"", "например Рилликс",
+    "Номер останется прежним — по нему аккаунты и попадают в свою пачку. Папка на сервере переименуется.");
+  if(t===null) return;
+  try{ await api("/api/tg/groups/"+g.id+"/title",{method:"POST",body:JSON.stringify({title:t})}); }
+  catch(e){ return toast(e.message); }
+  toast(t?"Название изменено":"Название убрано");
+  await loadTgGroups();
+}
+// однострочный ввод текста
+function tgTextModal(title, value, placeholder, hint){
+  return new Promise(resolve=>{
+    const o=document.createElement("div"); o.className="over";
+    o.innerHTML='<div class="modal" style="width:400px"><div style="padding:22px 24px">'+
+      '<div style="font-size:16.5px;font-weight:700;margin-bottom:10px">'+esc(title)+'</div>'+
+      (hint?'<div style="font-size:12.5px;color:var(--muted);margin-bottom:10px">'+esc(hint)+'</div>':"")+
+      '<input id="tval" placeholder="'+esc(placeholder||"")+'" style="width:100%;padding:10px 13px;border:1px solid var(--line);border-radius:9px;font-size:14px;font-family:inherit"></div>'+
+      '<div style="padding:14px 24px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:8px">'+
+      '<button class="btn" id="tno">Отмена</button><button class="btn pri" id="tyes">Сохранить</button></div></div>';
+    const done=v=>{ document.removeEventListener("keydown",onKey); o.remove(); resolve(v); };
+    const inp=()=>o.querySelector("#tval");
+    const onKey=e=>{ if(e.key==="Escape") done(null); if(e.key==="Enter") done(inp().value.trim()); };
+    o.onclick=e=>{ if(e.target===o) done(null); };
+    document.addEventListener("keydown",onKey);
+    document.body.appendChild(o);
+    inp().value=value||"";
+    o.querySelector("#tno").onclick=()=>done(null);
+    o.querySelector("#tyes").onclick=()=>done(inp().value.trim());
+    inp().focus(); inp().select();
+  });
 }
 async function tgAssign(g){
   const chat=await tgPickEmployee("Группа "+g.number+" — кому?", true);
@@ -1293,7 +1330,7 @@ async function tgAssign(g){
   await loadTgGroups();
 }
 async function tgDeleteGroup(g){
-  if(!await confirmModal({title:"Удалить группу "+g.number+"?", danger:true, okText:"Удалить", icon:"🗑",
+  if(!await confirmModal({title:"Удалить «"+tgName(g)+"»?", danger:true, okText:"Удалить", icon:"🗑",
     message:"В группе "+g.clients+" "+plural(g.clients,"аккаунт","аккаунта","аккаунтов")+
       ". Файлы уйдут в корзину на сервере, восстановить их сможет только администратор сервера."})) return;
   try{ await api("/api/tg/groups/"+g.id,{method:"DELETE"}); }
@@ -1346,17 +1383,20 @@ function tgNumberModal(){
     o.innerHTML='<div class="modal" style="width:400px"><div style="padding:22px 24px">'+
       '<div style="font-size:16.5px;font-weight:700;margin-bottom:10px">Новая группа</div>'+
       '<div style="font-size:12.5px;color:var(--muted);margin-bottom:10px">Номер группы — это второе число в имени аккаунта: 1.<b>2</b>.3 Имя.</div>'+
-      '<input id="gnum" type="number" min="1" placeholder="например 2" style="width:100%;padding:10px 13px;border:1px solid var(--line);border-radius:9px;font-size:14px;font-family:inherit"></div>'+
+      '<input id="gnum" type="number" min="1" placeholder="например 2" style="width:100%;padding:10px 13px;border:1px solid var(--line);border-radius:9px;font-size:14px;font-family:inherit">'+
+      '<div style="font-size:12.5px;color:var(--muted);margin:14px 0 6px">Название пачки — необязательно, только чтобы вам было понятнее.</div>'+
+      '<input id="gtitle" placeholder="например Рилликс" style="width:100%;padding:10px 13px;border:1px solid var(--line);border-radius:9px;font-size:14px;font-family:inherit"></div>'+
       '<div style="padding:14px 24px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:8px">'+
       '<button class="btn" id="gno">Отмена</button><button class="btn pri" id="gyes">Далее</button></div></div>';
     const done=v=>{ document.removeEventListener("keydown",onKey); o.remove(); resolve(v); };
     const inp=()=>o.querySelector("#gnum");
-    const onKey=e=>{ if(e.key==="Escape") done(null); if(e.key==="Enter") done(inp().value); };
+    const val=()=>({num:inp().value, title:(o.querySelector("#gtitle").value||"").trim()});
+    const onKey=e=>{ if(e.key==="Escape") done(null); if(e.key==="Enter") done(val()); };
     o.onclick=e=>{ if(e.target===o) done(null); };
     document.addEventListener("keydown",onKey);
     document.body.appendChild(o);
     o.querySelector("#gno").onclick=()=>done(null);
-    o.querySelector("#gyes").onclick=()=>done(inp().value);
+    o.querySelector("#gyes").onclick=()=>done(val());
     inp().focus();
   });
 }
@@ -1576,7 +1616,7 @@ async function drawMyTg(){
       const items=(g.items||[]).filter(c=>!q||c.name.toLowerCase().includes(q));
       if(!items.length) return "";
       return '<section style="background:#fff;border:1px solid var(--line);border-radius:14px;overflow:hidden;margin-bottom:12px">'+
-        '<div style="padding:13px 16px;font-size:13.5px;font-weight:700">Пачка '+g.number+
+        '<div style="padding:13px 16px;font-size:13.5px;font-weight:700">Пачка '+g.number+(g.title?" — "+esc(g.title):"")+
           ' <span style="font-weight:400;color:var(--muted)">· '+items.length+' '+plural(items.length,"аккаунт","аккаунта","аккаунтов")+'</span></div>'+
         items.map(myTgRow).join("")+'</section>';
     }).join("")||'<div class="empty" style="padding:28px 16px">Ничего не найдено.</div>';
