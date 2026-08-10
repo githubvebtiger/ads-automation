@@ -1136,11 +1136,18 @@ def api_employee_folders(body: NamesBody, u: dict = Depends(require("admin", "is
 def api_employees_roster(u: dict = Depends(require("admin", "issuer"))):
     """Все сотрудники (роль user) — чтобы показать их в списке, даже без заявок.
     Возвращает [{chat, name}]: chat — стабильный ключ группировки (chat_id, если
-    известен), name — отображаемое имя (из ТГ-профиля или @username)."""
+    известен), name — отображаемое имя (из ТГ-профиля или @username).
+
+    Роль приходит из ДВУХ мест: таблица roles и файл/переменная TELEGRAM_USERS.
+    Раньше здесь читалась только таблица, и сотрудники, заведённые файлом, в списке
+    не появлялись вовсе — а именно так они и заведены на проде."""
     with db.connect() as conn:
         roles = db.list_roles(conn)
         names = db.list_names(conn)
         items = []
+        for cid in sorted(bot.user_ids()):          # заведённые файлом/переменной
+            subj = str(cid)
+            items.append({"chat": subj, "name": names.get(subj) or ("id " + subj)})
         for r in roles:
             if r["role"] != "user":
                 continue

@@ -1438,3 +1438,30 @@ def test_employee_without_folder_still_blocked(client):
         db.request_replacement(c, "no-folder-acc", requested_chat="777", reason="ban_hook")
     assert client.post("/api/request", json={"names": "no-folder-acc", "reason": "ban_hook"},
                        headers=_hdr({"id": 555})).status_code == 403
+
+
+def test_roster_includes_employees_from_the_file(client, monkeypatch, tmp_path):
+    """Сотрудников заводят и файлом TELEGRAM_USERS — их тоже надо показывать.
+
+    На проде роль user выдана именно так, и список сотрудников был пуст: телеграм-
+    группу назначить не на кого, хотя люди в системе есть."""
+    with db.connect() as c:
+        db.set_role(c, "999", "admin")
+        db.set_name(c, "444", "Пётр Иванович")
+    users = tmp_path / "users.txt"
+    users.write_text("444, 555", encoding="utf-8")
+    monkeypatch.setattr(bot, "USERS_FILE", users)
+    r = client.get("/api/employees_roster", headers=_hdr({"id": 999}))
+    got = {i["chat"]: i["name"] for i in r.json()["items"]}
+    assert got == {"444": "Пётр Иванович", "555": "id 555"}
+
+
+def test_roster_does_not_duplicate_between_file_and_table(client, monkeypatch, tmp_path):
+    with db.connect() as c:
+        db.set_role(c, "999", "admin")
+        db.set_role(c, "444", "user")
+    users = tmp_path / "users.txt"
+    users.write_text("444", encoding="utf-8")
+    monkeypatch.setattr(bot, "USERS_FILE", users)
+    r = client.get("/api/employees_roster", headers=_hdr({"id": 999}))
+    assert [i["chat"] for i in r.json()["items"]] == ["444"]
