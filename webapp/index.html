@@ -1233,12 +1233,22 @@ function tgClientRow(c){
     '<button class="btn" data-tgdel="'+c.id+'" data-tgname="'+esc(c.name)+'" title="Удалить аккаунт" style="flex:none;padding:5px 9px;font-size:12px;color:#c23b3b">✕</button></div>';
 }
 function tgDropZone(){
-  return '<div id="tgdrop" style="border:1.5px dashed var(--line);border-radius:12px;padding:22px;text-align:center;margin-bottom:16px;background:var(--soft);cursor:pointer">'+
-    '<div style="font-size:13.5px;font-weight:600;margin-bottom:4px">Перетащите файлы сессий сюда</div>'+
-    '<div style="font-size:12px;color:var(--muted)">Пары <span class="mono">1.2.3 Имя.session</span> и <span class="mono">1.2.3 Имя.json</span>. '+
-    'Имя аккаунта берётся из имени файла — печатать ничего не нужно.</div>'+
+  // Стрелка вверх — из тех же примитивов, что иконки рельсы: без картинок и шрифтов.
+  const arrow='<span style="width:19px;height:19px;display:inline-flex;align-items:flex-end;justify-content:center;position:relative">'+
+    '<span style="position:absolute;top:1px;width:0;height:0;border-left:6px solid transparent;border-right:6px solid transparent;border-bottom:7px solid currentColor"></span>'+
+    '<span style="position:absolute;top:7px;width:3px;height:7px;border-radius:1px;background:currentColor"></span>'+
+    '<span style="width:15px;height:3px;border-radius:2px;background:currentColor"></span></span>';
+  return '<div id="tgdrop" style="border:1.5px dashed var(--line);border-radius:14px;padding:26px 22px;text-align:center;margin-bottom:16px;background:var(--soft);cursor:pointer;transition:border-color .12s,background .12s">'+
+    '<div style="width:44px;height:44px;margin:0 auto 12px;border-radius:12px;background:var(--accent-bg);color:var(--accent);display:flex;align-items:center;justify-content:center">'+arrow+'</div>'+
+    '<div style="font-size:14.5px;font-weight:700;letter-spacing:-.01em">Перетащите файлы сессий сюда</div>'+
+    // Про клик пишем отдельной строкой и цветом ссылки: иначе зона читается как
+    // «только перенос мышью», а файлы часто лежат в проводнике на другом экране.
+    '<div style="font-size:13px;margin-top:5px;color:var(--muted)">или <span style="color:var(--accent);font-weight:600;text-decoration:underline;text-underline-offset:2px">выберите на компьютере</span></div>'+
+    '<div style="height:1px;background:var(--line);max-width:230px;margin:16px auto 12px"></div>'+
+    '<div style="font-size:12px;color:var(--muted);line-height:1.6">Парами: <span class="mono" style="background:#fff;border:1px solid var(--line);border-radius:5px;padding:1px 5px">1.2.3 Имя.session</span> и <span class="mono" style="background:#fff;border:1px solid var(--line);border-radius:5px;padding:1px 5px">1.2.3 Имя.json</span><br>'+
+    'Имя аккаунта берётся из имени файла — печатать ничего не нужно</div>'+
     '<input type="file" id="tgfiles" multiple accept=".session,.json" style="display:none">'+
-    '<div id="tgupres" style="margin-top:12px;font-size:12px;text-align:left'+(TGUP?"":";display:none")+'">'+
+    '<div id="tgupres" style="margin-top:14px;font-size:12px;text-align:left'+(TGUP?"":";display:none")+'">'+
       (TGUP?tgUpResult(TGUP):"")+'</div></div>';
 }
 // Итог последней загрузки: сколько легло и ЧТО не легло. Держим отдельно от разметки,
@@ -1258,6 +1268,8 @@ function wireTgDrop(box, g){
   inp.onchange=()=>{ if(inp.files.length) tgUpload(g, inp.files); };
   // подсветка при переносе: без неё непонятно, попал ли курсор в зону
   const hi=on=>{ zone.style.borderColor=on?"var(--accent)":"var(--line)"; zone.style.background=on?"var(--accent-bg)":"var(--soft)"; };
+  zone.onmouseenter=()=>{ zone.style.borderColor="var(--accent)"; };
+  zone.onmouseleave=()=>hi(false);
   zone.ondragover=ev=>{ ev.preventDefault(); hi(true); };
   zone.ondragleave=()=>hi(false);
   zone.ondrop=ev=>{ ev.preventDefault(); hi(false); if(ev.dataTransfer.files.length) tgUpload(g, ev.dataTransfer.files); };
