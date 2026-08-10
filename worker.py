@@ -172,6 +172,9 @@ def login_batch(conn, login_fn, concurrency: int = 1, now=None,
             continue
         db.set_status(conn, acc["name"], result, now)
         if result in ("captcha", "needs_2fa"):   # нужен человек — кладём креды в профиль
+            # Коммит ДО сетевого вызова: иначе запись держит блокировку SQLite всё
+            # время обращения к Undetectable, и веб-панель ловит 'database is locked'.
+            conn.commit()
             if _handoff_to_human(acc):
                 db.log_event(conn, acc["name"], "handoff",
                              "креды сохранены в профиль — вход вручную", now)
