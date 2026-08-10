@@ -64,6 +64,19 @@ def ingest(conn, accounts, now=None) -> int:
     return n
 
 
+def _save_pid(conn, name: str, pid: str, now) -> None:
+    """Пишет profile_id и СРАЗУ коммитит.
+
+    Коммит здесь не про сохранность (её даёт коммит в конце аккаунта), а про
+    блокировку: сразу после этой записи идут облачные вызовы, и открытая
+    транзакция держала бы единственный слот писателя SQLite всё время ожидания
+    сети. Тогда веб-панель, где в этот момент работает человек, получает
+    'database is locked', ошибку 500 и откат уже введённых кредов.
+    """
+    db.set_profile_id(conn, name, pid, now)
+    conn.commit()
+
+
 def _do_create(acc, create_profile, to_cloud, get_profile, proxy_type,
                proxy_override: str | None = None,
                cloud_group: str | None = None,
@@ -96,6 +109,9 @@ def _do_create(acc, create_profile, to_cloud, get_profile, proxy_type,
     pid = create_profile(config)
     if pid and on_created:
         try:
+            # Коллбэк обязан ЗАКОММИТИТЬ запись: дальше идут облачные вызовы, а
+            # незакрытая транзакция SQLite держала бы блокировку записи всё это
+            # время — веб-панель в этот момент ловит 'database is locked'.
             on_created(str(pid))     # зафиксировать profile_id немедленно (crash-safe)
         except Exception:
             pass
@@ -200,7 +216,7 @@ def process_actions(conn, *, apply: bool = False, now=None,
                 pid, cid = _do_create(
                     acc, create_profile, to_cloud, get_profile, proxy_type,
                     proxy_override=proxy_override, cloud_group=group,
-                    on_created=lambda p: db.set_profile_id(conn, name, p, now))
+                    on_created=lambda p: _save_pid(conn, name, p, now))
                 res = "replaced" + ("" if cid else "_no_cloud_id")
                 if cid:
                     db.set_cloud_id(conn, name, cid, now)
@@ -233,7 +249,7 @@ def process_actions(conn, *, apply: bool = False, now=None,
                     pid, cid = _do_create(
                         acc, create_profile, to_cloud, get_profile, proxy_type,
                         cloud_group=group,
-                        on_created=lambda p: db.set_profile_id(conn, name, p, now))
+                        on_created=lambda p: _save_pid(conn, name, p, now))
                 if pid:
                     db.set_profile_id(conn, name, str(pid), now)
                 res = "created" + ("" if cid else "_no_cloud_id")

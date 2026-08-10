@@ -922,20 +922,36 @@ def api_assign_folder(body: FolderBody, u: dict = Depends(require("admin", "issu
     if not group:
         raise HTTPException(status_code=400, detail="Не указана папка.")
     assigned, failed = [], []
-    with db.connect() as conn:
+    with db.connect() as conn:                             # сначала БД — коротко
         for n in body.names:
             n = (n or "").strip()
             if not n:
                 continue
             db.set_folder(conn, n, group)                  # выбор папки — в БД всегда
             db.log_event(conn, n, "folder", "папка: " + group)
-            try:                                           # живой профиль — сразу в облако
-                pid = undetectable.resolve_profile_id(n)
-                undetectable.to_cloud([pid], group=group)
-            except Exception:
-                pass                                       # профиля нет — применится при создании
             assigned.append(n)
+    _to_cloud_quietly(assigned, group)                     # затем сеть — уже без транзакции
     return {"assigned": assigned, "failed": failed, "group": group}
+
+
+def _to_cloud_quietly(names, group: str) -> None:
+    """Кладёт профили в облачную папку. Вызывать ТОЛЬКО вне `with db.connect()`:
+    сетевой вызов внутри транзакции держит блокировку записи и роняет остальных.
+    Сбой не важен — папка уже записана в БД и применится при создании профиля."""
+    for n in names:
+        try:
+            undetectable.to_cloud([undetectable.resolve_profile_id(n)], group=group)
+        except Exception:
+            pass
+
+
+def _set_profile_proxy_quietly(name: str, proxy: str, ptype: str) -> None:
+    """Применяет прокси к живому профилю. Тоже только вне транзакции (см. выше)."""
+    try:
+        pid = undetectable.resolve_profile_id(name)
+        undetectable.update_profile(pid, {"proxy": f"{ptype}://{proxy}"})
+    except Exception:
+        pass
 
 
 def _pack_key(name: str):
@@ -977,7 +993,7 @@ def api_folder_autofill(body: NamesBody, u: dict = Depends(require("admin", "iss
         f = undetectable._folder_of(p)
         if b and f:
             by_b.setdefault(b, f)
-    filled, nofound = [], []
+    filled, nofound, to_apply = [], [], []
     with db.connect() as conn:
         accs = db.list_accounts(conn)
         for a in accs:                            # подтверждённые папки в БД — тоже источник
@@ -1001,12 +1017,10 @@ def api_folder_autofill(body: NamesBody, u: dict = Depends(require("admin", "iss
                 continue
             db.set_folder(conn, n, src, guess=True)         # догадка → флаг «проверить»
             db.log_event(conn, n, "folder", "папка из пачки (B) — проверить")
-            try:                                            # живой профиль — сразу в облако
-                pid = undetectable.resolve_profile_id(n)
-                undetectable.to_cloud([pid], group=src)
-            except Exception:
-                pass                                        # профиля нет — применится при создании
             filled.append(n)
+            to_apply.append((n, src))
+    for n, src in to_apply:                                 # сеть — после коммита
+        _to_cloud_quietly([n], src)
     return {"filled": filled, "nofound": nofound}
 
 
@@ -1016,7 +1030,7 @@ def api_proxy_autofill(body: NamesBody, u: dict = Depends(require("admin", "issu
     (A) и подаккаунтом (C), но в ДРУГОЙ пачке (B). Ставит флаг «проверить» (guess).
     Применяет к профилю + пишет в БД."""
     ptype = os.environ.get("VK_PROXY_TYPE", "http")
-    filled, nofound = [], []
+    filled, nofound, to_apply = [], [], []
     with db.connect() as conn:
         accs = db.list_accounts(conn)
         by_pack: dict = {}                         # (A,C) → прокси (от первого, у кого есть)
@@ -1041,12 +1055,10 @@ def api_proxy_autofill(body: NamesBody, u: dict = Depends(require("admin", "issu
                 continue
             db.set_proxy(conn, n, src, guess=True)         # догадка → флаг «проверить»
             db.log_event(conn, n, "proxy", "прокси из пачки (другой A.C) — проверить")
-            try:
-                pid = undetectable.resolve_profile_id(n)
-                undetectable.update_profile(pid, {"proxy": f"{ptype}://{src}"})
-            except Exception:
-                pass
             filled.append(n)
+            to_apply.append((n, src))
+    for n, src in to_apply:                                # сеть — после коммита
+        _set_profile_proxy_quietly(n, src, ptype)
     return {"filled": filled, "nofound": nofound}
 
 
@@ -1056,7 +1068,7 @@ def api_set_proxy(body: ProxyBody, u: dict = Depends(require("admin", "issuer"))
     БД (применится и при пересоздании). Если профиль не нашли — прокси всё равно
     сохраняем в БД. proxy — строка host:port:login:pass."""
     ptype = os.environ.get("VK_PROXY_TYPE", "http")
-    done, failed = [], []
+    done, failed, to_apply = [], [], []
     with db.connect() as conn:
         for it in body.items:
             name = (it.name or "").strip()
@@ -1066,12 +1078,10 @@ def api_set_proxy(body: ProxyBody, u: dict = Depends(require("admin", "issuer"))
                 continue
             db.set_proxy(conn, name, proxy)                 # в БД — всегда
             db.log_event(conn, name, "proxy", "назначен прокси")
-            try:                                            # и к живому профилю
-                pid = undetectable.resolve_profile_id(name)
-                undetectable.update_profile(pid, {"proxy": f"{ptype}://{proxy}"})
-            except Exception:
-                pass                                        # профиля нет — применится при пересоздании
             done.append(name)
+            to_apply.append((name, proxy))
+    for name, proxy in to_apply:                            # и к живому профилю — без транзакции
+        _set_profile_proxy_quietly(name, proxy, ptype)
     return {"done": done, "failed": failed}
 
 
@@ -1080,21 +1090,26 @@ def api_handoff(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
     """Записать креды аккаунтов в их профили (сохранённые пароли) — чтобы человек
     открыл профиль и вошёл вручную (после капчи/2fa). done — записали, bad — нет
     кредов/профиля."""
-    done, bad = [], []
-    with db.connect() as conn:
+    done, bad, creds = [], [], []
+    with db.connect() as conn:                              # только чтение — быстро закрываем
         for n in body.names:
             n = (n or "").strip()
             acc = db.get_account(conn, n) if n else None
             if not acc or not (acc.get("vk_login") and acc.get("vk_password")):
                 bad.append(n or "(без имени)")
                 continue
-            try:
-                pid = undetectable.resolve_profile_id(n)
-                undetectable.set_saved_password(pid, acc["vk_login"], acc["vk_password"])
+            creds.append((n, acc["vk_login"], acc["vk_password"]))
+    for n, login, password in creds:                        # сеть — вне транзакции
+        try:
+            pid = undetectable.resolve_profile_id(n)
+            undetectable.set_saved_password(pid, login, password)
+            done.append(n)
+        except Exception:
+            bad.append(n)
+    if done:                                                # и отдельной короткой записью — в лог
+        with db.connect() as conn:
+            for n in done:
                 db.log_event(conn, n, "handoff", "креды сохранены в профиль — вход вручную")
-                done.append(n)
-            except Exception:
-                bad.append(n)
     return {"done": done, "bad": bad}
 
 
