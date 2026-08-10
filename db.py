@@ -112,11 +112,9 @@ CREATE TABLE IF NOT EXISTS tg_groups (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     number     INTEGER,         -- номер группы = второе число в имени клиента
     title      TEXT,            -- название пачки (необязательно): «Рилликс», «Эссенс»
-    chat_id    TEXT,            -- сотрудник-владелец; NULL = группа пока ничья
+    owner      TEXT,            -- НИК сотрудника (как в названиях папок); NULL = ничья
     created_at TEXT
 );
--- Номер уникален В ПРЕДЕЛАХ сотрудника: у разных сотрудников группа 2 своя.
-CREATE UNIQUE INDEX IF NOT EXISTS idx_tggroup_owner ON tg_groups(chat_id, number);
 CREATE TABLE IF NOT EXISTS tg_clients (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     group_id   INTEGER,
@@ -222,6 +220,14 @@ def init(conn) -> None:
     gcols = {r[1] for r in conn.execute("PRAGMA table_info(tg_groups)").fetchall()}
     if "title" not in gcols:          # название пачки добавлено позже номера
         conn.execute("ALTER TABLE tg_groups ADD COLUMN title TEXT")
+    if "owner" not in gcols:          # владельцем стал НИК вместо chat_id
+        conn.execute("ALTER TABLE tg_groups ADD COLUMN owner TEXT")
+        conn.execute("DROP INDEX IF EXISTS idx_tggroup_owner")   # индекс был на chat_id
+    # Индекс создаём ЗДЕСЬ, а не в SCHEMA: на старой базе колонки owner ещё нет в
+    # момент executescript, и CREATE INDEX по ней упал бы раньше миграции.
+    # Номер уникален в пределах сотрудника: у разных владельцев группа 2 своя.
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_tggroup_owner "
+                 "ON tg_groups(owner, number)")
 
 
 def upsert_account(conn, account: dict, now: str | None = None) -> None:
@@ -951,19 +957,19 @@ def accounts_needing_login(conn) -> list[dict]:
 # клиенты и всё ли у клиента на месте. Путь к файлам собирает tg_store по этим же
 # данным — из браузера путь не приходит никогда.
 
-def tg_add_group(conn, number: int, chat_id=None, title: str = "",
+def tg_add_group(conn, number: int, owner=None, title: str = "",
                  now: str | None = None) -> int:
     """Заводит группу. Вернёт id. Дубль номера у ТОГО ЖЕ сотрудника — ValueError.
 
     title — название пачки, необязательное: оно для людей, а сопоставление
     аккаунтов с группой идёт по номеру."""
     now = now or _now()
-    chat = str(chat_id) if chat_id not in (None, "") else None
-    if tg_find_group(conn, int(number), chat):
+    who = tg_norm_owner(owner)
+    if tg_find_group(conn, int(number), who):
         raise ValueError(f"группа {number} у этого сотрудника уже есть")
     cur = conn.execute(
-        "INSERT INTO tg_groups(number, title, chat_id, created_at) VALUES(?,?,?,?)",
-        (int(number), (title or "").strip() or None, chat, now))
+        "INSERT INTO tg_groups(number, title, owner, created_at) VALUES(?,?,?,?)",
+        (int(number), (title or "").strip() or None, who, now))
     conn.commit()
     return int(cur.lastrowid)
 
@@ -975,11 +981,21 @@ def tg_set_title(conn, group_id: int, title: str) -> None:
     conn.commit()
 
 
-def tg_find_group(conn, number: int, chat_id=None) -> dict | None:
-    """Группа с таким номером у этого сотрудника (chat_id=None — ничья группа)."""
-    chat = str(chat_id) if chat_id not in (None, "") else None
+def tg_norm_owner(owner) -> str | None:
+    """Ник владельца в едином виде: строчными, без «@». Пусто → None (ничья пачка).
+
+    Сравнение с названиями папок идёт без учёта регистра («Рилликс 4» ↔ «рилликс»),
+    поэтому храним уже нормализованным — иначе «Рилликс» и «рилликс» стали бы
+    двумя разными владельцами."""
+    w = ("" if owner is None else str(owner)).strip().lstrip("@").lower()
+    return w or None
+
+
+def tg_find_group(conn, number: int, owner=None) -> dict | None:
+    """Группа с таким номером у этого сотрудника (owner=None — ничья группа)."""
+    who = tg_norm_owner(owner)
     row = conn.execute(
-        "SELECT * FROM tg_groups WHERE number=? AND chat_id IS ?", (int(number), chat)).fetchone()
+        "SELECT * FROM tg_groups WHERE number=? AND owner IS ?", (int(number), who)).fetchone()
     return dict(row) if row else None
 
 
@@ -988,30 +1004,31 @@ def tg_get_group(conn, group_id: int) -> dict | None:
     return dict(row) if row else None
 
 
-def tg_groups(conn, chat_id=None) -> list[dict]:
-    """Группы: все, либо только этого сотрудника. С числом клиентов в каждой."""
+def tg_groups(conn, owner=None) -> list[dict]:
+    """Группы: все, либо только этого сотрудника (по нику). С числом клиентов."""
     sql = ("SELECT g.*, (SELECT COUNT(*) FROM tg_clients c WHERE c.group_id=g.id) AS clients "
            "FROM tg_groups g")
     args: tuple = ()
-    if chat_id not in (None, ""):
-        sql += " WHERE g.chat_id=?"
-        args = (str(chat_id),)
-    sql += " ORDER BY g.chat_id IS NULL DESC, g.number"
+    who = tg_norm_owner(owner)
+    if who:
+        sql += " WHERE g.owner=?"
+        args = (who,)
+    sql += " ORDER BY g.owner IS NULL DESC, g.number"
     return [dict(r) for r in conn.execute(sql, args).fetchall()]
 
 
-def tg_assign_group(conn, group_id: int, chat_id, now: str | None = None) -> dict:
-    """Меняет владельца группы. Занятый номер у нового сотрудника — ValueError.
+def tg_assign_group(conn, group_id: int, owner, now: str | None = None) -> dict:
+    """Меняет владельца группы (ник). Занятый номер у нового — ValueError.
     Файлы двигает вызывающий (tg_store): БД не знает про диск."""
     g = tg_get_group(conn, group_id)
     if not g:
         raise ValueError("группа не найдена")
-    chat = str(chat_id) if chat_id not in (None, "") else None
-    if chat == g["chat_id"]:
+    who = tg_norm_owner(owner)
+    if who == g["owner"]:
         return g
-    if chat is not None and tg_find_group(conn, g["number"], chat):
+    if who is not None and tg_find_group(conn, g["number"], who):
         raise ValueError(f"у сотрудника уже есть группа {g['number']}")
-    conn.execute("UPDATE tg_groups SET chat_id=? WHERE id=?", (chat, int(group_id)))
+    conn.execute("UPDATE tg_groups SET owner=? WHERE id=?", (who, int(group_id)))
     conn.commit()
     return tg_get_group(conn, group_id)
 
@@ -1051,7 +1068,7 @@ def tg_get_client(conn, client_id: int) -> dict | None:
     """Клиент вместе с номером группы и её владельцем — этого хватает и для
     проверки прав, и для сборки пути к файлам."""
     row = conn.execute(
-        "SELECT c.*, g.number AS group_number, g.chat_id AS group_chat, "
+        "SELECT c.*, g.number AS group_number, g.owner AS group_owner, "
         "       g.title AS group_title "
         "FROM tg_clients c JOIN tg_groups g ON g.id=c.group_id WHERE c.id=?",
         (int(client_id),)).fetchone()

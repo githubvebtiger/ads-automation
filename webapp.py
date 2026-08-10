@@ -1132,6 +1132,76 @@ def api_employee_folders(body: NamesBody, u: dict = Depends(require("admin", "is
     return {"folders": sorted(folders)}
 
 
+def _roster_items(conn) -> list[dict]:
+    """Сотрудники по ролям: таблица roles + файл/переменная TELEGRAM_USERS."""
+    roles = db.list_roles(conn)
+    names = db.list_names(conn)
+    items = []
+    for cid in sorted(bot.user_ids()):              # заведённые файлом/переменной
+        subj = str(cid)
+        items.append({"chat": subj, "name": names.get(subj) or ("id " + subj)})
+    for r in roles:
+        if r["role"] != "user":
+            continue
+        subj = str(r["chat_id"])
+        if subj.startswith("@"):                    # роль выдана по @username
+            uname = subj[1:]
+            chat = db.get_contact_chat_id(conn, uname) or subj
+            name = names.get(str(chat)) or subj
+        else:
+            chat = subj
+            name = names.get(subj) or ("id " + subj)
+        items.append({"chat": str(chat), "name": name})
+    return _dedupe_by_chat(items)
+
+
+def _dedupe_by_chat(items: list[dict]) -> list[dict]:
+    """Один человек — одна строка (роль могли выдать и на @username, и на chat_id)."""
+    seen, uniq = set(), []
+    for it in items:
+        if it["chat"] in seen:
+            continue
+        seen.add(it["chat"])
+        uniq.append(it)
+    return uniq
+
+
+@app.get("/api/tg/owners")
+def api_tg_owners(u: dict = Depends(require("admin", "issuer"))):
+    """Ники сотрудников — ИЗ НАЗВАНИЙ ПАПОК, как и всё остальное в системе.
+
+    Роли для этого не годятся: на проде их почти нет, человек опознаётся папкой
+    («Рилликс 4» → «рилликс»). Папки берём из двух мест: живые из Undetectable и
+    записанные в БД — второе работает, даже когда антик недоступен.
+    """
+    folders = set()
+    try:
+        for p in undetectable.list_profiles():
+            if isinstance(p, dict):
+                f = undetectable._folder_of(p)
+                if f:
+                    folders.add(f)
+    except Exception:
+        pass                                   # антик недоступен — обойдёмся папками из БД
+    with db.connect() as conn:
+        for a in db.list_accounts(conn):
+            f = (a.get("folder") or "").strip()
+            if f:
+                folders.add(f)
+        # ники, которые уже привязаны к человеку: у остальных сотрудник войдёт и
+        # не увидит своей пачки, поэтому помечаем их в списке
+        bound = {db.tg_norm_owner(db.get_nick(conn, str(r["chat_id"])))
+                 for r in db.list_roles(conn)}
+        bound.discard(None)
+    items = {}
+    for f in folders:
+        key = db.tg_norm_owner(_client_of(f))
+        if key:
+            items.setdefault(key, {"owner": key, "name": _client_of(f),
+                                   "bound": key in bound})
+    return {"items": sorted(items.values(), key=lambda x: x["name"].lower())}
+
+
 @app.get("/api/employees_roster")
 def api_employees_roster(u: dict = Depends(require("admin", "issuer"))):
     """Все сотрудники (роль user) — чтобы показать их в списке, даже без заявок.
@@ -1142,32 +1212,7 @@ def api_employees_roster(u: dict = Depends(require("admin", "issuer"))):
     Раньше здесь читалась только таблица, и сотрудники, заведённые файлом, в списке
     не появлялись вовсе — а именно так они и заведены на проде."""
     with db.connect() as conn:
-        roles = db.list_roles(conn)
-        names = db.list_names(conn)
-        items = []
-        for cid in sorted(bot.user_ids()):          # заведённые файлом/переменной
-            subj = str(cid)
-            items.append({"chat": subj, "name": names.get(subj) or ("id " + subj)})
-        for r in roles:
-            if r["role"] != "user":
-                continue
-            subj = str(r["chat_id"])
-            if subj.startswith("@"):                     # роль выдана по @username
-                uname = subj[1:]
-                chat = db.get_contact_chat_id(conn, uname) or subj
-                name = names.get(str(chat)) or subj
-            else:
-                chat = subj
-                name = names.get(subj) or ("id " + subj)
-            items.append({"chat": str(chat), "name": name})
-    # убрать дубли по chat (роль могла быть выдана и на @username, и на chat_id)
-    seen, uniq = set(), []
-    for it in items:
-        if it["chat"] in seen:
-            continue
-        seen.add(it["chat"])
-        uniq.append(it)
-    return {"items": uniq}
+        return {"items": _roster_items(conn)}
 
 
 def _default_nick(conn, chat: str) -> str:
@@ -1279,31 +1324,27 @@ def api_roles_remove(body: RoleBody, u: dict = Depends(require("admin"))):
 
 class TgGroupBody(BaseModel):
     number: int
-    chat: str = ""          # сотрудник; пусто = группа пока ничья
+    owner: str = ""         # НИК сотрудника (как в названиях папок); пусто = ничья
     title: str = ""         # название пачки, необязательное (для людей)
+
+
+class TgOwnerBody(BaseModel):
+    owner: str = ""
 
 
 class TgTitleBody(BaseModel):
     title: str = ""
 
 
-class TgAssignBody(BaseModel):
-    chat: str = ""
-
-
-def _tg_group_view(g: dict, names: dict) -> dict:
-    chat = g.get("chat_id")
+def _tg_group_view(g: dict) -> dict:
     return {"id": g["id"], "number": g["number"], "title": g.get("title") or "",
-            "chat": chat or "",
-            "employee": (names.get(str(chat)) or ("id " + str(chat))) if chat else "",
-            "clients": g.get("clients", 0)}
+            "owner": g.get("owner") or "", "clients": g.get("clients", 0)}
 
 
 @app.get("/api/tg/groups")
 def api_tg_groups(u: dict = Depends(require("admin", "issuer"))):
     with db.connect() as conn:
-        names = db.list_names(conn)          # один раз на весь список, не на группу
-        return {"items": [_tg_group_view(g, names) for g in db.tg_groups(conn)]}
+        return {"items": [_tg_group_view(g) for g in db.tg_groups(conn)]}
 
 
 @app.post("/api/tg/groups")
@@ -1312,13 +1353,14 @@ def api_tg_group_add(body: TgGroupBody, u: dict = Depends(require("admin", "issu
         raise HTTPException(status_code=400, detail="Номер группы должен быть больше нуля")
     with db.connect() as conn:
         title = (body.title or "").strip()
+        owner = db.tg_norm_owner(body.owner)
         try:
-            gid = db.tg_add_group(conn, body.number, body.chat or None, title)
+            gid = db.tg_add_group(conn, body.number, owner, title)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
-        if body.chat:                       # папка появляется только у назначенной группы
+        if owner:                           # папка появляется только у назначенной группы
             try:
-                tg_store.ensure_group(body.chat, body.number, title)
+                tg_store.ensure_group(owner, body.number, title)
             except tg_store.TgStoreError as exc:
                 db.tg_delete_group(conn, gid)      # без папки запись бессмысленна
                 raise HTTPException(status_code=400, detail=str(exc))
@@ -1335,7 +1377,7 @@ def api_tg_group_title(group_id: int, body: TgTitleBody,
         if not g:
             raise HTTPException(status_code=404, detail="Группа не найдена")
         try:
-            tg_store.rename_group(g.get("chat_id"), g["number"],
+            tg_store.rename_group(g.get("owner"), g["number"],
                                   g.get("title") or "", body.title)
         except tg_store.TgStoreError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
@@ -1344,7 +1386,7 @@ def api_tg_group_title(group_id: int, body: TgTitleBody,
 
 
 @app.post("/api/tg/groups/{group_id}/assign")
-def api_tg_group_assign(group_id: int, body: TgAssignBody,
+def api_tg_group_assign(group_id: int, body: TgOwnerBody,
                         u: dict = Depends(require("admin", "issuer"))):
     """Назначает или меняет сотрудника. Папку двигаем ПОСЛЕ проверки в БД: если
     номер у нового занят, до диска дело не дойдёт."""
@@ -1352,9 +1394,9 @@ def api_tg_group_assign(group_id: int, body: TgAssignBody,
         g = db.tg_get_group(conn, group_id)
         if not g:
             raise HTTPException(status_code=404, detail="Группа не найдена")
-        old = g.get("chat_id")
-        new = body.chat or None
-        if str(old or "") == str(new or ""):
+        old = g.get("owner")
+        new = db.tg_norm_owner(body.owner)
+        if (old or "") == (new or ""):
             return {"ok": True, "unchanged": True}
         try:
             db.tg_assign_group(conn, group_id, new)
@@ -1375,7 +1417,7 @@ def api_tg_group_delete(group_id: int, u: dict = Depends(require("admin", "issue
         g = db.tg_get_group(conn, group_id)
         if not g:
             raise HTTPException(status_code=404, detail="Группа не найдена")
-        tg_store.delete_group(g.get("chat_id"), g["number"], g.get("title") or "")
+        tg_store.delete_group(g.get("owner"), g["number"], g.get("title") or "")
         db.tg_delete_group(conn, group_id)
         return {"ok": True}
 
@@ -1403,7 +1445,7 @@ async def api_tg_upload(group_id: int = Form(...), files: list[UploadFile] = Fil
         g = db.tg_get_group(conn, group_id)
         if not g:
             raise HTTPException(status_code=404, detail="Группа не найдена")
-        if not g.get("chat_id"):
+        if not g.get("owner"):
             raise HTTPException(status_code=400,
                                 detail="У группы нет сотрудника — сначала назначьте")
         picked: dict[str, dict[str, bytes]] = {}
@@ -1428,7 +1470,7 @@ async def api_tg_upload(group_id: int = Form(...), files: list[UploadFile] = Fil
         for name, blobs in picked.items():
             try:
                 status, error = tg_store.save_client_files(
-                    g["chat_id"], g["number"], name, blobs, g.get("title") or "")
+                    g["owner"], g["number"], name, blobs, g.get("title") or "")
             except tg_store.TgStoreError as exc:
                 errors.append(f"{name}: {exc}")
                 continue
@@ -1445,7 +1487,7 @@ def api_tg_client_delete(client_id: int, u: dict = Depends(require("admin", "iss
         c = db.tg_get_client(conn, client_id)
         if not c:
             raise HTTPException(status_code=404, detail="Клиент не найден")
-        tg_store.delete_client(c["group_chat"], c["group_number"], c["name"],
+        tg_store.delete_client(c["group_owner"], c["group_number"], c["name"],
                                c.get("group_title") or "")
         db.tg_delete_client(conn, client_id)
         return {"ok": True}
@@ -1453,10 +1495,15 @@ def api_tg_client_delete(client_id: int, u: dict = Depends(require("admin", "iss
 
 @app.get("/api/tg/my")
 def api_tg_my(u: dict = Depends(require("admin", "issuer", "user"))):
-    """Свои группы и аккаунты — по chat_id того, кто спрашивает."""
+    """Свои группы и аккаунты — по НИКУ того, кто спрашивает.
+
+    Ник берём так же, как для ВК-папок (_nick_of): из таблицы nicks, иначе
+    @username. Не проставлен — человек не увидит ничего, и это честнее, чем
+    показать ему чужое."""
     with db.connect() as conn:
+        nick = _nick_of(conn, u["chat_id"])
         out = []
-        for g in db.tg_groups(conn, u["chat_id"]):
+        for g in db.tg_groups(conn, nick):
             out.append({"id": g["id"], "number": g["number"],
                         "title": g.get("title") or "",
                         "items": db.tg_clients(conn, g["id"])})
@@ -1475,7 +1522,7 @@ def api_tg_code(client_id: int, u: dict = Depends(require("admin", "issuer", "us
         c = db.tg_get_client(conn, client_id)
         if not c:
             raise HTTPException(status_code=404, detail="Аккаунт не найден")
-        if u["role"] == "user" and str(c.get("group_chat") or "") != str(u["chat_id"]):
+        if u["role"] == "user" and (c.get("group_owner") or "") != _nick_of(conn, u["chat_id"]):
             raise HTTPException(status_code=403, detail="Это не ваш аккаунт")
         if c.get("status") != "ready":
             raise HTTPException(status_code=400,

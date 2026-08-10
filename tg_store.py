@@ -2,7 +2,7 @@
 
 Раскладка:
 
-    <STORAGE>/Сотрудник <chat_id>/Группа <N> - <название>/<1.2.3 Имя>/<1.2.3 Имя>.session
+    <STORAGE>/Сотрудник <ник>/Группа <N> - <название>/<1.2.3 Имя>/<1.2.3 Имя>.session
                                                                      /<1.2.3 Имя>.json
 
 Имена файлов повторяют имя клиента, а не фиксированные «session» и «json» из ТЗ:
@@ -81,8 +81,9 @@ def parse_name(raw: str) -> tuple[str, int]:
     return name, int(m.group(2))
 
 
-def employee_dir(chat_id) -> Path:
-    return STORAGE / safe_part(f"Сотрудник {chat_id}")
+def employee_dir(owner) -> Path:
+    """Папка сотрудника подписана его НИКОМ — тем же, что в названиях папок ВК."""
+    return STORAGE / safe_part(f"Сотрудник {owner}")
 
 
 def group_folder_name(number: int, title: str = "") -> str:
@@ -96,38 +97,38 @@ def group_folder_name(number: int, title: str = "") -> str:
     return safe_part(f"Группа {int(number)}" + (f" - {t}" if t else ""))
 
 
-def group_dir(chat_id, number: int, title: str = "") -> Path:
+def group_dir(owner, number: int, title: str = "") -> Path:
     """Папка группы. У ничьей группы папки нет — она появляется при назначении."""
-    if chat_id in (None, ""):
+    if owner in (None, ""):
         raise TgStoreError("у группы нет сотрудника — папка не создаётся")
-    return employee_dir(chat_id) / group_folder_name(number, title)
+    return employee_dir(owner) / group_folder_name(number, title)
 
 
-def client_dir(chat_id, number: int, name: str, title: str = "") -> Path:
-    return group_dir(chat_id, number, title) / safe_part(name)
+def client_dir(owner, number: int, name: str, title: str = "") -> Path:
+    return group_dir(owner, number, title) / safe_part(name)
 
 
-def session_file(chat_id, number: int, name: str, title: str = "") -> Path:
+def session_file(owner, number: int, name: str, title: str = "") -> Path:
     """Путь к .session — именно его получит скрипт получения кода."""
-    return file_path(client_dir(chat_id, number, name, title), "session")
+    return file_path(client_dir(owner, number, name, title), "session")
 
 
-def ensure_group(chat_id, number: int, title: str = "") -> Path:
-    path = group_dir(chat_id, number, title)
+def ensure_group(owner, number: int, title: str = "") -> Path:
+    path = group_dir(owner, number, title)
     path.mkdir(parents=True, exist_ok=True)
     return path
 
 
-def rename_group(chat_id, number: int, old_title: str, new_title: str) -> None:
+def rename_group(owner, number: int, old_title: str, new_title: str) -> None:
     """Переименовывает папку пачки под новое название.
 
     Переносить нечего (группа ничья или папки ещё нет) — молча выходим: запись в
     БД и так верна, а папка появится сразу с новым именем.
     """
-    if chat_id in (None, ""):
+    if owner in (None, ""):
         return
-    src = group_dir(chat_id, number, old_title)
-    dst = group_dir(chat_id, number, new_title)
+    src = group_dir(owner, number, old_title)
+    dst = group_dir(owner, number, new_title)
     if src == dst or not src.exists():
         return
     if dst.exists():
@@ -159,14 +160,14 @@ def client_state(path: Path) -> tuple[str, str]:
     return "error", "не хватает файлов: " + ", ".join(missing)
 
 
-def save_client_files(chat_id, number: int, name: str, files: dict[str, bytes],
+def save_client_files(owner, number: int, name: str, files: dict[str, bytes],
                       title: str = "") -> tuple[str, str]:
     """Кладёт файлы клиента (ключи: «session» и/или «json»). Пишет во временный
     файл и переносит на место — чтобы никто не увидел полузаписанную сессию.
 
     Возвращает (статус, ошибка) по итоговому составу папки.
     """
-    path = client_dir(chat_id, number, name, title)
+    path = client_dir(owner, number, name, title)
     path.mkdir(parents=True, exist_ok=True)
     for kind, blob in files.items():
         if kind not in ("session", "json"):
@@ -182,42 +183,42 @@ def save_client_files(chat_id, number: int, name: str, files: dict[str, bytes],
     return client_state(path)
 
 
-def move_group(old_chat, new_chat, number: int, title: str = "") -> None:
+def move_group(old_owner, new_owner, number: int, title: str = "") -> None:
     """Переносит папку группы другому сотруднику. Если папки не было (группа была
     ничья) — просто создаёт новую. Занятость номера проверяет БД, не мы."""
-    dst = group_dir(new_chat, number, title)
+    dst = group_dir(new_owner, number, title)
     if dst.exists():
         raise TgStoreError(f"у сотрудника уже есть папка «{dst.name}»")
-    if old_chat in (None, ""):
-        ensure_group(new_chat, number, title)
+    if old_owner in (None, ""):
+        ensure_group(new_owner, number, title)
         return
-    src = group_dir(old_chat, number, title)
+    src = group_dir(old_owner, number, title)
     dst.parent.mkdir(parents=True, exist_ok=True)
     if not src.exists():
-        ensure_group(new_chat, number, title)
+        ensure_group(new_owner, number, title)
         return
     shutil.move(str(src), str(dst))
 
 
-def delete_group(chat_id, number: int, title: str = "") -> None:
+def delete_group(owner, number: int, title: str = "") -> None:
     """Убирает папку группы со всем содержимым — в корзину, а не насовсем.
 
     Сессия это полный доступ к аккаунту: один неверный клик не должен быть
     необратимым. Корзину чистим руками, когда точно не жалко.
     """
-    if chat_id in (None, ""):
+    if owner in (None, ""):
         return
-    src = group_dir(chat_id, number, title)
+    src = group_dir(owner, number, title)
     if src.exists():
-        _to_trash(src, f"Сотрудник {chat_id} {src.name}")
+        _to_trash(src, f"Сотрудник {owner} {src.name}")
 
 
-def delete_client(chat_id, number: int, name: str, title: str = "") -> None:
-    if chat_id in (None, ""):
+def delete_client(owner, number: int, name: str, title: str = "") -> None:
+    if owner in (None, ""):
         return
-    src = client_dir(chat_id, number, name, title)
+    src = client_dir(owner, number, name, title)
     if src.exists():
-        _to_trash(src, f"Сотрудник {chat_id} Группа {number} {name}")
+        _to_trash(src, f"Сотрудник {owner} Группа {number} {name}")
 
 
 def _to_trash(src: Path, label: str) -> None:
@@ -231,12 +232,12 @@ def _to_trash(src: Path, label: str) -> None:
     shutil.move(str(src), str(dst))
 
 
-def scan_group(chat_id, number: int, title: str = "") -> list[dict]:
+def scan_group(owner, number: int, title: str = "") -> list[dict]:
     """Что реально лежит в папке группы: [{name, status, error}]. Нужно, чтобы
     сверить диск с базой (файлы могли положить руками, минуя сайт)."""
-    if chat_id in (None, ""):
+    if owner in (None, ""):
         return []
-    path = group_dir(chat_id, number, title)
+    path = group_dir(owner, number, title)
     if not path.is_dir():
         return []
     out = []

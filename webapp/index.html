@@ -1148,9 +1148,12 @@ function parseBulk(text){ const out=[]; (text||"").split(/\r?\n/).forEach(line=>
 // Группы (они же пачки) слева, содержимое выбранной группы справа. Сессии создаются
 // вне сайта и приходят готовыми файлами — здесь только учёт, права и загрузка.
 let TGROUP=null, TGROUPS=[], TGQ="", TGUP=null;
+let TGOWNERS=null;
 async function renderTg(){
   shell('<div style="display:flex;height:100%;overflow:hidden"><div id="tgcol" style="width:248px;flex:none;background:#fff;border-right:1px solid var(--line);display:flex;flex-direction:column"></div><div id="tgdetail" style="flex:1;display:flex;flex-direction:column;overflow:hidden;min-width:0"></div></div>');
-  await ensureRoster();
+  // кого можно назначить: ники ИЗ НАЗВАНИЙ ПАПОК — так человек опознаётся во всей
+  // системе. По ролям список был пуст: на проде роли почти не заводят.
+  try{ TGOWNERS=(await api("/api/tg/owners")).items||[]; }catch(e){ TGOWNERS=[]; }
   await loadTgGroups();
 }
 async function loadTgGroups(){
@@ -1164,7 +1167,7 @@ async function loadTgGroups(){
 function tgName(g){ return "Группа "+g.number+(g.title?" — "+esc(g.title):""); }
 function tgRow(g){
   const on=g.id===TGROUP;
-  const who=g.chat?esc(g.employee):'<span style="color:var(--faint)">без сотрудника</span>';
+  const who=g.owner?esc(g.owner):'<span style="color:var(--faint)">без сотрудника</span>';
   return '<div data-tgg="'+g.id+'" style="padding:9px 11px;border-radius:9px;cursor:pointer;'+(on?"background:var(--accent-bg)":"")+'">'+
     '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">'+
       '<span style="font-size:13.5px;font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+tgName(g)+'</span>'+
@@ -1200,15 +1203,15 @@ async function drawTgDetail(){
     '<div style="padding:20px 24px 14px;border-bottom:1px solid var(--line);display:flex;align-items:flex-start;gap:14px;flex-wrap:wrap">'+
       '<div style="min-width:0"><div style="font-size:17px;font-weight:700">'+tgName(g)+'</div>'+
       '<div style="font-size:12.5px;color:var(--muted);margin-top:3px">'+
-        (g.chat?esc(g.employee):'<span style="color:#c23b3b">сотрудник не назначен — загрузка недоступна</span>')+
+        (g.owner?esc(g.owner):'<span style="color:#c23b3b">сотрудник не назначен — загрузка недоступна</span>')+
         ' · '+items.length+' '+plural(items.length,"аккаунт","аккаунта","аккаунтов")+
         (bad?' · <span style="color:#c23b3b">'+bad+' с проблемой</span>':"")+'</div></div>'+
       '<div style="margin-left:auto;display:flex;gap:8px">'+
         '<button class="btn" id="tgRename">'+(g.title?"Переименовать":"Дать название")+'</button>'+
-        '<button class="btn" id="tgAssign">'+(g.chat?"Сменить сотрудника":"Назначить сотрудника")+'</button>'+
+        '<button class="btn" id="tgAssign">'+(g.owner?"Сменить сотрудника":"Назначить сотрудника")+'</button>'+
         '<button class="btn" id="tgDel" style="color:#c23b3b">Удалить группу</button></div></div>'+
     '<div style="flex:1;overflow-y:auto;padding:18px 24px 24px">'+
-      (g.chat?tgDropZone():"")+
+      (g.owner?tgDropZone():"")+
       (items.length?('<div style="border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#fff">'+
         items.map(tgClientRow).join("")+'</div>'):
         '<div class="empty" style="padding:28px 14px">Аккаунтов пока нет.</div>')+
@@ -1216,7 +1219,7 @@ async function drawTgDetail(){
   box.querySelector("#tgRename").onclick=()=>tgRename(g);
   box.querySelector("#tgAssign").onclick=()=>tgAssign(g);
   box.querySelector("#tgDel").onclick=()=>tgDeleteGroup(g);
-  if(g.chat) wireTgDrop(box, g);
+  if(g.owner) wireTgDrop(box, g);
   box.querySelectorAll("[data-tgcode]").forEach(b=>b.onclick=()=>tgAskCode(+b.dataset.tgcode));
   box.querySelectorAll("[data-tgdel]").forEach(b=>b.onclick=()=>tgDeleteClient(+b.dataset.tgdel, b.dataset.tgname));
 }
@@ -1282,10 +1285,10 @@ async function tgCreate(){
   if(got===null) return;
   const n=parseInt(String(got.num).trim(),10);
   if(!(n>0)) return toast("Номер должен быть числом больше нуля");
-  const chat=await tgPickEmployee("Кому эта группа?", true);
-  if(chat===null) return;
+  const owner=await tgPickEmployee("Кому эта группа?", true);
+  if(owner===null) return;
   try{ await api("/api/tg/groups",{method:"POST",
-    body:JSON.stringify({number:n, chat:chat, title:got.title})}); }
+    body:JSON.stringify({number:n, owner:owner, title:got.title})}); }
   catch(e){ return toast(e.message); }
   toast("Группа "+n+" создана");
   await loadTgGroups();
@@ -1322,9 +1325,9 @@ function tgTextModal(title, value, placeholder, hint){
   });
 }
 async function tgAssign(g){
-  const chat=await tgPickEmployee("Группа "+g.number+" — кому?", true);
-  if(chat===null) return;
-  try{ await api("/api/tg/groups/"+g.id+"/assign",{method:"POST",body:JSON.stringify({chat:chat})}); }
+  const owner=await tgPickEmployee(tgName(g)+" — кому?", true);
+  if(owner===null) return;
+  try{ await api("/api/tg/groups/"+g.id+"/assign",{method:"POST",body:JSON.stringify({owner:owner})}); }
   catch(e){ return toast(e.message); }
   toast("Сотрудник изменён");
   await loadTgGroups();
@@ -1402,15 +1405,18 @@ function tgNumberModal(){
 }
 // выбор сотрудника из ролей; allowNone — можно оставить группу ничьей
 function tgPickEmployee(title, allowNone){
-  const list=(ROSTER||[]);
+  const list=(TGOWNERS||[]);
   return new Promise(resolve=>{
     const o=document.createElement("div"); o.className="over";
     o.innerHTML='<div class="modal" style="width:420px"><div style="padding:22px 24px">'+
       '<div style="font-size:16.5px;font-weight:700;margin-bottom:14px">'+esc(title)+'</div>'+
       '<div style="max-height:300px;overflow-y:auto;display:flex;flex-direction:column;gap:2px">'+
       (allowNone?'<div data-pick="" style="padding:9px 11px;border-radius:8px;cursor:pointer;font-size:13px;color:var(--muted)">— пока без сотрудника —</div>':"")+
-      (list.length?list.map(e=>'<div data-pick="'+esc(e.chat)+'" style="padding:9px 11px;border-radius:8px;cursor:pointer;font-size:13px">'+esc(e.name)+'</div>').join(""):
-        '<div class="empty" style="padding:18px">Сотрудников нет.</div>')+
+      (list.length?list.map(e=>'<div data-pick="'+esc(e.owner)+'" style="padding:9px 11px;border-radius:8px;cursor:pointer;font-size:13px;display:flex;align-items:center;gap:8px">'+
+        '<span style="flex:1;min-width:0">'+esc(e.name)+'</span>'+
+        (e.bound?"":'<span class="chip" style="background:#f5f1e7;color:#8a6d2f" title="Ник не привязан к человеку: он войдёт и не увидит эту пачку. Привязка — в разделе «Сотрудники».">не привязан</span>')+
+        '</div>').join(""):
+        '<div class="empty" style="padding:18px">Папок не нашлось. Ники берутся из названий папок аккаунтов.</div>')+
       '</div><div style="display:flex;justify-content:flex-end;margin-top:16px"><button class="btn" id="pcancel">Отмена</button></div>'+
       '</div></div>';
     document.body.appendChild(o);
