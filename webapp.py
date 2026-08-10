@@ -23,6 +23,7 @@ from pathlib import Path
 
 import bot
 import db
+import tg_code
 import tg_store
 import undetectable
 import webauth
@@ -1512,11 +1513,11 @@ def api_tg_my(u: dict = Depends(require("admin", "issuer", "user"))):
 
 @app.post("/api/tg/code/{client_id}")
 def api_tg_code(client_id: int, u: dict = Depends(require("admin", "issuer", "user"))):
-    """ЗАГЛУШКА: сюда встанет вызов скрипта получения кода.
+    """Код подтверждения из Telegram — вызовом ops/get_code.py.
 
-    Права проверяем уже сейчас — чтобы при подключении скрипта не пришлось
-    вспоминать, кому что можно: клиент отдаётся только владельцу его группы
-    (админ и выдающий видят всё).
+    Соединение с БД закрываем ДО запуска скрипта: он идёт в сеть до полутора минут,
+    и открытая транзакция всё это время держала бы единственный слот писателя
+    SQLite (см. tests/test_db_locking.py).
     """
     with db.connect() as conn:
         c = db.tg_get_client(conn, client_id)
@@ -1527,8 +1528,17 @@ def api_tg_code(client_id: int, u: dict = Depends(require("admin", "issuer", "us
         if c.get("status") != "ready":
             raise HTTPException(status_code=400,
                                 detail=c.get("error") or "Файлы аккаунта не готовы")
-        return {"ok": True, "stub": True, "code": "00000",
-                "message": "Заглушка: скрипт получения кода ещё не подключён"}
+        session = tg_store.session_file(c["group_owner"], c["group_number"],
+                                        c["name"], c.get("group_title") or "")
+    try:
+        code = tg_code.request_code(session, tg_store.file_path(session.parent, "json"))
+    except tg_code.CodeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    # В журнал пишем ФАКТ запроса, но не сам код: он одноразовый, а вопрос
+    # «кто и когда брал код» разбирать придётся.
+    with db.connect() as conn:
+        db.log_event(conn, c["name"], "tg_code", "код запросил " + str(u["chat_id"]))
+    return {"ok": True, "code": code}
 
 
 # --- статика (фронтенд Mini App) ----------------------------------------------

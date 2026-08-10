@@ -288,7 +288,65 @@ def test_employee_sees_only_own_accounts(client):
     assert [c["name"] for c in mine[0]["items"]] == ["1.2.3 Мой"]
 
 
-def test_employee_cannot_ask_code_for_foreign_account(client):
+def test_code_endpoint_calls_the_script_and_returns_the_code(client, monkeypatch):
+    """Эндпоинт связывает аккаунт со скриптом: путь к сессии он обязан собрать сам."""
+    import tg_code
+    gid = client.post("/api/tg/groups", json={"number": 2, "owner": "рилликс", "title": "Рилликс"},
+                      headers=_hdr(999)).json()["id"]
+    client.post("/api/tg/upload", data={"group_id": gid},
+                files=_files("1.2.3 Иван.session", "1.2.3 Иван.json"), headers=_hdr(999))
+    cid = client.get(f"/api/tg/clients?group_id={gid}",
+                     headers=_hdr(999)).json()["items"][0]["id"]
+    seen = {}
+
+    def fake(session, json_path=None, **kw):
+        seen["session"] = str(session)
+        return "01234"
+
+    monkeypatch.setattr(tg_code, "request_code", fake)
+    r = client.post(f"/api/tg/code/{cid}", headers=_hdr(999))
+    assert r.json() == {"ok": True, "code": "01234"}
+    assert seen["session"].endswith("1.2.3 Иван.session")
+    assert "Группа 2 - Рилликс" in seen["session"]
+
+
+def test_code_failure_is_shown_as_text(client, monkeypatch):
+    import tg_code
+    gid = client.post("/api/tg/groups", json={"number": 2, "owner": "рилликс"},
+                      headers=_hdr(999)).json()["id"]
+    client.post("/api/tg/upload", data={"group_id": gid},
+                files=_files("1.2.3 Иван.session", "1.2.3 Иван.json"), headers=_hdr(999))
+    cid = client.get(f"/api/tg/clients?group_id={gid}",
+                     headers=_hdr(999)).json()["items"][0]["id"]
+
+    def boom(*a, **k):
+        raise tg_code.CodeError("сессия отозвана")
+
+    monkeypatch.setattr(tg_code, "request_code", boom)
+    r = client.post(f"/api/tg/code/{cid}", headers=_hdr(999))
+    assert r.status_code == 400 and r.json()["detail"] == "сессия отозвана"
+
+
+def test_code_request_is_logged_without_the_code(client, monkeypatch):
+    """Кто и когда брал код — разбирать придётся; сам код одноразовый и не хранится."""
+    import tg_code
+    gid = client.post("/api/tg/groups", json={"number": 2, "owner": "рилликс"},
+                      headers=_hdr(999)).json()["id"]
+    client.post("/api/tg/upload", data={"group_id": gid},
+                files=_files("1.2.3 Иван.session", "1.2.3 Иван.json"), headers=_hdr(999))
+    cid = client.get(f"/api/tg/clients?group_id={gid}",
+                     headers=_hdr(999)).json()["items"][0]["id"]
+    monkeypatch.setattr(tg_code, "request_code", lambda *a, **k: "98765")
+    client.post(f"/api/tg/code/{cid}", headers=_hdr(999))
+    with db.connect() as c:
+        events = [dict(r) for r in db.account_log(c, "1.2.3 Иван")]
+    assert any(e["kind"] == "tg_code" for e in events)
+    assert all("98765" not in (e["detail"] or "") for e in events)
+
+
+def test_employee_cannot_ask_code_for_foreign_account(client, monkeypatch):
+    import tg_code
+    monkeypatch.setattr(tg_code, "request_code", lambda *a, **k: "01234")
     gid = client.post("/api/tg/groups", json={"number": 3, "owner": "эссенс"},
                       headers=_hdr(999)).json()["id"]
     client.post("/api/tg/upload", data={"group_id": gid},

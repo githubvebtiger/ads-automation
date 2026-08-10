@@ -1220,7 +1220,7 @@ async function drawTgDetail(){
   box.querySelector("#tgAssign").onclick=()=>tgAssign(g);
   box.querySelector("#tgDel").onclick=()=>tgDeleteGroup(g);
   if(g.owner) wireTgDrop(box, g);
-  box.querySelectorAll("[data-tgcode]").forEach(b=>b.onclick=()=>tgAskCode(+b.dataset.tgcode));
+  box.querySelectorAll("[data-tgcode]").forEach(b=>b.onclick=()=>tgAskCode(+b.dataset.tgcode, b));
   box.querySelectorAll("[data-tgdel]").forEach(b=>b.onclick=()=>tgDeleteClient(+b.dataset.tgdel, b.dataset.tgname));
 }
 function tgClientRow(c){
@@ -1349,17 +1349,29 @@ async function tgDeleteClient(id, name){
   toast("Аккаунт удалён");
   await loadTgGroups();
 }
-async function tgAskCode(id){
-  let d;
-  try{ d=await api("/api/tg/code/"+id,{method:"POST"}); }
-  catch(e){ return toast(e.message); }
-  // Заглушку показываем ЗАГЛУШКОЙ: никакого правдоподобного пятизначного числа,
-  // иначе кто-нибудь попробует им воспользоваться и потратит время впустую.
-  if(d.stub) return tgInfoModal("Скрипт ещё не подключён",
-    '<div>Кнопка и права уже работают, но настоящий код появится здесь только после '+
-    'подключения скрипта получения кода.</div>');
-  tgInfoModal("Код из Telegram",
-    '<div class="mono" style="font-size:26px;letter-spacing:.12em;color:var(--text);text-align:center;padding:10px 0">'+esc(d.code)+'</div>');
+async function tgAskCode(id, btn){ return askCode(id, btn); }
+// Запрос кода идёт до полутора минут: скрипт ждёт, пока Telegram пришлёт свежий.
+// Поэтому кнопка блокируется и показывает отсчёт — иначе человек решит, что
+// интерфейс завис, и начнёт жать повторно.
+async function askCode(id, btn){
+  const back=btn?btn.textContent:"";
+  let sec=0, t=null;
+  if(btn){ btn.disabled=true; btn.textContent="Ждём код… 0 с";
+    t=setInterval(()=>{ sec++; btn.textContent="Ждём код… "+sec+" с"; }, 1000); }
+  try{
+    const d=await api("/api/tg/code/"+id,{method:"POST"});
+    codeModal(d.code);
+  }catch(e){
+    tgInfoModal("Код не пришёл", '<div>'+esc(e.message)+'</div>');
+  }finally{
+    if(btn){ clearInterval(t); btn.disabled=false; btn.textContent=back; }
+  }
+}
+// Код показываем крупно и моноширинным: его переписывают глазами в чужое окно.
+function codeModal(code){
+  return tgInfoModal("Код из Telegram",
+    '<div class="mono" style="font-size:30px;letter-spacing:.14em;color:var(--text);text-align:center;padding:12px 0">'+esc(code)+'</div>'+
+    '<div style="text-align:center">Код живёт недолго — вводите сразу.</div>');
 }
 // простое окно «прочитал и закрыл» — confirmModal для этого не годится, у него две кнопки
 function tgInfoModal(title, html){
@@ -1629,7 +1641,7 @@ async function drawMyTg(){
   const inp=box.querySelector("#mytgq");
   if(inp) inp.oninput=()=>{ MYTGQ=inp.value; const c=inp.selectionStart; drawMyTg().then(()=>{
     const n=document.getElementById("mytgq"); if(n){ n.focus(); n.setSelectionRange(c,c); } }); };
-  box.querySelectorAll("[data-mycode]").forEach(b=>b.onclick=()=>myTgCode(+b.dataset.mycode));
+  box.querySelectorAll("[data-mycode]").forEach(b=>b.onclick=()=>myTgCode(+b.dataset.mycode, b));
 }
 function myTgRow(c){
   const ok=c.status==="ready";
@@ -1638,16 +1650,10 @@ function myTgRow(c){
     (ok?"":'<span class="chip" style="background:#fdecec;color:#c23b3b">⚠ '+esc(c.error||"проблема")+'</span>')+
     '<button class="btn'+(ok?" pri":"")+'" data-mycode="'+c.id+'" style="flex:none;padding:7px 13px;font-size:12.5px"'+(ok?"":" disabled")+'>Запросить код</button></div>';
 }
-async function myTgCode(id){
-  if(DEMO||id<0) return tgInfoModal("Скрипт ещё не подключён",
-    '<div>Кнопка и права уже работают. Настоящий код из Telegram появится здесь после подключения скрипта.</div>');
-  let d;
-  try{ d=await api("/api/tg/code/"+id,{method:"POST"}); }
-  catch(e){ return toast(e.message); }
-  if(d.stub) return tgInfoModal("Скрипт ещё не подключён",
-    '<div>Кнопка и права уже работают. Настоящий код из Telegram появится здесь после подключения скрипта.</div>');
-  tgInfoModal("Код из Telegram",
-    '<div class="mono" style="font-size:26px;letter-spacing:.12em;color:var(--text);text-align:center;padding:10px 0">'+esc(d.code)+'</div>');
+async function myTgCode(id, btn){
+  if(DEMO||id<0) return tgInfoModal("Демо",
+    '<div>Это вымышленный аккаунт — настоящий код здесь взять неоткуда.</div>');
+  return askCode(id, btn);
 }
 let MYSCOPE="open", MYLIMIT=50;   // «Мои заявки»: показывать активные / все, сколько тянуть
 async function drawMyRequests(){
