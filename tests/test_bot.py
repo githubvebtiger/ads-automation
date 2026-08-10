@@ -606,3 +606,75 @@ def test_web_login_link_round_trips(monkeypatch):
 def test_web_login_link_none_without_url(monkeypatch):
     monkeypatch.setattr(bot, "WEBAPP_URL", "")
     assert bot._web_login_link(555, "x") is None
+
+
+def test_web_login_link_takes_another_host(monkeypatch):
+    """Тестовая копия — тот же токен, другой домен: подпись общая, значит ссылка
+    подходит обеим копиям, и подменять надо только адрес."""
+    import webauth
+    monkeypatch.setattr(bot, "WEBAPP_URL", "https://app.example.com")
+    monkeypatch.setattr(bot, "load_token", lambda: "123:TOK")
+    monkeypatch.delenv("VK_WEBAPP_SECRET", raising=False)
+    link = bot._web_login_link(555, "boss", "https://test.example.com")
+    assert link.startswith("https://test.example.com/auth/tg?s=")
+    from urllib.parse import urlsplit, parse_qs
+    tok = parse_qs(urlsplit(link).query)["s"][0]
+    assert webauth.read_session(tok, webauth.session_secret("123:TOK"))["chat_id"] == 555
+
+
+def test_web_login_link_ignores_path_of_the_base(monkeypatch):
+    """Адрес могли задать с путём — берём только схему и хост, иначе получится
+    https://test.example.com/panel/auth/tg и 404."""
+    monkeypatch.setattr(bot, "load_token", lambda: "123:TOK")
+    monkeypatch.delenv("VK_WEBAPP_SECRET", raising=False)
+    link = bot._web_login_link(555, "boss", "https://test.example.com/panel/")
+    assert link.startswith("https://test.example.com/auth/tg?s=")
+
+
+def test_test_site_link_absent_when_not_configured(monkeypatch):
+    monkeypatch.setattr(bot, "WEBAPP_URL", "")
+    monkeypatch.setattr(bot, "TEST_WEBAPP_URL", "")
+    assert bot._web_login_link(555, "x", bot.TEST_WEBAPP_URL) is None
+
+
+# --- /testsite: вход в тестовую копию ------------------------------------------
+
+class _FakeUpdate:
+    """Минимальный update: команде нужны chat_id, пользователь и reply_text."""
+    def __init__(self, chat_id=555, username="boss"):
+        self.message = _FakeMessage()
+        self.effective_chat = type("C", (), {"id": chat_id})()
+        self.effective_user = type("U", (), {"username": username,
+                                             "full_name": "Босс"})()
+
+
+def _run_testsite(monkeypatch, test_url, role="admin"):
+    monkeypatch.setattr(bot, "TEST_WEBAPP_URL", test_url)
+    monkeypatch.setattr(bot, "WEBAPP_URL", "https://app.example.com")
+    monkeypatch.setattr(bot, "load_token", lambda: "123:TOK")
+    monkeypatch.setattr(bot, "_remember_contact", lambda *a, **k: None)
+    monkeypatch.setattr(bot, "_role", lambda *a, **k: role)
+    monkeypatch.setattr(bot, "_menu_markup", lambda r: None)
+    monkeypatch.delenv("VK_WEBAPP_SECRET", raising=False)
+    upd = _FakeUpdate()
+    asyncio.run(bot.cmd_testsite(upd, None))
+    return upd.message.calls[-1]
+
+
+def test_testsite_gives_a_button_to_the_test_host(monkeypatch):
+    pytest.importorskip("telegram")      # кнопку строит python-telegram-bot
+    text, kwargs = _run_testsite(monkeypatch, "https://test.example.com")
+    url = kwargs["reply_markup"].inline_keyboard[0][0].url
+    assert url.startswith("https://test.example.com/auth/tg?s=")
+    assert "НЕ попадут" in text          # предупреждение про отдельную базу — обязательно
+
+
+def test_testsite_says_so_when_not_configured(monkeypatch):
+    text, kwargs = _run_testsite(monkeypatch, "")
+    assert "не настроена" in text.lower()
+    assert kwargs.get("reply_markup") is None    # кнопки нет — вести некуда
+
+
+def test_testsite_refuses_without_role(monkeypatch):
+    text, _ = _run_testsite(monkeypatch, "https://test.example.com", role=None)
+    assert "Доступ не настроен" in text
