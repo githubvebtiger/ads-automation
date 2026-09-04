@@ -95,7 +95,10 @@ def _do_create(acc, create_profile, to_cloud, get_profile, proxy_type,
     config = {"name": acc["name"], "os": "Windows", "browser": "Chrome"}
     _screen = pick_screen()
     if _screen:
+        # Оба имени сразу. Раньше Undetectable понимал «screen», после обновления —
+        # только «resolution»; прислав оба, не зависим от того, какая версия стоит.
         config["screen"] = _screen
+        config["resolution"] = _screen
     if proxy_override:
         config["proxy"] = proxy_override
     elif acc.get("proxy"):
