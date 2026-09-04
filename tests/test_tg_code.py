@@ -120,3 +120,15 @@ def test_our_own_limits_are_passed_not_the_script_defaults(tmp_path):
     assert cmd[cmd.index("--flood-sleep-threshold") + 1] == "0"
     assert float(cmd[cmd.index("--max-code-age") + 1]) == tg_code.MAX_CODE_AGE
     assert cmd[cmd.index("--json") + 1] == str(tmp_path / "s.json")
+
+
+def test_locked_session_is_explained_in_plain_words(tmp_path):
+    out = '{"status":"error","message":"x.session: критическая ошибка: database is locked"}'
+    with pytest.raises(tg_code.CodeError, match="занят другим запросом"):
+        tg_code.request_code(tmp_path / "s.session", run=_run(out, 1))
+
+
+def test_unknown_errors_pass_through_untouched(tmp_path):
+    out = '{"status":"error","message":"номер телефона забанен"}'
+    with pytest.raises(tg_code.CodeError, match="номер телефона забанен"):
+        tg_code.request_code(tmp_path / "s.session", run=_run(out, 1))

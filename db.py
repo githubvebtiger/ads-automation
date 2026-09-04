@@ -124,7 +124,7 @@ CREATE TABLE IF NOT EXISTS tg_clients (
     created_at TEXT,
     updated_at TEXT
 );
-CREATE UNIQUE INDEX IF NOT EXISTS idx_tgclient_name ON tg_clients(group_id, name);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_tgclient_name ON tg_clients(group_id, name COLLATE NOCASE);
 """
 
 # Колонки notifications, добавленные позже — миграция старых БД.
@@ -1045,11 +1045,17 @@ def tg_upsert_client(conn, group_id: int, name: str, status: str = "ready",
     """Заводит клиента или обновляет его состояние. Вернёт id."""
     now = now or _now()
     name = (name or "").strip()
-    row = conn.execute("SELECT id FROM tg_clients WHERE group_id=? AND name=?",
-                       (int(group_id), name)).fetchone()
+    # Сравниваем без учёта регистра: на диске Windows «Васич» и «ВасИч» — одна и та
+    # же папка, и вторая загрузка молча затёрла бы файлы первой, оставив в базе
+    # два «разных» аккаунта. Сравнение в Python, а не через lower() в SQL: тот
+    # понимает только латиницу. Имя при этом обновляем на присланное.
+    key = name.casefold()
+    row = next((r for r in conn.execute(
+        "SELECT id, name FROM tg_clients WHERE group_id=?", (int(group_id),))
+        if (r["name"] or "").casefold() == key), None)
     if row:
-        conn.execute("UPDATE tg_clients SET status=?, error=?, updated_at=? WHERE id=?",
-                     (status, error or None, now, row["id"]))
+        conn.execute("UPDATE tg_clients SET name=?, status=?, error=?, updated_at=? WHERE id=?",
+                     (name, status, error or None, now, row["id"]))
         conn.commit()
         return int(row["id"])
     cur = conn.execute(

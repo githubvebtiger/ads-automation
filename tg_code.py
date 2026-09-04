@@ -66,6 +66,23 @@ def _parse(stdout: str) -> dict:
     raise CodeError("Скрипт ответил не по формату — в выводе нет JSON")
 
 
+# Ошибки скрипта, которые оператору ничего не говорят, переводим. Остальные
+# он уже пишет по-русски: «сессия отозвана», «номер забанен», «требуется 2FA».
+_HUMAN = (
+    ("database is locked", "аккаунт занят другим запросом — подождите полминуты и повторите"),
+    ("не авторизована",    "сессия не авторизована — файл сессии нерабочий, нужен новый"),
+    ("таймаут подключения", "не удалось подключиться к Telegram через прокси — проверьте прокси"),
+)
+
+
+def _humanize(msg: str) -> str:
+    low = msg.lower()
+    for needle, text in _HUMAN:
+        if needle in low:
+            return text
+    return msg
+
+
 def request_code(session_path, json_path=None, *, now=time.monotonic,
                  run=subprocess.run) -> str:
     """Возвращает пятизначный код или бросает CodeError с понятным текстом."""
@@ -105,6 +122,6 @@ def request_code(session_path, json_path=None, *, now=time.monotonic,
         data = _parse(p.stdout)
         if data.get("status") == "ok" and str(data.get("code") or "").strip():
             return str(data["code"]).strip()      # строкой: ведущий ноль терять нельзя
-        raise CodeError(str(data.get("message") or "Код получить не удалось"))
+        raise CodeError(_humanize(str(data.get("message") or "Код получить не удалось")))
     finally:
         lock.release()

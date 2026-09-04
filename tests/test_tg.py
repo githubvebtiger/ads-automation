@@ -523,3 +523,15 @@ def test_owners_flag_nicks_nobody_is_bound_to(client, monkeypatch):
 
 def test_owners_closed_to_employees(client):
     assert client.get("/api/tg/owners", headers=_hdr(55)).status_code == 403
+
+
+def test_client_names_differing_only_by_case_are_one_account(client):
+    """На диске Windows «Васич» и «ВасИч» — одна папка. В базе они тоже обязаны
+    быть одним аккаунтом, иначе вторая загрузка молча затирает файлы первой."""
+    gid = client.post("/api/tg/groups", json={"number": 1, "owner": "алва"},
+                      headers=_hdr(999)).json()["id"]
+    for nm in ("1.1.1 Вась Васич", "1.1.1 Вась ВасИч"):
+        client.post("/api/tg/upload", data={"group_id": gid},
+                    files=_files(f"{nm}.session", f"{nm}.json"), headers=_hdr(999))
+    items = client.get(f"/api/tg/clients?group_id={gid}", headers=_hdr(999)).json()["items"]
+    assert len(items) == 1
