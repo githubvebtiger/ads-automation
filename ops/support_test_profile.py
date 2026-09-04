@@ -57,6 +57,7 @@ def main() -> None:
     _screen = sync_profiles.pick_screen()
     if _screen:
         config["screen"] = _screen
+        config["resolution"] = _screen      # новое имя поля (см. sync_profiles._do_create)
     if proxy:
         config["proxy"] = f"{PROXY_TYPE}://{proxy}"
     config["accounts"] = [{"website": SAVED_SITE,

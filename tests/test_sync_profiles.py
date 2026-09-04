@@ -84,6 +84,9 @@ def test_create_sets_screen_from_whitelist(conn):
         get_profile=lambda pid: {},
     )
     assert created["screen"] in sp.PROFILE_SCREENS
+    # Undetectable после обновления читает «resolution», старые версии — «screen»;
+    # шлём оба и с одинаковым значением
+    assert created["resolution"] == created["screen"]
     w, h = (int(x) for x in created["screen"].split("x"))
     assert w >= 1600 and h >= 900
 
