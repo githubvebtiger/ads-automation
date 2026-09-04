@@ -801,6 +801,10 @@ async function loadDetStatus(rows,box,attempt,gen){
     let s="", guess=!!gmap[nm];
     if(unknown(st)) s=cf?fldChip(cf):(tgt?fldChip(tgt,guess):'<span style="color:var(--faint)">проверяю папку…</span>');
     else if(st.exists===false) s=tgt?(fldChip(tgt,guess)+' <span style="color:#c23b3b">· создастся тут</span>'):'<span style="color:#c23b3b">⚠ нет профиля</span>';
+    // Выбранная папка (из базы) главнее живой: облако антика отстаёт на несколько
+    // секунд, и сразу после назначения /list ещё отдаёт старую. Раньше показывали её,
+    // и надпись «не менялась» до перезагрузки страницы.
+    else if(st.folder&&tgt&&tgt!==st.folder) s=fldChip(tgt,guess)+' <span style="color:var(--faint)">· в антике пока «'+esc(st.folder)+'»</span>';
     else if(st.folder) s=fldChip(st.folder);
     else s='<span style="color:#a86a12">⚠ локальный профиль</span>'+(tgt?' → '+fldChip(tgt,guess):"");
     txt.innerHTML=s;
