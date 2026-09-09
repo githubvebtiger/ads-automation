@@ -1200,6 +1200,9 @@ let TGROUP=null, TGROUPS=[], TGQ="", TGUP=null;
 let TGOWNERS=null;
 async function renderTg(){
   shell('<div style="display:flex;height:100%;overflow:hidden"><div id="tgcol" style="width:248px;flex:none;background:#fff;border-right:1px solid var(--line);display:flex;flex-direction:column"></div><div id="tgdetail" style="flex:1;display:flex;flex-direction:column;overflow:hidden;min-width:0"></div></div>');
+  // Пока ждём ответы (список владельцев ходит в антик — это до пары секунд), экран
+  // не должен быть пустым: пустота читается как «сломалось».
+  document.getElementById("tgdetail").innerHTML='<div class="empty">Загрузка…</div>';
   // кого можно назначить: ники ИЗ НАЗВАНИЙ ПАПОК — так человек опознаётся во всей
   // системе. По ролям список был пуст: на проде роли почти не заводят.
   try{ TGOWNERS=(await api("/api/tg/owners")).items||[]; }catch(e){ TGOWNERS=[]; }
