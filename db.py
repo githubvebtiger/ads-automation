@@ -150,6 +150,7 @@ _LATER_COLUMNS = (
     ("reason", "TEXT"),
     ("action", "TEXT"),          # в самых старых БД колонки может не быть
     ("vk_id", "TEXT"),
+    ("new_profile", "INTEGER DEFAULT 0"),   # 1 = профиля в антике ещё нет, создаём с нуля
 )
 
 # Колонки, добавленные позже в таблицу replacements (для миграции старых БД).
@@ -385,6 +386,9 @@ def set_status(conn, name: str, status: str, now: str | None = None) -> None:
     if changed:                                          # логируем только смену
         log_event(conn, name, "status", status or "", now)
     if status in ("logged_in", "already_logged_in"):     # успешный вход завершает замену
+        # профиль вошёл — значит он уже создан, подсказка «новый, нужны прокси и папка»
+        # своё отработала
+        conn.execute("UPDATE accounts SET new_profile=0 WHERE name=?", (name,))
         # уведомляем ТОЛЬКО если замена была открыта (т.е. вход завершает реальную заявку).
         # Иначе любой повторный вход/ретрай через месяц снова дёргал бы сотрудника —
         # requested_chat в строке остаётся навсегда и сам по себе не признак заявки.
@@ -511,6 +515,24 @@ def request_replacement(conn, name: str, requested_by: str | None = None,
     repl_start(conn, name, requested_by, requested_chat, now, reason, ticket)
     log_event(conn, name, "request", requested_by or "", now)
     return True
+
+
+def set_new_profile(conn, names, flag: bool = True, now: str | None = None) -> list[str]:
+    """Помечает аккаунты как НОВЫЕ: профиля в антике нет, при выдаче он создастся с
+    нуля. Заявитель подтверждает это сам — автоматически «нет в антике» не отличить
+    от опечатки в имени. Возвращает имена, у которых пометка встала."""
+    done = []
+    for n in names:
+        n = (n or "").strip()
+        if not n:
+            continue
+        cur = conn.execute("UPDATE accounts SET new_profile=?, updated_at=? WHERE name=?",
+                           (1 if flag else 0, now or _now(), n))
+        if cur.rowcount:
+            log_event(conn, n, "note", "помечен как новый профиль — создастся при выдаче" if flag
+                      else "пометка «новый профиль» снята", now)
+            done.append(n)
+    return done
 
 
 def cancel_request(conn, name: str, now: str | None = None) -> int:

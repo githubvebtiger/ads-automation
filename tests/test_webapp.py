@@ -1465,3 +1465,56 @@ def test_roster_does_not_duplicate_between_file_and_table(client, monkeypatch, t
     monkeypatch.setattr(bot, "USERS_FILE", users)
     r = client.get("/api/employees_roster", headers=_hdr({"id": 999}))
     assert [i["chat"] for i in r.json()["items"]] == ["444"]
+
+
+# --- новые профили: пометка и права --------------------------------------------
+
+def _mk_request(client, names, chat=555, role="user"):
+    with db.connect() as c:
+        db.set_role(c, str(chat), role)
+    return client.post("/api/request", json={"names": names, "reason": "ban_hook"},
+                       headers=_hdr({"id": chat}))
+
+
+def test_new_profiles_flag_shows_in_worklist(client, monkeypatch):
+    """Заявитель подтвердил «это новые аккаунты» — ворклист видит пометку и то,
+    чего профилю не хватает (прокси и папки), чтобы выдающий не искал сам."""
+    monkeypatch.setattr(bot, "_unknown_profiles", lambda names: set(names))
+    _mk_request(client, "1.9.1 Новый", chat=999, role="admin")
+    r = client.post("/api/request/new_profiles", json={"names": ["1.9.1 Новый"]},
+                    headers=_hdr({"id": 999}))
+    assert r.json() == {"marked": ["1.9.1 Новый"]}
+    row = next(a for a in client.get("/api/accounts", headers=_hdr({"id": 999})).json()["items"]
+               if a["name"] == "1.9.1 Новый")
+    assert row["new_profile"] is True
+    assert row["has_proxy"] is False and row["has_folder"] is False
+
+
+def test_employee_marks_only_own_requests_as_new(client, monkeypatch):
+    monkeypatch.setattr(bot, "_unknown_profiles", lambda names: set())
+    _mk_request(client, "1.9.1 Мой", chat=555)
+    _mk_request(client, "1.9.2 Чужой", chat=777)
+    r = client.post("/api/request/new_profiles", json={"names": ["1.9.1 Мой", "1.9.2 Чужой"]},
+                    headers=_hdr({"id": 555}))
+    assert r.json()["marked"] == ["1.9.1 Мой"]
+
+
+def test_employee_can_cancel_only_own_typo(client, monkeypatch):
+    """Опечатался — снимает свою заявку сам; чужую тронуть не может."""
+    monkeypatch.setattr(bot, "_unknown_profiles", lambda names: set())
+    _mk_request(client, "1.9.1 Мой", chat=555)
+    _mk_request(client, "1.9.2 Чужой", chat=777)
+    r = client.post("/api/cancel", json={"names": ["1.9.1 Мой", "1.9.2 Чужой"]},
+                    headers=_hdr({"id": 555}))
+    assert r.json()["cancelled"] == ["1.9.1 Мой"]
+
+
+def test_new_flag_clears_once_the_profile_logs_in(client, monkeypatch):
+    """Вошёл — значит создан; подсказка «нужны прокси и папка» больше не нужна."""
+    monkeypatch.setattr(bot, "_unknown_profiles", lambda names: set())
+    _mk_request(client, "1.9.1 Новый", chat=999, role="admin")
+    client.post("/api/request/new_profiles", json={"names": ["1.9.1 Новый"]},
+                headers=_hdr({"id": 999}))
+    with db.connect() as c:
+        db.set_status(c, "1.9.1 Новый", "logged_in")
+        assert not db.get_account(c, "1.9.1 Новый")["new_profile"]

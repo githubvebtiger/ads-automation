@@ -228,6 +228,9 @@ def _acc_view(a: dict, names: dict | None = None, req: dict | None = None,
         "requested_at": ((req or {}).get(a.get("name")) or {}).get("at") or "",
         "ticket": ((req or {}).get(a.get("name")) or {}).get("ticket") or "",
         "reason": a.get("reason") or "",                        # причина замены (код/other:текст)
+        "new_profile": bool(a.get("new_profile")),              # профиля ещё нет, создаём с нуля
+        "has_proxy": bool((a.get("proxy") or "").strip()),
+        "has_folder": bool((a.get("folder") or "").strip()),
         "reason_label": bot.reason_label(a.get("reason")),      # человеко-понятная причина
     }
     # Логин/пароль: выдающему и админу — всегда, заявителю — по его аккаунтам и
@@ -841,16 +844,44 @@ def api_request_delete(body: NamesBody, u: dict = Depends(require("admin", "issu
     return {"deleted": deleted, "cancelled": cancelled}
 
 
+def _own_names(conn, u: dict, names) -> list[str]:
+    """Имена, которые этот пользователь вправе трогать: админ и выдающий — любые,
+    сотрудник — только свои заявки (requested_chat)."""
+    out = []
+    for n in names:
+        n = (n or "").strip()
+        if not n:
+            continue
+        if u["role"] in ("admin", "issuer"):
+            out.append(n)
+            continue
+        a = db.get_account(conn, n)
+        if a and str(a.get("requested_chat") or "") == str(u["chat_id"]):
+            out.append(n)
+    return out
+
+
 @app.post("/api/cancel")
-def api_cancel(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
-    """Отменить пендинг-заявку на замену (снимает request, ставит cancelled)."""
+def api_cancel(body: NamesBody, u: dict = Depends(require("admin", "issuer", "user"))):
+    """Отменить пендинг-заявку на замену (снимает request, ставит cancelled).
+    Сотруднику — только свои: ему это нужно, когда опечатался в имени."""
     cancelled = []
     with db.connect() as conn:
-        for n in body.names:
-            n = (n or "").strip()
-            if n and db.cancel_request(conn, n):
+        for n in _own_names(conn, u, body.names):
+            if db.cancel_request(conn, n):
                 cancelled.append(n)
     return {"cancelled": cancelled}
+
+
+@app.post("/api/request/new_profiles")
+def api_request_new_profiles(body: NamesBody,
+                             u: dict = Depends(require("admin", "issuer", "user"))):
+    """Заявитель подтвердил: этих профилей в антике нет, это новые аккаунты.
+    Пометка нужна ворклисту — подсказать выдающему, что новому профилю надо дать
+    прокси и папку, у замены они снимаются со старого, а тут снимать не с чего."""
+    with db.connect() as conn:
+        marked = db.set_new_profile(conn, _own_names(conn, u, body.names), True)
+    return {"marked": marked}
 
 
 # --- профили в Undetectable: статус (папка/прокси) и назначение папки ---------
