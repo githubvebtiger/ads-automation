@@ -1518,3 +1518,37 @@ def test_new_flag_clears_once_the_profile_logs_in(client, monkeypatch):
     with db.connect() as c:
         db.set_status(c, "1.9.1 Новый", "logged_in")
         assert not db.get_account(c, "1.9.1 Новый")["new_profile"]
+
+
+def test_typo_removes_the_row_instead_of_leaving_a_cancelled_one(client, monkeypatch):
+    """Опечатка — строка исчезает совсем. Отменённая осталась бы в «Аккаунтах» навсегда."""
+    monkeypatch.setattr(bot, "_unknown_profiles", lambda names: set(names))
+    _mk_request(client, "1.9.1 Опечатка", chat=555)
+    r = client.post("/api/request/typo", json={"names": ["1.9.1 Опечатка"]},
+                    headers=_hdr({"id": 555}))
+    assert r.json() == {"removed": ["1.9.1 Опечатка"], "cancelled": []}
+    with db.connect() as c:
+        assert db.get_account(c, "1.9.1 Опечатка") is None
+
+
+def test_typo_on_a_real_profile_only_cancels(client, monkeypatch):
+    """Имя совпало с настоящим профилем — его не удаляем, только снимаем заявку."""
+    monkeypatch.setattr(bot, "_unknown_profiles", lambda names: set())
+    _mk_request(client, "1.2.3 Живой", chat=555)
+    with db.connect() as c:
+        db.set_profile_id(c, "1.2.3 Живой", "PID-1")
+    r = client.post("/api/request/typo", json={"names": ["1.2.3 Живой"]}, headers=_hdr({"id": 555}))
+    assert r.json() == {"removed": [], "cancelled": ["1.2.3 Живой"]}
+    with db.connect() as c:
+        assert db.get_account(c, "1.2.3 Живой")["status"] == "cancelled"
+
+
+def test_typo_cannot_touch_someone_elses_request(client, monkeypatch):
+    monkeypatch.setattr(bot, "_unknown_profiles", lambda names: set())
+    _mk_request(client, "1.9.2 Чужой", chat=777)
+    with db.connect() as c:
+        db.set_role(c, "555", "user")
+    r = client.post("/api/request/typo", json={"names": ["1.9.2 Чужой"]}, headers=_hdr({"id": 555}))
+    assert r.json() == {"removed": [], "cancelled": []}
+    with db.connect() as c:
+        assert db.get_account(c, "1.9.2 Чужой")["request"] == "requested"   # чужая цела

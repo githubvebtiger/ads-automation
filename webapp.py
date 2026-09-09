@@ -873,6 +873,20 @@ def api_cancel(body: NamesBody, u: dict = Depends(require("admin", "issuer", "us
     return {"cancelled": cancelled}
 
 
+@app.post("/api/request/typo")
+def api_request_typo(body: NamesBody, u: dict = Depends(require("admin", "issuer", "user"))):
+    """Заявитель признал имя опечаткой. Строку с таким именем УБИРАЕМ, а не отменяем:
+    отменённая заявка осталась бы в «Аккаунтах» навсегда, а профиля за ней нет и
+    не будет. Если профиль всё же есть (имя совпало с чужим реальным) — только
+    отмена, профиль не трогаем."""
+    removed, cancelled = [], []
+    with db.connect() as conn:
+        for n in _own_names(conn, u, body.names):
+            res = db.delete_request(conn, n)
+            (removed if res == "deleted" else cancelled if res == "cancelled" else []).append(n)
+    return {"removed": removed, "cancelled": cancelled}
+
+
 @app.post("/api/request/new_profiles")
 def api_request_new_profiles(body: NamesBody,
                              u: dict = Depends(require("admin", "issuer", "user"))):

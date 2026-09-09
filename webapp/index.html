@@ -946,9 +946,9 @@ function requestResultModal(r, retry){
       done(); };
     const fx=o.querySelector("#rrFix"); if(fx) fx.onclick=async()=>{
       fx.disabled=true;
-      // ошибочные заявки снимаем, а имена возвращаем в форму — чтобы человек правил
-      // их, а не набирал заново
-      try{ await api("/api/cancel",{method:"POST",body:JSON.stringify({names:unknown})}); }
+      // ошибочные заявки УБИРАЕМ (строка с кривым именем не должна остаться в
+      // «Аккаунтах»), а имена возвращаем в форму — чтобы человек правил, а не набирал
+      try{ await api("/api/request/typo",{method:"POST",body:JSON.stringify({names:unknown})}); }
       catch(e){ toast(e.message); }
       done(); if(retry) retry(unknown); };
   });
