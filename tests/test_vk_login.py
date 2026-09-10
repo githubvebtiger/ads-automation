@@ -835,3 +835,44 @@ def test_watch_captcha_messages_survives_reload():
 
 def test_watch_captcha_messages_without_context_does_not_crash():
     v._watch_captcha_messages(frame_page())          # старый контекст без init — не падаем
+
+
+# --- окно-ошибка «не удалось подтвердить номер» --------------------------------
+
+def test_dismiss_error_dialog_clicks_close():
+    # модалка открыта → находим её по тексту и закрываем
+    page = FakePage(body="Не удалось подтвердить номер, попробуйте другой способ верификации",
+                    visible={'button:has-text("Закрыть")'})
+    assert v._dismiss_error_dialog(page) is True
+
+
+def test_dismiss_error_dialog_noop_without_error():
+    # обычный экран без ошибки — ничего не трогаем
+    page = FakePage(body="выберите способ подтверждения", visible={'button:has-text("Закрыть")'})
+    assert v._dismiss_error_dialog(page) is False
+
+
+class ErrorThenMenuPage(FakePage):
+    """Поверх выбора способа висит окно-ошибка; после его закрытия открывается
+    доступ к паролю — как в реальном сценарии со скриншота."""
+    def __init__(self):
+        super().__init__(body="не удалось подтвердить номер, попробуйте другой способ",
+                         visible={'button:has-text("Закрыть")'})
+
+    def query_selector(self, sel):
+        el = super().query_selector(sel)
+        # закрытие ошибки: клик по «Закрыть» убирает модалку и открывает пароль
+        if el and 'Закрыть' in sel:
+            orig = el.click
+            def click(**kw):
+                self._body = ""
+                self._visible = {'input[name="password"]'}
+                return orig(**kw)
+            el.click = click
+        return el
+
+
+def test_switch_to_password_dismisses_blocking_error():
+    # без закрытия модалки пароль недостижим; helper должен её убрать и дойти до поля
+    page = ErrorThenMenuPage()
+    assert v._switch_to_password(page, timeout_ms=30000) is True

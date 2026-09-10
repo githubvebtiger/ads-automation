@@ -198,6 +198,26 @@ VERIFY_MARKERS = (
 # «Confirm using other method» — уводит с MAX/QR на список способов подтверждения.
 # text=… — запасной движок Playwright: кликаем по надписи, каким бы тегом она ни была
 # (button/a/div/span) — на экране VK ID это часто не <button>.
+# Окно-ошибка поверх выбора способа: «Не удалось подтвердить номер, попробуйте
+# другой способ верификации». Само по себе оно не фатально — под ним остаётся
+# выбор способа, где есть вход по паролю. Но пока модалка открыта, она перехватывает
+# клики, и без её закрытия бот не мог уйти на пароль (аккаунт зря уходил человеку).
+ERROR_DIALOG_MARKERS = (
+    "не удалось подтвердить номер",
+    "попробуйте другой способ",
+    "couldn't confirm",
+    "could not confirm",
+    "try another",
+    "try a different",
+)
+ERROR_CLOSE_SELECTORS = [
+    'button:has-text("Закрыть")',
+    '[role="button"]:has-text("Закрыть")',
+    'button:has-text("Close")',
+    '[role="button"]:has-text("Close")',
+    'text=Закрыть',
+    'text=Close',
+]
 OTHER_METHOD_SELECTORS = [
     'button:has-text("Confirm using other method")',
     'a:has-text("Confirm using other method")',
@@ -782,6 +802,22 @@ def _poll(page, context, attempts: int, interval_ms: int, check_password: bool,
     return "timeout" if check_password else "failed"
 
 
+def _dismiss_error_dialog(page) -> bool:
+    """Закрывает окно-ошибку «не удалось подтвердить номер», если оно открыто.
+    Возвращает True, если что-то закрыли. Без этого модалка перекрывает выбор
+    способа, и клики по «Password»/«Confirm using other method» не проходят."""
+    try:
+        body = (page.inner_text("body") or "").lower()
+    except Exception:
+        return False
+    if not any(m in body for m in ERROR_DIALOG_MARKERS):
+        return False
+    if _click_first(page, ERROR_CLOSE_SELECTORS):
+        _pause(page, 500, 900)
+        return True
+    return False
+
+
 def _click_password_method(page) -> bool:
     """Кликает пункт «Password» в списке способов подтверждения VK ID."""
     el = _wait_for_any(page, PASSWORD_METHOD_SELECTORS, timeout_ms=4000)
@@ -797,6 +833,7 @@ def _switch_to_password(page, timeout_ms: int = VERIFY_WAIT_MS) -> bool:
     Возвращает True, если появилось поле пароля."""
     waited, interval = 0, 1000
     while waited < timeout_ms:
+        _dismiss_error_dialog(page)          # убрать модалку-ошибку, иначе клики не проходят
         if _first_visible(page, PASSWORD_SELECTORS):
             return True
         # уже список способов? жмём «Password»
