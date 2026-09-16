@@ -39,6 +39,8 @@ NOTIFY_MESSAGES = {
     "captcha": "🧩 Профиль {name}: VK показал капчу и решить её не удалось — нужна ручная проверка.",
     "needs_2fa": "📲 Профиль {name}: VK просит код из SMS — нужна ручная проверка.",
     "no_account": "🚫 Профиль {name}: VK не нашёл аккаунт (ушёл на регистрацию) — проверьте логин/пароль.",
+    # profile_locked заявителю НЕ шлём — это операционная блокировка, чинит админ
+    # (см. пинг админам в bot._job_login). Политика: сотруднику только «взято»/«готово».
     "wrong_password": "🔑 Профиль {name}: неверный пароль — проверьте креды.",
     "bad_proxy": "🔌 Профиль {name}: прокси не отвечает — замените прокси.",
     "failed": "❌ Профиль {name}: войти не удалось.",
@@ -120,6 +122,10 @@ def _classify_error(exc: Exception) -> str:
     msg = str(exc)
     if "не найден в Undetectable" in msg or "не найден в антике" in msg:
         return "no_profile"
+    # Заблокированный профиль: повтор не поможет, пока не снимут блокировку —
+    # выделяем в отдельный статус, чтобы авто-ретрай его не дёргал каждые 10 минут.
+    if type(exc).__name__ == "ProfileLockedError" or "is locked" in msg.lower():
+        return "profile_locked"
     return f"error: {exc.__class__.__name__}: {exc}"
 
 

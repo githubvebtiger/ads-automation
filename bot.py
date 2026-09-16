@@ -406,6 +406,7 @@ STATUS_LABELS = {
     "captcha": "🧩 капча",
     "no_account": "🚫 аккаунт не найден",
     "no_profile": "🧩 нет профиля — укажите прокси",
+    "profile_locked": "🔒 заблокирован — снять в антике",
     "wrong_password": "🔑 неверный пароль",
     "bad_proxy": "🔌 прокси не работает",
     "flood_control": "⏳ лимит VK, ждёт",
@@ -429,7 +430,7 @@ def _status_class(status: str | None) -> str:
     if s in ("logged_in", "already_logged_in"):
         return "ok"
     if (s in ("failed", "captcha", "needs_2fa", "no_account", "wrong_password",
-              "bad_proxy", "paused", "no_profile")
+              "bad_proxy", "paused", "no_profile", "profile_locked")
             or s.startswith("error")):
         return "problem"        # needs_2fa/captcha/paused ждут ручного действия — это «проблема», не «ждёт»
     if s in ("deleted", "cancelled"):
@@ -1795,6 +1796,11 @@ async def _job_login(context):
     if captcha:
         await _notify(context, _admin_all(),
                       "🧩 Капча при входе: " + ", ".join(captcha) + " — нужна ручная проверка.")
+    locked = [res["name"] for res in results or [] if res.get("result") == "profile_locked"]
+    if locked:
+        await _notify(context, _admin_all(),
+                      "🔒 Заблокированы в антике: " + ", ".join(locked) +
+                      " — закройте окно профиля (или снимите блокировку) в Undetectable.")
 
 
 # Классы ошибок Telegram, при которых повтор бессмысленен: бот заблокирован, чат не

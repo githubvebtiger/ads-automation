@@ -222,6 +222,12 @@ def find_profiles_by_folder(folder: str) -> list[dict]:
 START_PAGES = os.environ.get("VK_START_URL", "https://vk.ru/")
 
 
+class ProfileLockedError(UndetectableError):
+    """Профиль заблокирован в Undetectable («Profile is locked») — открыт где-то
+    ещё или завис. Отдельный класс: вход бессмысленно повторять, пока не снимут
+    блокировку (остановкой профиля или вручную)."""
+
+
 def start_profile(profile_id: str, start_pages: str | None = None) -> dict:
     """Запускает профиль и возвращает data с debug_port и websocket_link.
 
@@ -239,7 +245,10 @@ def start_profile(profile_id: str, start_pages: str | None = None) -> dict:
     try:
         data = _get(f"/profile/start/{profile_id}", params=params).get("data", {})
     except UndetectableError as exc:
-        if "already started" not in str(exc).lower():
+        low = str(exc).lower()
+        if "is locked" in low or "profile is locked" in low:
+            raise ProfileLockedError(str(exc)) from exc
+        if "already started" not in low:
             raise
         data = get_profile(profile_id)
 
@@ -252,6 +261,14 @@ def start_profile(profile_id: str, start_pages: str | None = None) -> dict:
 
 def stop_profile(profile_id: str) -> None:
     _get(f"/profile/stop/{profile_id}")
+
+
+def is_started(profile_id: str) -> bool:
+    """Запущен ли сейчас браузер профиля (status == Started)."""
+    try:
+        return str(get_profile(profile_id).get("status")).lower() == "started"
+    except Exception:
+        return False
 
 
 def started_profiles() -> list[dict]:

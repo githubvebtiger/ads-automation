@@ -135,3 +135,31 @@ def test_login_account_keeps_open_when_not_close_after(monkeypatch):
     acc = {"name": "vk-1", "vk_login": "+1", "vk_password": "p"}
     main.login_account(acc, profile_id="PID", close_after=False)
     assert stop_calls == []                 # профиль остался открытым
+
+
+def test_login_restarts_a_hung_profile_before_login(monkeypatch):
+    """Профиль завис в Started → перед входом гасим его (свежий старт), потом входим."""
+    stop_calls = []
+    _patch_login(monkeypatch, stop_calls)
+    monkeypatch.setattr(main.undetectable, "is_started", lambda pid: True)
+    ev = []
+    monkeypatch.setattr(main.undetectable, "stop_profile_verified",
+                        lambda pid, **k: ev.append("stop") or True)
+    monkeypatch.setattr(main, "ensure_logged_in",
+                        lambda *a, **k: ev.append("login") or "logged_in")
+    main.login_account({"name": "vk-1", "vk_login": "+1", "vk_password": "p"},
+                       profile_id="PID", close_after=True)
+    assert ev[0] == "stop" and "login" in ev   # сначала остановили, потом входили
+
+
+def test_interactive_does_not_restart_open_profile(monkeypatch):
+    """`python main.py` цепляется к уже открытому окну — гасить его не должны."""
+    stop_calls = []
+    _patch_login(monkeypatch, stop_calls)
+    monkeypatch.setattr(main.undetectable, "is_started", lambda pid: True)
+    pre = []
+    monkeypatch.setattr(main.undetectable, "stop_profile_verified",
+                        lambda pid, **k: pre.append(pid) or True)
+    main.login_account({"name": "vk-1", "vk_login": "+1", "vk_password": "p"},
+                       profile_id="PID", close_after=False)
+    assert pre == []                        # интерактивный режим окно не трогает

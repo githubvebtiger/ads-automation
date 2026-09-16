@@ -133,6 +133,14 @@ def login_account(account: dict, verbose: bool = False, profile_id: str | None =
         )
 
     log(f"→ Профиль: {account.get('name') or profile_id} (id {profile_id})")
+    # Профиль, зависший в «Started» после прошлой неудачи, отдаёт при повторном
+    # входе битый браузер (или «уже запущен» с мёртвым CDP) — вход не проходит,
+    # пока метёлка/рестарт его не погасят. Гасим сами ПЕРЕД входом, чтобы каждая
+    # попытка шла с чистого браузера. Только в автоматическом пути (close_after):
+    # интерактивный `python main.py` намеренно цепляется к уже открытому окну.
+    if close_after and undetectable.is_started(profile_id):
+        log("→ Профиль был запущен — останавливаю перед входом (свежий старт).")
+        undetectable.stop_profile_verified(profile_id)
     log("→ Запускаю профиль в Undetectable...")
     t0 = time.perf_counter()
     start_data = undetectable.start_profile(profile_id)

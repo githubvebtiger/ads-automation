@@ -276,3 +276,48 @@ def test_recreate_pending_runs_queue(conn):
     )
     assert res[0]["result"] == "created"
     assert db.get_account(conn, "vk-new")["status"] == "created"
+
+
+# --- заблокированный профиль (Profile is locked) -------------------------------
+
+def test_locked_profile_classified_as_profile_locked(conn):
+    """Отказ старта «Profile is locked» — отдельный статац, не error:*."""
+    import undetectable
+    _ready(conn, "lk", status="created", chat="1")
+
+    def locked(a):
+        raise undetectable.ProfileLockedError(
+            "Undetectable вернул ошибку на /profile/start/abc: Profile is locked")
+
+    res = worker.login_batch(conn, login_fn=locked, now="T2")
+    assert res[0]["result"] == "profile_locked"
+    assert db.get_account(conn, "lk")["status"] == "profile_locked"
+
+
+def test_locked_by_message_even_without_the_class(conn):
+    """Даже если пришло обычное исключение с текстом про locked — распознаём."""
+    _ready(conn, "lk2", status="created", chat="1")
+    res = worker.login_batch(conn, login_fn=lambda a: (_ for _ in ()).throw(
+        RuntimeError("data: {'error': 'Profile is locked'}")), now="T2")
+    assert res[0]["result"] == "profile_locked"
+
+
+def test_locked_profile_not_notified_to_requester(conn):
+    """Политика: сотруднику о проблемах не пишем — только «взято»/«готово».
+    Блокировку чинит админ (пинг админам — в bot._job_login)."""
+    import undetectable
+    _ready(conn, "lk3", status="created", chat="555")
+    res = worker.login_batch(conn, login_fn=lambda a: (_ for _ in ()).throw(
+        undetectable.ProfileLockedError("Profile is locked")), now="T2")
+    assert res[0]["notify"] is None
+
+
+def test_locked_profile_not_auto_retried(conn):
+    """Повтор бессмысленен, пока не сняли блокировку: авто-ретрай его НЕ поднимает,
+    иначе профиль долбится каждые 10 минут (как в реальном логе неделями)."""
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    old = (now - timedelta(minutes=120)).isoformat(timespec="seconds")
+    _ready(conn, "lk4", status="created")
+    db.set_status(conn, "lk4", "profile_locked", old)
+    assert "lk4" not in worker.requeue_due(conn, now_dt=now)
