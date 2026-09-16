@@ -3,14 +3,15 @@
 Воркер логинит только профили в статусах created/replaced. После failed/flood/captcha
 аккаунт «застывает» — этим скриптом возвращаем его в очередь на вход.
 
-БЭК-ОФФ: аккаунт в flood_control НЕ ретраится раньше кулдауна (по умолчанию 25 мин),
+БЭК-ОФФ: аккаунт в flood_control НЕ ретраится раньше кулдауна (по умолчанию 50 мин),
 иначе VK снова даст флуд. Перебить кулдаун — флаг --force.
 
 Запуск (на VPS):
     python retry_failed.py vk-16023844688          # конкретные имена (без кулдауна)
     python retry_failed.py --failed                # все failed
     python retry_failed.py --flood                 # все flood (с учётом кулдауна)
-    python retry_failed.py --all                   # failed + flood + captcha + bad_proxy + error*
+    python retry_failed.py --exhausted             # те, у кого кончились попытки
+    python retry_failed.py --all                   # failed + flood + captcha + bad_proxy + error* + exhausted
     python retry_failed.py --all --force           # и не ждать кулдаун флуда
 """
 
@@ -25,9 +26,12 @@ for _s in (sys.stdout, sys.stderr):
         pass
 
 import db
+import worker
 
 # Сколько минут после flood не трогать аккаунт (VK снимает ограничение по времени).
-FLOOD_COOLDOWN_MIN = int(os.environ.get("VK_FLOOD_COOLDOWN_MIN", "25"))
+# Значение берём у воркера, чтобы ручной и авто-ретрай не разъезжались.
+FLOOD_COOLDOWN_MIN = int(os.environ.get(
+    "VK_FLOOD_COOLDOWN_MIN", worker.RETRY_COOLDOWN_MIN["flood_control"]))
 
 
 def _minutes_since(iso: str | None) -> float:
@@ -48,8 +52,11 @@ def _match(flag: str, status: str) -> bool:
         return status == "failed"
     if flag == "--flood":
         return status == "flood_control"
+    if flag == "--exhausted":
+        return status == worker.EXHAUSTED_STATUS
     if flag == "--all":
-        return (status in ("failed", "flood_control", "captcha", "bad_proxy")
+        return (status in ("failed", "flood_control", "captcha", "bad_proxy",
+                           worker.EXHAUSTED_STATUS)
                 or status.startswith("error"))
     return False
 
@@ -81,7 +88,7 @@ def reset(names: list[str]) -> int:
 def main() -> None:
     args = sys.argv[1:]
     if not args:
-        sys.exit("Укажи имена или --failed / --flood / --all [--force]")
+        sys.exit("Укажи имена или --failed / --flood / --exhausted / --all [--force]")
     force = "--force" in args
     flag = args[0]
 

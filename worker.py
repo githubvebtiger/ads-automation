@@ -22,9 +22,13 @@ LOGIN_SUCCESS = ("logged_in", "already_logged_in")
 
 # Авто-ретрай: до скольких попыток входа и через сколько минут повторять по статусу.
 # captcha/needs_2fa НЕ ретраим (нужно действие человека).
-MAX_LOGIN_ATTEMPTS = int(os.environ.get("VK_MAX_LOGIN_ATTEMPTS", "3"))
+MAX_LOGIN_ATTEMPTS = int(os.environ.get("VK_MAX_LOGIN_ATTEMPTS", "4"))
 RETRY_COOLDOWN_MIN = {
-    "flood_control": int(os.environ.get("VK_FLOOD_COOLDOWN_MIN", "25")),
+    # 50, а не 25: окно лимита у VK само по себе ~20-25 минут, и повтор ровно на
+    # его границе попадал внутрь ещё живого окна — то есть не проходил, а продлевал
+    # лимит. Три таких повтора сгорали впустую (наблюдали 16.09: пять аккаунтов
+    # исчерпали попытки и намертво зависли в 'ждёт').
+    "flood_control": int(os.environ.get("VK_FLOOD_COOLDOWN_MIN", "50")),
     "failed": int(os.environ.get("VK_FAILED_COOLDOWN_MIN", "10")),
     # bad_proxy ретраим с бОльшим кулдауном (вдруг прокси починили/проснулся);
     # no_account НЕ ретраим — там нужны новые креды (через fulfill→replace).
@@ -206,6 +210,41 @@ def _minutes_since(iso: str | None, now_dt: datetime) -> float:
     return (now_dt - t).total_seconds() / 60
 
 
+# Финальный статус для аккаунта, исчерпавшего попытки авто-ретрая.
+EXHAUSTED_STATUS = "retry_exhausted"
+
+
+def _retry_cooldown(status: str, cooldowns: dict):
+    """Через сколько минут повторять вход при этом статусе (None — не ретраим)."""
+    cd = cooldowns.get(status)
+    if cd is None and status.startswith("error"):
+        cd = cooldowns.get("failed")    # транзиентные ошибки входа тоже ретраим
+    return cd
+
+
+def expire_exhausted(conn, now_iso: str | None = None,
+                     max_attempts: int = MAX_LOGIN_ATTEMPTS,
+                     cooldowns: dict | None = None) -> list[str]:
+    """Переводит в финальный статус аккаунты, исчерпавшие попытки авто-ретрая.
+
+    Без этого они застревают навсегда: requeue_due их уже не поднимает, а по flood
+    мы намеренно не уведомляем (считается «ещё не финал») — и в панели аккаунт до
+    скончания веков висит с подписью «лимит VK, ждёт», хотя никто его не ждёт.
+    Возвращает имена переведённых — вызывающий пингует ими выдающих."""
+    cooldowns = cooldowns or RETRY_COOLDOWN_MIN
+    expired = []
+    for a in db.list_accounts(conn):
+        if (a.get("action") or "").strip():
+            continue   # в очереди на create/replace — статус сменит сам конвейер
+        if _retry_cooldown(a.get("status") or "", cooldowns) is None:
+            continue   # captcha/2fa/no_profile и прочее ручное — не наша забота
+        if (a.get("attempts") or 0) < max_attempts:
+            continue
+        db.set_status(conn, a["name"], EXHAUSTED_STATUS, now_iso)
+        expired.append(a["name"])
+    return expired
+
+
 def requeue_due(conn, now_dt: datetime | None = None, now_iso: str | None = None,
                 max_attempts: int = MAX_LOGIN_ATTEMPTS,
                 cooldowns: dict | None = None) -> list[str]:
@@ -218,10 +257,7 @@ def requeue_due(conn, now_dt: datetime | None = None, now_iso: str | None = None
     for a in db.list_accounts(conn):
         if (a.get("action") or "").strip():
             continue   # уже в очереди на create/replace — не трогаем (иначе статус противоречит action)
-        st = a.get("status") or ""
-        cd = cooldowns.get(st)
-        if cd is None and st.startswith("error"):
-            cd = cooldowns.get("failed")    # транзиентные ошибки входа тоже ретраим
+        cd = _retry_cooldown(a.get("status") or "", cooldowns)
         if cd is None:
             continue
         if (a.get("attempts") or 0) >= max_attempts:

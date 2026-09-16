@@ -321,3 +321,65 @@ def test_locked_profile_not_auto_retried(conn):
     _ready(conn, "lk4", status="created")
     db.set_status(conn, "lk4", "profile_locked", old)
     assert "lk4" not in worker.requeue_due(conn, now_dt=now)
+
+
+# --- исчерпанные попытки ------------------------------------------------------
+# Без перевода в финальный статус такой аккаунт вечно висит в панели с подписью
+# «лимит VK, ждёт», хотя ретраить его уже никто не будет.
+
+def test_expire_exhausted_marks_spent_flood(conn):
+    _ready(conn, "spent", status="flood_control")
+    db.set_status(conn, "spent", "flood_control", "T1")
+    conn.execute("UPDATE accounts SET attempts=4 WHERE name='spent'")
+    assert worker.expire_exhausted(conn, max_attempts=4) == ["spent"]
+    assert db.get_account(conn, "spent")["status"] == worker.EXHAUSTED_STATUS
+
+
+def test_expire_exhausted_leaves_accounts_with_attempts_left(conn):
+    _ready(conn, "young", status="flood_control")
+    db.set_status(conn, "young", "flood_control", "T1")
+    conn.execute("UPDATE accounts SET attempts=3 WHERE name='young'")
+    assert worker.expire_exhausted(conn, max_attempts=4) == []
+    assert db.get_account(conn, "young")["status"] == "flood_control"
+
+
+def test_expire_exhausted_ignores_manual_statuses(conn):
+    """captcha/2fa ждут человека, а не авто-ретрая — счётчик попыток им не приговор."""
+    _ready(conn, "cap", status="captcha")
+    db.set_status(conn, "cap", "captcha", "T1")
+    conn.execute("UPDATE accounts SET attempts=9 WHERE name='cap'")
+    assert worker.expire_exhausted(conn, max_attempts=4) == []
+    assert db.get_account(conn, "cap")["status"] == "captcha"
+
+
+def test_expire_exhausted_skips_rows_with_pending_action(conn):
+    _ready(conn, "act", status="failed")
+    db.set_status(conn, "act", "failed", "T1")
+    conn.execute("UPDATE accounts SET attempts=9, action='replace' WHERE name='act'")
+    assert worker.expire_exhausted(conn, max_attempts=4) == []
+    assert db.get_account(conn, "act")["status"] == "failed"
+
+
+def test_expired_account_is_not_requeued_afterwards(conn):
+    """Связка как в джобе бота: сначала гасим, потом поднимаем — погашенный не всплывает."""
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    old = (now - timedelta(minutes=120)).isoformat(timespec="seconds")
+    _ready(conn, "dead", status="flood_control")
+    db.set_status(conn, "dead", "flood_control", old)
+    conn.execute("UPDATE accounts SET attempts=4 WHERE name='dead'")
+    worker.expire_exhausted(conn, max_attempts=4)
+    assert worker.requeue_due(conn, now_dt=now, max_attempts=4) == []
+    assert db.get_account(conn, "dead")["status"] == worker.EXHAUSTED_STATUS
+
+
+def test_exhausted_account_is_not_a_login_candidate(conn):
+    _ready(conn, "dead2", status=worker.EXHAUSTED_STATUS)
+    db.set_status(conn, "dead2", worker.EXHAUSTED_STATUS, "T1")
+    assert [a["name"] for a in db.accounts_needing_login(conn)] == []
+
+
+def test_flood_cooldown_outlasts_vk_window():
+    """Повтор должен приходить ПОСЛЕ окна лимита VK (~20-25 мин), а не внутри него:
+    попытка внутри окна не проходит, а продлевает лимит."""
+    assert worker.RETRY_COOLDOWN_MIN["flood_control"] >= 40

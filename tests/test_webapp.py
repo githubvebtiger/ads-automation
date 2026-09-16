@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient   # noqa: E402
 import bot                                   # noqa: E402
 import db                                    # noqa: E402
 import undetectable                          # noqa: E402
+import worker                                # noqa: E402
 import webauth                               # noqa: E402
 import webapp                                # noqa: E402
 
@@ -1552,3 +1553,21 @@ def test_typo_cannot_touch_someone_elses_request(client, monkeypatch):
     assert r.json() == {"removed": [], "cancelled": []}
     with db.connect() as c:
         assert db.get_account(c, "1.9.2 Чужой")["request"] == "requested"   # чужая цела
+
+
+def test_retry_accepts_exhausted_account(client, monkeypatch):
+    """Аккаунт, у которого кончились авто-попытки, должен подниматься кнопкой
+    «Повтор» — иначе его вообще нечем вернуть в строй из панели."""
+    monkeypatch.setattr(undetectable, "find_profiles_by_name", lambda n: [{"id": "1"}])
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        db.request_replacement(c, "vk-dead", requested_by="@u", requested_chat="555",
+                               reason="ban_hook")
+        db.set_status(c, "vk-dead", worker.EXHAUSTED_STATUS)
+        db.increment_attempts(c, "vk-dead")
+    r = client.post("/api/retry", json={"names": ["vk-dead"]},
+                    headers=_hdr({"id": 777})).json()
+    assert r["retried"] == ["vk-dead"]
+    with db.connect() as c:
+        acc = db.get_account(c, "vk-dead")
+    assert acc["status"] == "created" and (acc["attempts"] or 0) == 0

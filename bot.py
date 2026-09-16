@@ -412,6 +412,7 @@ STATUS_LABELS = {
     "wrong_password": "🔑 неверный пароль",
     "bad_proxy": "🔌 прокси не работает",
     "flood_control": "⏳ лимит VK, ждёт",
+    "retry_exhausted": "⛔ попытки входа кончились",
     "failed": "❌ не вышло",
     "paused": "⏸ остановлен",
     "deleted": "🗑 удалён",
@@ -432,7 +433,8 @@ def _status_class(status: str | None) -> str:
     if s in ("logged_in", "already_logged_in"):
         return "ok"
     if (s in ("failed", "captcha", "needs_2fa", "no_account", "wrong_password",
-              "bad_proxy", "paused", "no_profile", "profile_locked")
+              "bad_proxy", "paused", "no_profile", "profile_locked",
+              "retry_exhausted")
             or s.startswith("error")):
         return "problem"        # needs_2fa/captcha/paused ждут ручного действия — это «проблема», не «ждёт»
     if s in ("deleted", "cancelled"):
@@ -1867,15 +1869,22 @@ async def _job_retry(context):
     что не исчерпали попытки и отлежали кулдаун. Их подхватит обычный логин-джоб."""
     def run():
         with db.connect() as conn:
-            return worker.requeue_due(conn)
+            # Сначала гасим исчерпавших попытки (иначе они вечно висят «ждёт»),
+            # потом поднимаем тех, кому ещё есть чем повторять.
+            return worker.expire_exhausted(conn), worker.requeue_due(conn)
     try:
         async with _worker_lock:
-            requeued = await asyncio.to_thread(run)
+            expired, requeued = await asyncio.to_thread(run)
     except Exception:
         log.exception("job retry error")
         return
     if requeued:
         log.info("авто-ретрай: вернул в очередь %d: %s", len(requeued), ", ".join(requeued))
+    if expired:
+        log.info("авто-ретрай: попытки исчерпаны у %d: %s", len(expired), ", ".join(expired))
+        await _notify(context, _admin_all(),
+                      "⛔ Попытки входа исчерпаны: " + ", ".join(expired) +
+                      " — сами они уже не повторятся. Нужен ручной вход или новые креды.")
 
 
 def _sweep_started_profiles() -> list[str]:

@@ -7,6 +7,7 @@ import pytest
 
 import bot
 import db
+import worker
 
 
 # --- _safe_reply: устойчивость к битой Markdown-разметке -----------------------
@@ -747,3 +748,10 @@ def test_pressing_the_test_button_runs_the_command(monkeypatch):
     ctx = type("C", (), {"user_data": {}})()
     asyncio.run(bot.on_text(upd, ctx))
     assert called == [True]
+
+
+def test_exhausted_status_is_a_problem_not_a_wait():
+    """Иначе аккаунт с кончившимися попытками остаётся в «ждёт» и не получает
+    кнопку «Повтор» в панели (она даёт её только проблемным)."""
+    assert bot._status_class(worker.EXHAUSTED_STATUS) == "problem"
+    assert bot.status_label(worker.EXHAUSTED_STATUS) != worker.EXHAUSTED_STATUS
