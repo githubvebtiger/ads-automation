@@ -125,7 +125,9 @@ TEST_WEBAPP_URL = os.environ.get("VK_TEST_WEBAPP_URL", "").strip()
 # только время входа и RAM/CPU VPS: каждый параллельный вход это ещё один Chrome.
 # Значение читается ЗДЕСЬ: задача планировщика запускает `python bot.py` напрямую,
 # без ops\run-bot.ps1, поэтому правка обёртки на прод не влияет.
-LOGIN_CONCURRENCY = int(os.environ.get("VK_LOGIN_CONCURRENCY", "2"))
+# Пока держим 1: в логе flood_control приходил парами из одной волны, и хочется
+# исключить влияние параллельности, прежде чем возвращать 2.
+LOGIN_CONCURRENCY = int(os.environ.get("VK_LOGIN_CONCURRENCY", "1"))
 # Проверять прокси при добавлении аккаунтов (мёртвые отклоняются сразу).
 CHECK_PROXY_ON_ADD = os.environ.get("VK_CHECK_PROXY_ON_ADD", "1") == "1"
 # Сколько заявок показывать кнопками «Выдать»; больше — только список + пачка.
