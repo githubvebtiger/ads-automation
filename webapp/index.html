@@ -925,12 +925,15 @@ function requestResultModal(r, retry){
   const list=a=>'<div class="mono" style="margin:8px 0 12px;padding:10px 12px;background:var(--soft);border:1px solid var(--line);border-radius:8px;font-size:12.5px;line-height:1.7">'+a.map(esc).join("<br>")+'</div>';
   return new Promise(resolve=>{
     const o=document.createElement("div"); o.className="over";
-    o.innerHTML='<div class="modal" style="width:480px"><div style="padding:22px 24px">'+
+    // Тело модалки скроллится САМО (overflow+min-height:0), а кнопки прибиты снизу:
+    // на большой заявке (видели 67 имён) список иначе выдавливал кнопки за экран,
+    // и окно нечем было закрыть.
+    o.innerHTML='<div class="modal" style="width:480px"><div style="padding:22px 24px;overflow-y:auto;min-height:0">'+
       '<div style="font-size:16.5px;font-weight:700;margin-bottom:6px">Заявка создана'+(created?': '+created+' '+plural(created,"аккаунт","аккаунта","аккаунтов"):"")+'</div>'+
-      (foreign.length?'<div style="font-size:13.5px;color:var(--muted);line-height:1.55;margin-top:10px">Не в ваших папках, пропущены:</div>'+list(foreign):"")+
-      (unknown.length?'<div style="font-size:13.5px;color:var(--text);line-height:1.55;margin-top:10px;font-weight:600">В антике нет профилей:</div>'+list(unknown)+
+      (foreign.length?'<div style="font-size:13.5px;color:var(--muted);line-height:1.55;margin-top:10px">Не в ваших папках, пропущены ('+foreign.length+'):</div>'+list(foreign):"")+
+      (unknown.length?'<div style="font-size:13.5px;color:var(--text);line-height:1.55;margin-top:10px;font-weight:600">В антике нет профилей ('+unknown.length+'):</div>'+list(unknown)+
         '<div style="font-size:13.5px;color:var(--muted);line-height:1.55">Это новые аккаунты или опечатка в имени? Новые создадутся с нуля при выдаче — им понадобятся прокси и папка, выдающий увидит подсказку.</div>':"")+
-      '</div><div style="padding:14px 24px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap">'+
+      '</div><div style="flex:none;padding:14px 24px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap">'+
       (unknown.length?'<button class="btn" id="rrFix">Опечатка — исправить</button><button class="btn pri" id="rrNew">Это новые аккаунты</button>':'<button class="btn pri" id="rrOk">Понятно</button>')+
       '</div></div>';
     const done=()=>{ document.removeEventListener("keydown",onKey); o.remove(); resolve(); };
