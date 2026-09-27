@@ -278,7 +278,8 @@ function drawEmpList(list){
   let l=list; const q=EMPQ.trim().toLowerCase();
   if(q) l=list.filter(p=>((p.name||"")+" "+rosterNick(p.chat)).toLowerCase().includes(q));
   col.innerHTML='<div style="padding:20px 18px 12px"><h1 style="margin:0 0 4px;font-size:19px;font-weight:700;letter-spacing:-.02em">Сотрудники</h1>'+
-    '<div style="font-size:12px;color:var(--muted);margin-bottom:13px">'+openTotal+' '+plural(openTotal,"открытая заявка","открытые заявки","открытых заявок")+'</div>'+
+    '<div style="font-size:12px;color:var(--muted);margin-bottom:10px">'+openTotal+' '+plural(openTotal,"открытая заявка","открытые заявки","открытых заявок")+'</div>'+
+    '<div id="schedChip" style="margin-bottom:12px;min-height:24px"></div>'+
     searchField("empq",EMPQ,"поиск сотрудника","","width:100%;padding:9px 13px 9px 33px")+
     '<button class="btn pri" id="reqAny" style="width:100%;justify-content:center;margin-top:10px"><span style="font-size:15px;line-height:1">+</span> Запросить замену</button></div>'+
     '<div style="flex:1;overflow-y:auto;padding:0 10px 16px;display:flex;flex-direction:column;gap:2px">'+
@@ -287,6 +288,7 @@ function drawEmpList(list){
   const rqa=col.querySelector("#reqAny"); if(rqa) rqa.onclick=()=>openRequest(PERSON);
   const inp=col.querySelector("#empq"); inp.oninput=()=>{ EMPQ=inp.value; const s=inp.selectionStart; drawEmpList(list); const ni=document.getElementById("empq"); if(ni){ ni.focus(); ni.setSelectionRange(s,s); } };
   col.querySelectorAll("[data-emp]").forEach(e=>e.onclick=()=>{ PERSON=e.dataset.emp; ITAB="all"; IQ=""; SELTICKET=""; drawEmpList(list); drawEmpDetail(list); });
+  paintSched();
 }
 function empRow(p){ const sel=p.chat===PERSON, open=p.c.req+p.c.prob;
   const nick=rosterNick(p.chat);
@@ -1081,20 +1083,27 @@ function logRow(e, shots){
 // --- темп и расписание входов в VK -------------------------------------------
 // Хранится на сервере (login_schedule.py), бот перечитывает на каждом тике — правка
 // действует через секунды. Выдающий видит, менять может только админ.
-let SCHED=null;
+let SCHED=null, SCHED_AT=0;
 function schedText(s){
   if(!s) return "";
   if(!s.window_on) return "входы идут · раз в "+s.interval_sec+" с";
   return s.open ? "входы идут до "+s.next_change_msk : "пауза до "+s.next_change_msk;
 }
-async function paintSched(){
-  const el=document.getElementById("schedChip"); if(!el) return;
-  try{ SCHED=await api("/api/login_schedule"); }catch(e){ el.innerHTML=""; return; }
+function drawSchedChip(){
+  const el=document.getElementById("schedChip"); if(!el||!SCHED) return;
   const run=!SCHED.window_on||SCHED.open;
-  el.innerHTML='<span class="chip" style="cursor:pointer;background:'+(run?"#eaf6ee":"#f5f1e7")+';color:'+(run?"#2f7d4d":"#8a6d2f")+'" title="Темп и расписание входов в VK">'+
-    '<span class="dot" style="background:'+(run?"#4cae6e":"#dda43f")+'"></span>⏱ '+esc(schedText(SCHED))+
-    (SCHED.queued?' · в очереди '+SCHED.queued:"")+'</span>';
+  el.innerHTML='<span class="chip" style="cursor:pointer;max-width:100%;white-space:normal;line-height:1.35;background:'+(run?"#eaf6ee":"#f5f1e7")+';color:'+(run?"#2f7d4d":"#8a6d2f")+'" title="Темп и расписание входов в VK — нажмите, чтобы настроить">'+
+    '<span class="dot" style="flex:none;align-self:flex-start;margin-top:5px;background:'+(run?"#4cae6e":"#dda43f")+'"></span><span>⏱ '+esc(schedText(SCHED))+
+    (SCHED.queued?'<br><span style="font-weight:500;opacity:.8">в очереди на вход: '+SCHED.queued+'</span>':"")+'</span></span>';
   el.firstChild.onclick=openSched;
+}
+// Список сотрудников перерисовывается на каждый символ поиска и на опросе — рисуем
+// из памяти, а сервер спрашиваем не чаще раза в 20 секунд.
+async function paintSched(force){
+  drawSchedChip();
+  if(!force && SCHED && Date.now()-SCHED_AT<20000) return;
+  try{ SCHED=await api("/api/login_schedule"); SCHED_AT=Date.now(); }catch(e){ return; }
+  drawSchedChip();
 }
 function openSched(){
   const s=SCHED||{interval_sec:90,window_on:false,window_from:"01:00",window_to:"07:00"};
@@ -1137,7 +1146,7 @@ function openSched(){
     try{ SCHED=await api("/api/login_schedule",{method:"POST",body:JSON.stringify({
         interval_sec:parseInt(q("#scInt").value,10), window_on:q("#scOn").checked,
         window_from:q("#scFrom").value, window_to:q("#scTo").value})});
-      toast("Сохранено: "+schedText(SCHED)); close(); paintSched(); }
+      SCHED_AT=Date.now(); toast("Сохранено: "+schedText(SCHED)); close(); drawSchedChip(); }
     catch(e){ toast(e.message); sv.disabled=false; } };
   document.body.appendChild(o);
 }
@@ -1199,12 +1208,12 @@ function openProxyPaste(names){
 
 // --- ЭКРАН: Аккаунты ---------------------------------------------------------
 async function renderAccounts(){
-  shell('<header style="flex:none;display:flex;align-items:center;justify-content:space-between;gap:20px;padding:20px 32px;border-bottom:1px solid var(--line);background:var(--bg)"><div style="display:flex;align-items:center;gap:18px;flex:1"><h1 style="margin:0;font-size:21px;font-weight:700;letter-spacing:-.02em">Аккаунты</h1>'+searchField("accq",ACCQ,"поиск по профилю","flex:1;max-width:380px","width:100%;padding:10px 14px 10px 34px;background:#fff")+'</div><div style="display:flex;align-items:center;gap:16px"><span id="schedChip"></span><span class="lnk" id="legendBtn" style="font-size:13px;color:var(--muted)">легенда статусов</span><span style="font-size:13px;color:var(--muted)">обновлено '+esc(ago(new Date(CACHE.at||Date.now()).toISOString())||"только что")+'</span><button class="btn pri" id="bulkRepl" style="padding:11px 18px;font-size:14px"><span style="font-size:16px;line-height:1">+</span> Заменить пачкой</button></div></header><div id="accbody" style="flex:1;overflow-y:auto;padding:22px 32px 40px"></div>');
+  shell('<header style="flex:none;display:flex;align-items:center;justify-content:space-between;gap:20px;padding:20px 32px;border-bottom:1px solid var(--line);background:var(--bg)"><div style="display:flex;align-items:center;gap:18px;flex:1"><h1 style="margin:0;font-size:21px;font-weight:700;letter-spacing:-.02em">Аккаунты</h1>'+searchField("accq",ACCQ,"поиск по профилю","flex:1;max-width:380px","width:100%;padding:10px 14px 10px 34px;background:#fff")+'</div><div style="display:flex;align-items:center;gap:16px"><span class="lnk" id="legendBtn" style="font-size:13px;color:var(--muted)">легенда статусов</span><span style="font-size:13px;color:var(--muted)">обновлено '+esc(ago(new Date(CACHE.at||Date.now()).toISOString())||"только что")+'</span><button class="btn pri" id="bulkRepl" style="padding:11px 18px;font-size:14px"><span style="font-size:16px;line-height:1">+</span> Заменить пачкой</button></div></header><div id="accbody" style="flex:1;overflow-y:auto;padding:22px 32px 40px"></div>');
   try{ await loadAccounts(); }catch(e){ document.getElementById("accbody").innerHTML='<div class="empty">'+esc(e.message)+'</div>'; return; }
   const q=document.getElementById("accq"); q.oninput=()=>{ ACCQ=q.value; const s=q.selectionStart; drawAcc(); const ni=document.getElementById("accq"); if(ni){ ni.focus(); ni.setSelectionRange(s,s); } };
   document.getElementById("bulkRepl").onclick=openBulkReplace;
   const lg=document.getElementById("legendBtn"); if(lg) lg.onclick=openLegend;
-  drawAcc(); paintSched();
+  drawAcc();
 }
 function drawAcc(){
   const box=document.getElementById("accbody"); if(!box||SECTION!=="accounts") return;
