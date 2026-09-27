@@ -1036,13 +1036,16 @@ function openAccountLog(name){
   ]).then(([d,sd])=>{
     const items=d.items||[], shots=(sd&&sd.shots)||[];
     if(!items.length){ body.innerHTML='<div class="empty">Событий пока нет.</div>'; return; }
-    // скрины — ШАГИ последней попытки; показываем ТОЛЬКО если свежий статус проблемный
-    // (ошибка/капча/2fa/нет аккаунта/неверный пароль/прокси) — у успешных не нужны
-    const PROBLEM=new Set(["failed","captcha","needs_2fa","no_account","wrong_password","bad_proxy"]);
+    // скрины — ШАГИ последней попытки; показываем, если свежий статус НЕ успех и НЕ
+    // ожидание. Список «когда не показывать», а не «когда показывать»: раньше был
+    // белый список проблем, и в него забыли flood_control, а retry_exhausted
+    // появился позже — именно у этих аккаунтов шагов входа и не было видно.
+    const NO_SHOTS=new Set(["logged_in","already_logged_in","requested","fulfilled","created","replaced",
+      "created_no_cloud_id","replaced_no_cloud_id","no_profile","cancelled","deleted"]);
     const firstStatus=items.findIndex(e=>e.kind==="status");
     const attach={};
     if(firstStatus>=0 && shots.length){ const d=items[firstStatus].detail||"";
-      if(d.indexOf("error")===0 || PROBLEM.has(d)) attach[firstStatus]=shots; }
+      if(!NO_SHOTS.has(d)) attach[firstStatus]=shots; }
     body.innerHTML=items.map((e,i)=>logRow(e,attach[i])).join("");
     body.querySelectorAll("[data-shot]").forEach(b=>b.onclick=()=>openShot(b.dataset.shot, name+" · "+b.dataset.cap));
   }).catch(e=>{ body.innerHTML='<div class="empty">'+esc(e.message)+'</div>'; });
