@@ -17,7 +17,9 @@ import logging
 import os
 import re
 import sys
+import time
 from collections import Counter
+from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
@@ -104,13 +106,16 @@ async def _safe_reply(message, text, **kwargs):
         raise
 
 import db
+import login_schedule
 import manual_hold
 import webauth
 import worker
 
 # Фоновый воркер (сек / параллельность).
 RECREATE_INTERVAL = int(os.environ.get("VK_RECREATE_INTERVAL", "120"))   # пересоздание профилей
-LOGIN_INTERVAL = int(os.environ.get("VK_LOGIN_INTERVAL", "30"))          # частота волн логина
+# Как часто джоб входа ПРОВЕРЯЕТ, можно ли войти. Сам темп входов и расписание —
+# в login_schedule (меняются из панели без рестарта), здесь только частота опроса.
+LOGIN_TICK = int(os.environ.get("VK_LOGIN_TICK", "10"))
 RETRY_INTERVAL = int(os.environ.get("VK_RETRY_INTERVAL", "600"))         # авто-ретрай failed/flood
 SWEEP_INTERVAL = int(os.environ.get("VK_SWEEP_INTERVAL", "600"))         # метёлка зависших профилей (0=выкл)
 NOTIFY_INTERVAL = int(os.environ.get("VK_NOTIFY_INTERVAL", "20"))        # разгребание очереди уведомлений
@@ -1772,20 +1777,52 @@ async def _job_recreate(context):
         log.exception("job recreate error")
 
 
+# Когда стартовал последний настоящий вход (time.monotonic) и было ли открыто окно
+# на прошлом тике — чтобы писать в лог только смену, а не каждые 10 секунд.
+_login_last_start: float | None = None
+_login_window_was_open: bool | None = None
+
+
 async def _job_login(context):
-    """Логинит волну готовых профилей (до LOGIN_CONCURRENCY параллельно) и шлёт уведомления."""
+    """Логинит волну готовых профилей (до LOGIN_CONCURRENCY параллельно) и шлёт уведомления.
+
+    Запускается часто (LOGIN_TICK), а входит только когда пускает расписание:
+    окно по МСК и не чаще interval_sec (см. login_schedule)."""
+    global _login_last_start, _login_window_was_open
     import main  # лениво (тянет Playwright)
+
+    def load():
+        with db.connect() as conn:
+            return login_schedule.load(conn)
+    try:
+        sched = await asyncio.to_thread(load)
+    except Exception:
+        log.exception("job login: не прочитал расписание — беру умолчания")
+        sched = dict(login_schedule.DEFAULT)
+    now = datetime.now(timezone.utc)
+    is_open = login_schedule.window_open(sched, now)
+    if is_open != _login_window_was_open and _login_window_was_open is not None:
+        log.info("окно входов %s (%s-%s МСК)", "открылось" if is_open else "закрылось",
+                 sched["window_from"], sched["window_to"])
+    _login_window_was_open = is_open
+    ok, _why = login_schedule.gate(sched, now, _login_last_start, time.monotonic())
+    if not ok:
+        return
 
     def run():
         with db.connect() as conn:
             return worker.login_batch(conn, login_fn=main.login_account,
                                       concurrency=LOGIN_CONCURRENCY)
+    t0 = time.monotonic()
     try:
         async with _worker_lock:
             results = await asyncio.to_thread(run)
     except Exception:
         log.exception("job login error")
+        _login_last_start = t0      # упавший вход тоже вход: темп держим
         return
+    if results:                     # пустая очередь не сдвигает темп
+        _login_last_start = t0
     for res in results or []:
         secs = res.get("seconds")
         log.info("логин %s: %s%s", res["name"], res["result"],
@@ -2010,14 +2047,21 @@ def main() -> None:
 
     if app.job_queue is not None:
         app.job_queue.run_repeating(_job_recreate, interval=RECREATE_INTERVAL, first=10)
-        app.job_queue.run_repeating(_job_login, interval=LOGIN_INTERVAL, first=20)
+        app.job_queue.run_repeating(_job_login, interval=LOGIN_TICK, first=20)
         app.job_queue.run_repeating(_job_retry, interval=RETRY_INTERVAL, first=RETRY_INTERVAL)
         app.job_queue.run_repeating(_job_notify, interval=NOTIFY_INTERVAL, first=15)
         if SWEEP_INTERVAL > 0:
             app.job_queue.run_repeating(_job_sweep, interval=SWEEP_INTERVAL, first=SWEEP_INTERVAL)
-        log.info("Воркер: пересоздание %ss, логин %ss по %d, авто-ретрай %ss, метёлка %ss",
-                 RECREATE_INTERVAL, LOGIN_INTERVAL, LOGIN_CONCURRENCY, RETRY_INTERVAL,
-                 SWEEP_INTERVAL or 0)
+        try:
+            with db.connect() as conn:
+                sched = login_schedule.load(conn)
+            plan = "логин раз в %ss по %d" % (sched["interval_sec"], LOGIN_CONCURRENCY)
+            if sched["window_on"]:
+                plan += ", окно %s-%s МСК" % (sched["window_from"], sched["window_to"])
+        except Exception:
+            plan = "логин: настройки не прочитались, умолчания"
+        log.info("Воркер: пересоздание %ss, %s, авто-ретрай %ss, метёлка %ss",
+                 RECREATE_INTERVAL, plan, RETRY_INTERVAL, SWEEP_INTERVAL or 0)
     else:
         log.warning("job_queue недоступен — поставь python-telegram-bot[job-queue]. "
                     "Фоновый воркер НЕ запущен.")

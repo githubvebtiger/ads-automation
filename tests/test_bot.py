@@ -755,3 +755,46 @@ def test_exhausted_status_is_a_problem_not_a_wait():
     кнопку «Повтор» в панели (она даёт её только проблемным)."""
     assert bot._status_class(worker.EXHAUSTED_STATUS) == "problem"
     assert bot.status_label(worker.EXHAUSTED_STATUS) != worker.EXHAUSTED_STATUS
+
+
+def test_job_login_respects_window_and_pace(monkeypatch, tmp_path):
+    """Джоб тикает часто, а входит только когда пускает расписание: вне окна — нет,
+    в окне — не чаще interval_sec. Пустая очередь темп не сдвигает."""
+    import types
+    from datetime import datetime as _dt, timezone as _tz
+    import login_schedule
+
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "bot.db")
+    clock = {"mono": 1000.0, "now": _dt(2026, 9, 27, 12, 0, tzinfo=_tz.utc)}   # 15:00 МСК
+    monkeypatch.setattr(bot, "time", types.SimpleNamespace(monotonic=lambda: clock["mono"]))
+    monkeypatch.setattr(bot, "datetime", types.SimpleNamespace(now=lambda tz=None: clock["now"]))
+    monkeypatch.setattr(bot, "_login_last_start", None)
+    monkeypatch.setattr(bot, "_login_window_was_open", None)
+    queue = {"items": [{"name": "a", "result": "logged_in", "notify": None, "seconds": 1.0}]}
+    calls = []
+
+    def fake_batch(conn, login_fn, concurrency):
+        calls.append(clock["mono"])
+        return list(queue["items"])
+    monkeypatch.setattr(worker, "login_batch", fake_batch)
+    ctx = types.SimpleNamespace()
+    tick = lambda: asyncio.run(bot._job_login(ctx))
+
+    with db.connect() as c:
+        login_schedule.save(c, {"interval_sec": 90, "window_on": True,
+                                "window_from": "01:00", "window_to": "07:00"})
+    tick()
+    assert calls == []                                   # 15:00 МСК — окно закрыто
+
+    with db.connect() as c:                              # окно выключили из панели
+        login_schedule.save(c, {"interval_sec": 90, "window_on": False,
+                                "window_from": "01:00", "window_to": "07:00"})
+    tick()
+    assert calls == [1000.0]                             # вход пошёл сразу, без рестарта
+    clock["mono"] = 1060.0; tick()
+    assert calls == [1000.0]                             # 60 с < 90 — ждём
+    clock["mono"] = 1090.0; queue["items"] = []; tick()
+    assert calls == [1000.0, 1090.0]                     # пора, но очередь пуста
+    clock["mono"] = 1095.0; queue["items"] = [{"name": "b", "result": "logged_in",
+                                               "notify": None, "seconds": 1.0}]; tick()
+    assert calls == [1000.0, 1090.0, 1095.0]             # пустой тик темп не сдвинул

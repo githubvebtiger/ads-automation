@@ -106,6 +106,14 @@ CREATE TABLE IF NOT EXISTS notifications (
     last_error TEXT              -- последняя ошибка отправки (для разбора)
 );
 CREATE INDEX IF NOT EXISTS idx_notif_unsent ON notifications(sent_at);
+-- Настройки, которые меняются из панели без рестарта (темп и расписание входов).
+-- Значение — строка (JSON или число), разбирает тот, кто читает.
+CREATE TABLE IF NOT EXISTS settings (
+    key        TEXT PRIMARY KEY,
+    value      TEXT,
+    updated_at TEXT,
+    updated_by TEXT
+);
 -- Телеграм-аккаунты: группы (они же пачки) и клиенты внутри них. Сами файлы
 -- (session/json) лежат на диске — здесь только учёт и принадлежность сотруднику.
 CREATE TABLE IF NOT EXISTS tg_groups (
@@ -262,6 +270,19 @@ def list_accounts(conn) -> list[dict]:
 def get_account(conn, name: str) -> dict | None:
     row = conn.execute("SELECT * FROM accounts WHERE name = ?", (name,)).fetchone()
     return dict(row) if row else None
+
+
+def get_setting(conn, key: str, default: str | None = None) -> str | None:
+    row = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    return row["value"] if row and row["value"] is not None else default
+
+
+def set_setting(conn, key: str, value: str, by: str = "", now: str | None = None) -> None:
+    conn.execute(
+        "INSERT INTO settings(key, value, updated_at, updated_by) VALUES(?,?,?,?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value, "
+        "updated_at=excluded.updated_at, updated_by=excluded.updated_by",
+        (key, value, now or _now(), by or ""))
 
 
 def pending_actions(conn) -> list[dict]:

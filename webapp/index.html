@@ -1078,6 +1078,70 @@ function logRow(e, shots){
     '<div style="min-width:0"><div style="font-size:13px;font-weight:600">'+esc(text)+'</div>'+extra+
     '<div style="font-size:11.5px;color:var(--muted);margin-top:1px">'+esc(fmtTs(e.ts))+'</div>'+shotsHtml+'</div></div>';
 }
+// --- темп и расписание входов в VK -------------------------------------------
+// Хранится на сервере (login_schedule.py), бот перечитывает на каждом тике — правка
+// действует через секунды. Выдающий видит, менять может только админ.
+let SCHED=null;
+function schedText(s){
+  if(!s) return "";
+  if(!s.window_on) return "входы идут · раз в "+s.interval_sec+" с";
+  return s.open ? "входы идут до "+s.next_change_msk : "пауза до "+s.next_change_msk;
+}
+async function paintSched(){
+  const el=document.getElementById("schedChip"); if(!el) return;
+  try{ SCHED=await api("/api/login_schedule"); }catch(e){ el.innerHTML=""; return; }
+  const run=!SCHED.window_on||SCHED.open;
+  el.innerHTML='<span class="chip" style="cursor:pointer;background:'+(run?"#eaf6ee":"#f5f1e7")+';color:'+(run?"#2f7d4d":"#8a6d2f")+'" title="Темп и расписание входов в VK">'+
+    '<span class="dot" style="background:'+(run?"#4cae6e":"#dda43f")+'"></span>⏱ '+esc(schedText(SCHED))+
+    (SCHED.queued?' · в очереди '+SCHED.queued:"")+'</span>';
+  el.firstChild.onclick=openSched;
+}
+function openSched(){
+  const s=SCHED||{interval_sec:90,window_on:false,window_from:"01:00",window_to:"07:00"};
+  const admin=ME.role==="admin", dis=admin?"":" disabled";
+  const perHour=v=>{ const n=parseInt(v,10); return n>0?Math.floor(3600/n):0; };
+  const now=!s.window_on?"входы идут":(s.open?"окно открыто, закроется в "+s.next_change_msk:"пауза, окно откроется в "+s.next_change_msk);
+  const lab='font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin-bottom:6px';
+  const hint='font-size:12.5px;color:var(--muted);line-height:1.5;margin-top:6px';
+  const o=document.createElement("div"); o.className="over";
+  o.innerHTML='<div class="modal" style="width:460px">'+
+    '<div style="flex:none;padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:700">Входы в VK</div>'+
+      '<div style="font-size:12.5px;color:var(--muted);margin-top:3px">Сейчас '+esc(s.now_msk||"")+' МСК: '+esc(now)+(s.queued?' · в очереди '+s.queued:"")+'</div></div>'+
+    '<div style="padding:18px 22px;overflow-y:auto;min-height:0">'+
+      '<div style="'+lab+'">Темп</div>'+
+      '<div style="display:flex;align-items:center;gap:10px"><span style="font-size:14px">не чаще раза в</span>'+
+        '<input class="f" id="scInt" type="number" min="10" max="3600" step="5" value="'+esc(s.interval_sec)+'" style="width:90px"'+dis+'><span style="font-size:14px">секунд</span></div>'+
+      '<div id="scRate" style="'+hint+'"></div>'+
+      '<div style="'+lab+';margin-top:20px">Расписание</div>'+
+      '<label style="display:flex;align-items:center;gap:9px;font-size:14px;cursor:pointer"><input type="checkbox" id="scOn"'+(s.window_on?" checked":"")+dis+'> Входить только в окно</label>'+
+      '<div id="scWin" style="display:flex;align-items:center;gap:10px;margin-top:10px"><span style="font-size:14px">с</span>'+
+        '<input class="f" id="scFrom" type="time" value="'+esc(s.window_from)+'"'+dis+'><span style="font-size:14px">до</span>'+
+        '<input class="f" id="scTo" type="time" value="'+esc(s.window_to)+'"'+dis+'><span style="font-size:14px">МСК</span></div>'+
+      '<div style="'+hint+'">Вне окна заявки копятся в очереди и уходят, когда окно откроется. Можно через полночь: с 22:00 до 06:00.</div>'+
+      (admin?"":'<div style="'+hint+';margin-top:14px;color:var(--sub)">Менять может только админ.</div>')+
+    '</div>'+
+    '<div style="flex:none;padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:8px">'+
+      '<button class="btn" id="scClose">'+(admin?"Отмена":"Закрыть")+'</button>'+(admin?'<button class="btn pri" id="scSave">Сохранить</button>':"")+'</div></div>';
+  const q=id=>o.querySelector(id);
+  // по логам: реже 40 входов в час лимит VK на первой попытке ~31-37%, чаще — 46-56%
+  const rate=()=>{ const n=perHour(q("#scInt").value);
+    q("#scRate").innerHTML=n?("до "+n+" входов в час"+(n>40?' · <span style="color:#b7671a">больше 40 в час — VK чаще даёт лимит</span>':"")):"";
+  };
+  const win=()=>{ q("#scWin").style.opacity=q("#scOn").checked?"1":".45"; };
+  q("#scInt").oninput=rate; q("#scOn").onchange=win; rate(); win();
+  const close=()=>o.remove();
+  o.onclick=e=>{ if(e.target===o) close(); };
+  q("#scClose").onclick=close;
+  const sv=q("#scSave"); if(sv) sv.onclick=async()=>{
+    sv.disabled=true;
+    try{ SCHED=await api("/api/login_schedule",{method:"POST",body:JSON.stringify({
+        interval_sec:parseInt(q("#scInt").value,10), window_on:q("#scOn").checked,
+        window_from:q("#scFrom").value, window_to:q("#scTo").value})});
+      toast("Сохранено: "+schedText(SCHED)); close(); paintSched(); }
+    catch(e){ toast(e.message); sv.disabled=false; } };
+  document.body.appendChild(o);
+}
+
 // легенда статусов
 const LEGEND=[
   ["requested","ждёт выдачи — впишите логин:пароль"],
@@ -1135,12 +1199,12 @@ function openProxyPaste(names){
 
 // --- ЭКРАН: Аккаунты ---------------------------------------------------------
 async function renderAccounts(){
-  shell('<header style="flex:none;display:flex;align-items:center;justify-content:space-between;gap:20px;padding:20px 32px;border-bottom:1px solid var(--line);background:var(--bg)"><div style="display:flex;align-items:center;gap:18px;flex:1"><h1 style="margin:0;font-size:21px;font-weight:700;letter-spacing:-.02em">Аккаунты</h1>'+searchField("accq",ACCQ,"поиск по профилю","flex:1;max-width:380px","width:100%;padding:10px 14px 10px 34px;background:#fff")+'</div><div style="display:flex;align-items:center;gap:16px"><span class="lnk" id="legendBtn" style="font-size:13px;color:var(--muted)">легенда статусов</span><span style="font-size:13px;color:var(--muted)">обновлено '+esc(ago(new Date(CACHE.at||Date.now()).toISOString())||"только что")+'</span><button class="btn pri" id="bulkRepl" style="padding:11px 18px;font-size:14px"><span style="font-size:16px;line-height:1">+</span> Заменить пачкой</button></div></header><div id="accbody" style="flex:1;overflow-y:auto;padding:22px 32px 40px"></div>');
+  shell('<header style="flex:none;display:flex;align-items:center;justify-content:space-between;gap:20px;padding:20px 32px;border-bottom:1px solid var(--line);background:var(--bg)"><div style="display:flex;align-items:center;gap:18px;flex:1"><h1 style="margin:0;font-size:21px;font-weight:700;letter-spacing:-.02em">Аккаунты</h1>'+searchField("accq",ACCQ,"поиск по профилю","flex:1;max-width:380px","width:100%;padding:10px 14px 10px 34px;background:#fff")+'</div><div style="display:flex;align-items:center;gap:16px"><span id="schedChip"></span><span class="lnk" id="legendBtn" style="font-size:13px;color:var(--muted)">легенда статусов</span><span style="font-size:13px;color:var(--muted)">обновлено '+esc(ago(new Date(CACHE.at||Date.now()).toISOString())||"только что")+'</span><button class="btn pri" id="bulkRepl" style="padding:11px 18px;font-size:14px"><span style="font-size:16px;line-height:1">+</span> Заменить пачкой</button></div></header><div id="accbody" style="flex:1;overflow-y:auto;padding:22px 32px 40px"></div>');
   try{ await loadAccounts(); }catch(e){ document.getElementById("accbody").innerHTML='<div class="empty">'+esc(e.message)+'</div>'; return; }
   const q=document.getElementById("accq"); q.oninput=()=>{ ACCQ=q.value; const s=q.selectionStart; drawAcc(); const ni=document.getElementById("accq"); if(ni){ ni.focus(); ni.setSelectionRange(s,s); } };
   document.getElementById("bulkRepl").onclick=openBulkReplace;
   const lg=document.getElementById("legendBtn"); if(lg) lg.onclick=openLegend;
-  drawAcc();
+  drawAcc(); paintSched();
 }
 function drawAcc(){
   const box=document.getElementById("accbody"); if(!box||SECTION!=="accounts") return;

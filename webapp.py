@@ -23,6 +23,7 @@ from pathlib import Path
 
 import bot
 import db
+import login_schedule
 import tg_code
 import tg_store
 import undetectable
@@ -124,6 +125,13 @@ class FulfillBody(BaseModel):
 
 class NamesBody(BaseModel):
     names: list[str] = []           # имена профилей (для повтора/отмены)
+
+
+class LoginScheduleBody(BaseModel):
+    interval_sec: int
+    window_on: bool = False
+    window_from: str = "01:00"
+    window_to: str = "07:00"
 
 
 class RoleBody(BaseModel):
@@ -747,6 +755,33 @@ def api_retry(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
             db.reset_attempts(conn, n)
             retried.append(n)
     return {"retried": retried, "skipped": skipped, "no_profile": no_profile}
+
+
+def _login_schedule_state(conn) -> dict:
+    from datetime import datetime, timezone
+    state = login_schedule.describe(login_schedule.load(conn), datetime.now(timezone.utc))
+    state["queued"] = len(db.accounts_needing_login(conn))
+    return state
+
+
+@app.get("/api/login_schedule")
+def api_login_schedule(u: dict = Depends(require("admin", "issuer"))):
+    """Темп и окно входов + сколько аккаунтов сейчас ждут входа. Выдающему — чтобы
+    понимал, почему очередь стоит (ночное окно) и сколько ей ещё идти."""
+    with db.connect() as conn:
+        return _login_schedule_state(conn)
+
+
+@app.post("/api/login_schedule")
+def api_login_schedule_set(body: LoginScheduleBody, u: dict = Depends(require("admin"))):
+    """Меняет темп и окно. Бот перечитывает настройки на каждом тике — рестарт не нужен."""
+    with db.connect() as conn:
+        try:
+            login_schedule.save(conn, body.model_dump() if hasattr(body, "model_dump") else body.dict(),
+                                by=u.get("username") or str(u["chat_id"]))
+        except login_schedule.ScheduleError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return _login_schedule_state(conn)
 
 
 @app.post("/api/pause")

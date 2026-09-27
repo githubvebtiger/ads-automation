@@ -1571,3 +1571,41 @@ def test_retry_accepts_exhausted_account(client, monkeypatch):
     with db.connect() as c:
         acc = db.get_account(c, "vk-dead")
     assert acc["status"] == "created" and (acc["attempts"] or 0) == 0
+
+
+# --- темп и расписание входов ---------------------------------------------------
+
+def test_login_schedule_admin_sets_issuer_reads(client):
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+        db.set_role(c, "777", "issuer")
+    body = {"interval_sec": 120, "window_on": True, "window_from": "22:00", "window_to": "06:00"}
+    r = client.post("/api/login_schedule", json=body, headers=_hdr({"id": 555}))
+    assert r.status_code == 200
+    assert r.json()["interval_sec"] == 120 and r.json()["window_on"] is True
+    got = client.get("/api/login_schedule", headers=_hdr({"id": 777})).json()
+    assert got["window_from"] == "22:00" and got["window_to"] == "06:00"
+    assert "open" in got and "queued" in got
+    # выдающий видит, но не меняет
+    r = client.post("/api/login_schedule", json=body, headers=_hdr({"id": 777}))
+    assert r.status_code == 403
+
+
+def test_login_schedule_hidden_from_employees(client):
+    with db.connect() as c:
+        db.set_role(c, "888", "user")
+    assert client.get("/api/login_schedule", headers=_hdr({"id": 888})).status_code == 403
+
+
+def test_login_schedule_rejects_bad_values(client):
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+    bad = {"interval_sec": 90, "window_on": True, "window_from": "03:00", "window_to": "03:00"}
+    r = client.post("/api/login_schedule", json=bad, headers=_hdr({"id": 555}))
+    assert r.status_code == 400 and "совпадают" in r.json()["detail"]
+    r = client.post("/api/login_schedule", json={**bad, "window_to": "07:00", "interval_sec": 1},
+                    headers=_hdr({"id": 555}))
+    assert r.status_code == 400
+    # ничего не сохранилось
+    with db.connect() as c:
+        assert db.get_setting(c, "login_interval_sec") is None
