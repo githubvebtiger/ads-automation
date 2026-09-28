@@ -158,6 +158,24 @@ function stStyle(a){ const s=a.status||""; if(STATUS_STYLE[s]) return STATUS_STY
 // в вебе цвет статуса несёт точка, поэтому эмодзи из ярлыка убираем — иначе на чипе
 // два индикатора одного и того же (в боте эмодзи остаётся: там точки нет)
 function stText(label){ return String(label||"").replace(/^[^\p{L}\d]+/u,"").trim(); }
+// Ячейка статуса в строке аккаунта: статус текстом с цветной точкой и под ним одна
+// приглушённая строка деталей (давность · новый профиль). Раньше тут стояли три
+// плашки столбиком: пилюля статуса переносилась в узкой колонке, и всё вместе
+// выглядело нагромождённым.
+function statusCell(a,b){
+  const c=stStyle(a), live=b==="progress"?" live":"";
+  const t=stText(a.label)||GRP[b]||"";
+  const head='<div style="display:flex;align-items:flex-start;gap:7px;font-size:13px;font-weight:600;line-height:1.35;color:'+c.fg+'">'+
+    '<span class="dot'+live+'" style="flex:none;width:7px;height:7px;border-radius:50%;margin-top:6px;background:'+c.dot+'"></span>'+
+    '<span>'+esc(t.charAt(0).toUpperCase()+t.slice(1))+'</span></div>';
+  // каждый факт — своей короткой строкой: одна длинная строка через «·» рвалась
+  // в узкой колонке посередине слова
+  const meta=[];
+  if(b==="progress"&&a.updated_at){ const g=ago(a.updated_at); if(g) meta.push(esc(g==="только что"?g:g+" назад")); }
+  if(a.new_profile){ const need=(!a.has_proxy&&!a.has_folder)?"нет прокси и папки":(!a.has_proxy?"нет прокси":(!a.has_folder?"нет папки":""));
+    meta.push('<span title="Профиля в антике нет — создастся при выдаче" style="color:'+(need?"#b7671a":"#1e40af")+'">новый'+(need?' · '+esc(need):' профиль')+'</span>'); }
+  return head+(meta.length?'<div style="font-size:11.5px;color:var(--faint);line-height:1.45;margin:2px 0 0 14px">'+meta.map(m=>'<div>'+m+'</div>').join("")+'</div>':"");
+}
 function stChip(a,lg){ const c=stStyle(a), live=bucket(a)==="progress"?" live":"";
   return '<span class="chip'+(lg?" lg":"")+'" style="background:'+c.bg+';color:'+c.fg+';max-width:100%;white-space:normal;text-align:left"><span class="dot'+live+'" style="flex:none;background:'+c.dot+'"></span>'+esc(stText(a.label)||GRP[bucket(a)])+'</span>'; }
 
@@ -167,9 +185,12 @@ const REASONS=[["ban_hook","🪝 Бан за хук"],["suspicious","⚠️ По
 // «Новый профиль»: в антике его нет, при выдаче создастся с нуля. У замены прокси
 // и папка снимаются со старого профиля, тут снимать не с чего — подсказываем, чего
 // не хватает, пока оба поля не заполнены.
+function newNeed(a){
+  return (!a.has_proxy&&!a.has_folder)?"нужны прокси и папка":(!a.has_proxy?"нужен прокси":(!a.has_folder?"нужна папка":""));
+}
 function newChip(a){
   if(!a||!a.new_profile) return "";
-  const need=(!a.has_proxy&&!a.has_folder)?"нужны прокси и папка":(!a.has_proxy?"нужен прокси":(!a.has_folder?"нужна папка":""));
+  const need=newNeed(a);
   return '<span class="chip" style="background:#eef3fe;color:#1e40af" title="Профиля в антике нет — создастся при выдаче">🆕 новый'+
     (need?' · '+need:'')+'</span>';
 }
@@ -468,7 +489,7 @@ function actWidth(a){ const b=bucket(a);
   if(b==="ready") return 124;
   return 124; }                       // ждёт выдачи / отменён
 function actColumn(rows){ return Math.max(124, ...rows.map(actWidth)); }
-function detGrid(w){ return 'grid-template-columns:minmax(168px,1fr) 116px minmax(0,3.6fr) '+w+'px'; }
+function detGrid(w){ return 'grid-template-columns:minmax(168px,1fr) 160px minmax(0,3.6fr) '+w+'px'; }
 function detRow(a, actw){
   actw=actw||232;
   const b=bucket(a), editable=(b==="waiting"||b==="problem"||b==="progress");
@@ -565,7 +586,7 @@ function detRow(a, actw){
       '<div style="display:flex;align-items:center;gap:6px;min-width:0"><span class="lnk" data-log="'+esc(a.name)+'" title="Открыть лог аккаунта" style="flex:1 1 auto;min-width:0;font-size:13px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer">'+esc(a.name)+'</span>'+
         '<button class="npcopy" data-nm="'+nm+'" title="Скопировать имя + прокси" style="flex:none;border:none;background:transparent;cursor:pointer;color:var(--faint);font-size:13px;line-height:1;padding:2px">⧉</button></div>'+
       '<div data-fld="'+esc(a.name)+'" style="font-size:11px;margin-top:2px;display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span class="fldtxt" style="color:var(--faint)">'+fldtxt+'</span>'+fassign+'</div></div></div>'+
-    '<div>'+stChip(a)+(b==="progress"&&a.updated_at?'<div style="font-size:11px;color:var(--faint);margin-top:3px">'+esc(ago(a.updated_at))+' в работе</div>':"")+(a.new_profile?'<div style="margin-top:5px">'+newChip(a)+'</div>':"")+'</div>'+
+    '<div style="min-width:0;padding-top:1px">'+statusCell(a,b)+'</div>'+
     credCell+
     '<div style="display:flex;justify-content:flex-end;gap:6px;align-items:center">'+act+'</div></div>';
 }
