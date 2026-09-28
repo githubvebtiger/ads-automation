@@ -1082,7 +1082,7 @@ function logRow(e, shots){
 }
 // --- темп и расписание входов в VK -------------------------------------------
 // Хранится на сервере (login_schedule.py), бот перечитывает на каждом тике — правка
-// действует через секунды. Выдающий видит, менять может только админ.
+// действует через секунды. Менять могут админ и выдающий.
 let SCHED=null, SCHED_AT=0;
 function schedText(s){
   if(!s) return "";
@@ -1107,7 +1107,7 @@ async function paintSched(force){
 }
 function openSched(){
   const s=SCHED||{interval_sec:90,window_on:false,window_from:"01:00",window_to:"07:00"};
-  const admin=ME.role==="admin", dis=admin?"":" disabled";
+  const canEdit=ME.role==="admin"||ME.role==="issuer", dis=canEdit?"":" disabled";
   const perHour=v=>{ const n=parseInt(v,10); return n>0?Math.floor(3600/n):0; };
   const now=!s.window_on?"входы идут":(s.open?"окно открыто, закроется в "+s.next_change_msk:"пауза, окно откроется в "+s.next_change_msk);
   const lab='font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin-bottom:6px';
@@ -1127,10 +1127,10 @@ function openSched(){
         '<input class="f" id="scFrom" type="time" value="'+esc(s.window_from)+'"'+dis+'><span style="font-size:14px">до</span>'+
         '<input class="f" id="scTo" type="time" value="'+esc(s.window_to)+'"'+dis+'><span style="font-size:14px">МСК</span></div>'+
       '<div style="'+hint+'">Вне окна заявки копятся в очереди и уходят, когда окно откроется. Можно через полночь: с 22:00 до 06:00.</div>'+
-      (admin?"":'<div style="'+hint+';margin-top:14px;color:var(--sub)">Менять может только админ.</div>')+
+      (canEdit?"":'<div style="'+hint+';margin-top:14px;color:var(--sub)">Менять могут админ и выдающий.</div>')+
     '</div>'+
     '<div style="flex:none;padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:8px">'+
-      '<button class="btn" id="scClose">'+(admin?"Отмена":"Закрыть")+'</button>'+(admin?'<button class="btn pri" id="scSave">Сохранить</button>':"")+'</div></div>';
+      '<button class="btn" id="scClose">'+(canEdit?"Отмена":"Закрыть")+'</button>'+(canEdit?'<button class="btn pri" id="scSave">Сохранить</button>':"")+'</div></div>';
   const q=id=>o.querySelector(id);
   // по логам: реже 40 входов в час лимит VK на первой попытке ~31-37%, чаще — 46-56%
   const rate=()=>{ const n=perHour(q("#scInt").value);

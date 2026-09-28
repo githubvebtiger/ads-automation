@@ -773,8 +773,11 @@ def api_login_schedule(u: dict = Depends(require("admin", "issuer"))):
 
 
 @app.post("/api/login_schedule")
-def api_login_schedule_set(body: LoginScheduleBody, u: dict = Depends(require("admin"))):
-    """Меняет темп и окно. Бот перечитывает настройки на каждом тике — рестарт не нужен."""
+def api_login_schedule_set(body: LoginScheduleBody, u: dict = Depends(require("admin", "issuer"))):
+    """Меняет темп и окно. Бот перечитывает настройки на каждом тике — рестарт не нужен.
+
+    Выдающему тоже можно: он ведёт очередь и первым видит, когда входы пора
+    придержать или ускорить. Кто и когда менял — в settings.updated_by/updated_at."""
     with db.connect() as conn:
         try:
             login_schedule.save(conn, body.model_dump() if hasattr(body, "model_dump") else body.dict(),

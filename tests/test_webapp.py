@@ -1586,15 +1586,23 @@ def test_login_schedule_admin_sets_issuer_reads(client):
     got = client.get("/api/login_schedule", headers=_hdr({"id": 777})).json()
     assert got["window_from"] == "22:00" and got["window_to"] == "06:00"
     assert "open" in got and "queued" in got
-    # выдающий видит, но не меняет
-    r = client.post("/api/login_schedule", json=body, headers=_hdr({"id": 777}))
-    assert r.status_code == 403
+    # выдающий тоже меняет
+    r = client.post("/api/login_schedule", json={**body, "interval_sec": 150},
+                    headers=_hdr({"id": 777}))
+    assert r.status_code == 200 and r.json()["interval_sec"] == 150
+    with db.connect() as c:
+        row = c.execute("SELECT updated_by FROM settings WHERE key=?",
+                        ("login_interval_sec",)).fetchone()
+    assert row["updated_by"]                      # видно, кто поменял
 
 
 def test_login_schedule_hidden_from_employees(client):
     with db.connect() as c:
         db.set_role(c, "888", "user")
     assert client.get("/api/login_schedule", headers=_hdr({"id": 888})).status_code == 403
+    body = {"interval_sec": 60, "window_on": False, "window_from": "01:00", "window_to": "07:00"}
+    assert client.post("/api/login_schedule", json=body,
+                       headers=_hdr({"id": 888})).status_code == 403
 
 
 def test_login_schedule_rejects_bad_values(client):
