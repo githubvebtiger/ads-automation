@@ -876,3 +876,32 @@ def test_switch_to_password_dismisses_blocking_error():
     # без закрытия модалки пароль недостижим; helper должен её убрать и дойти до поля
     page = ErrorThenMenuPage()
     assert v._switch_to_password(page, timeout_ms=30000) is True
+
+
+# --- прямой вход через id.vk.ru/auth ------------------------------------------
+
+def test_auth_entry_url_has_fresh_uuid_each_call(monkeypatch):
+    monkeypatch.setattr(v, "VK_AUTH_URL",
+                        "https://id.vk.ru/auth?uuid={uuid}&app_id=7497650")
+    u1, u2 = v._auth_entry_url(), v._auth_entry_url()
+    assert "{uuid}" not in u1 and u1 != u2          # подставлен и каждый раз новый
+    assert u1.startswith("https://id.vk.ru/auth?uuid=")
+    assert "app_id=7497650" in u1
+
+
+def test_auth_entry_url_disabled_returns_none(monkeypatch):
+    monkeypatch.setattr(v, "VK_AUTH_URL", "")
+    assert v._auth_entry_url() is None
+
+
+def test_goto_home_uses_given_url_then_defaults():
+    seen = []
+
+    class RecPage(FakePage):
+        def goto(self, url, **k):
+            seen.append(url)
+
+    p = RecPage()
+    v._goto_home(p, "https://id.vk.ru/auth?uuid=x")
+    v._goto_home(p)                                  # без url → домашняя
+    assert seen == ["https://id.vk.ru/auth?uuid=x", v.VK_HOME_URL]

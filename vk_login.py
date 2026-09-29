@@ -23,6 +23,7 @@ import logging
 import os
 import random
 import re
+import uuid
 from pathlib import Path
 
 from captcha_solver import CaptchaSolverError, get_api_key, solve_vk_captcha
@@ -60,6 +61,27 @@ VERIFY_WAIT_MS = int(os.environ.get("VK_VERIFY_WAIT_MS", "45000"))
 # международный) часть прокси/регионов режет (ERR_TUNNEL). Переопределяется через
 # VK_HOME_URL (напр. обратно на https://vk.com/).
 VK_HOME_URL = os.environ.get("VK_HOME_URL", "https://vk.ru/")
+
+# Прямой вход через VK ID: страница id.vk.ru/auth сразу показывает форму логина
+# (телефон/почта), минуя лендинг vk.ru и клик «Войти» — самый ненадёжный шаг
+# (VK порой не реагирует на первый клик). uuid — одноразовый: подставляем СВЕЖИЙ
+# на каждый вход через {uuid} (фиксированный на всех входах выглядит как автоматика
+# и может ломать обмен silent_token). app_id — id приложения VK ID; если VK его
+# отзовёт, форма не появится и мы откатимся на лендинг (см. вход ниже).
+# Пустая строка (VK_AUTH_URL="") — выключить прямой вход, ходить только через лендинг.
+VK_AUTH_URL = os.environ.get(
+    "VK_AUTH_URL",
+    "https://id.vk.ru/auth?response_type=silent_token&uuid={uuid}&v=1.0.2"
+    "&app_id=7497650&redirect_uri=https%3A%2F%2Fid.vk.ru%2Faccount"
+    "%3Fflow_service%3Dvkid_landing_%2Fid")
+
+
+def _auth_entry_url() -> str | None:
+    """URL прямого входа со свежим uuid, или None если прямой вход выключен."""
+    tmpl = (VK_AUTH_URL or "").strip()
+    if not tmpl:
+        return None
+    return tmpl.replace("{uuid}", uuid.uuid4().hex)
 
 # Сколько раз пробовать загрузить дом VK, если страница не открылась (сеть/прокси
 # моргают). Один сбой не должен сразу ронять вход — обновляем и пробуем ещё раз.
@@ -862,14 +884,15 @@ def _wait_for_auth(page, context, attempts: int = WAIT_ATTEMPTS,
                  check_registration=False)
 
 
-def _goto_home(page) -> None:
-    """Грузит дом VK с повторами: сеть/прокси иногда моргают, и один сбой не должен
-    сразу ронять вход — обновляем и пробуем ещё раз. Если ВСЕ попытки упали —
+def _goto_home(page, url: str | None = None) -> None:
+    """Грузит страницу VK с повторами: сеть/прокси иногда моргают, и один сбой не
+    должен сразу ронять вход — обновляем и пробуем ещё раз. Если ВСЕ попытки упали —
     пробрасываем последнюю ошибку (её текст важен: ERR_TUNNEL → bad_proxy)."""
+    target = url or VK_HOME_URL
     attempts = max(1, GOTO_ATTEMPTS)
     for i in range(attempts):
         try:
-            page.goto(VK_HOME_URL, wait_until="domcontentloaded")
+            page.goto(target, wait_until="domcontentloaded")
             return
         except Exception:
             if i >= attempts - 1:
@@ -928,7 +951,10 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = 
     # Сборщик сообщений капчи ставим СРАЗУ и на все будущие документы: VK
     # перезагружает страницу, и слушатель, поставленный по факту капчи, пропадал.
     _watch_captcha_messages(page, context)
-    _goto_home(page)          # с повторами, если страница не загрузилась
+    # Прямой вход: id.vk.ru/auth сразу отдаёт форму логина, минуя лендинг и клик
+    # «Войти». Если выключен (VK_AUTH_URL="") — сразу идём на лендинг.
+    entry = _auth_entry_url()
+    _goto_home(page, entry)          # с повторами, если страница не загрузилась
     _pause(page, 1800, 3000)
 
     if _has_auth_cookie(context):
@@ -936,6 +962,14 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = 
         return VkLoginResult.ALREADY
 
     shot("01_login_page")
+
+    # Прямой вход не показал поле логина (VK сменил app_id / отдал не форму) —
+    # откатываемся на лендинг vk.ru и открываем форму обычным путём. Так поломка
+    # прямой ссылки не роняет вход целиком.
+    if entry and not _login_field_visible(page):
+        _goto_home(page, VK_HOME_URL)
+        _pause(page, 1500, 2500)
+        shot("01a_fallback_landing")
 
     # Шаг 0 — лендинг показывает QR-вход. Раскрываем форму логина:
     # дождаться кнопки «другой способ», пробивающе кликнуть, дождаться поля логина.
