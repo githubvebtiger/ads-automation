@@ -1676,3 +1676,44 @@ def test_cookies_upload_forbidden_for_employee(client):
     r = client.post("/api/cookies/upload",
                     files=_ck_files(("x.txt", _NETSCAPE_OK)), headers=_hdr({"id": 888}))
     assert r.status_code == 403
+
+
+def test_cookies_set_single_account_by_name(client):
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+        db.request_replacement(c, "1.2.3 Иван")
+    r = client.post("/api/cookies/set", json={"name": "1.2.3 Иван", "text": _NETSCAPE_OK},
+                    headers=_hdr({"id": 555})).json()
+    assert r["count"] == 2 and r["has_auth"] is True
+    with db.connect() as c:
+        assert db.get_account(c, "1.2.3 Иван")["cookies"]
+
+
+def test_cookies_set_empty_text_clears(client):
+    import json as _j
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+        db.request_replacement(c, "1.2.3 Иван")
+        db.set_cookies(c, "1.2.3 Иван", _j.dumps([{"name": "remixsid", "value": "x"}]))
+    r = client.post("/api/cookies/set", json={"name": "1.2.3 Иван", "text": "  "},
+                    headers=_hdr({"id": 555})).json()
+    assert r["cleared"] is True and r["count"] == 0
+    with db.connect() as c:
+        assert db.get_account(c, "1.2.3 Иван")["cookies"] is None
+
+
+def test_cookies_set_unknown_account_404(client):
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+    r = client.post("/api/cookies/set", json={"name": "Нет", "text": _NETSCAPE_OK},
+                    headers=_hdr({"id": 555}))
+    assert r.status_code == 404
+
+
+def test_cookies_set_forbidden_for_employee(client):
+    with db.connect() as c:
+        db.set_role(c, "888", "user")
+        db.request_replacement(c, "1.2.3 Иван")
+    r = client.post("/api/cookies/set", json={"name": "1.2.3 Иван", "text": _NETSCAPE_OK},
+                    headers=_hdr({"id": 888}))
+    assert r.status_code == 403

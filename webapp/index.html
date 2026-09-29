@@ -408,6 +408,7 @@ function drawDetBody(p,tickets){
     '<span id="selhint" style="display:none;font-size:12px;color:var(--accent-ink);background:var(--accent-bg);padding:4px 10px;border-radius:var(--r-pill)"></span>'+
     '<div style="display:flex;align-items:center;gap:8px;margin-left:auto">'+
       '<button class="btn" id="paste">Вставить пачку</button>'+
+      '<button class="btn" id="ckBatch" title="Загрузить куки на всю заявку файлами (имя файла = имя аккаунта)">🍪 Куки</button>'+
       '<button class="btn pri" id="giveAll"'+(waitN?'':' disabled title="На этой вкладке нечего выдавать"')+'>Выдать всё · '+waitN+'</button>'+
       '<button class="btn" id="moreBtn" title="Ещё действия для заявки">Ещё <span style="font-size:9px;color:var(--faint)">▾</span></button>'+
     '</div></div>';
@@ -425,6 +426,7 @@ function drawDetBody(p,tickets){
   box.querySelectorAll("[data-itab]").forEach(e=>e.onclick=()=>{ ITAB=e.dataset.itab; drawDetBody(p,tickets); });
   const iqi=box.querySelector("#iq"); iqi.oninput=()=>{ IQ=iqi.value; const s=iqi.selectionStart; drawDetBody(p,tickets); const ni=document.getElementById("iq"); if(ni){ ni.focus(); ni.setSelectionRange(s,s); } };
   box.querySelector("#paste").onclick=()=>openPaste(box);
+  const ckb=box.querySelector("#ckBatch"); if(ckb) ckb.onclick=openCookiesUpload;
   box.querySelector("#giveAll").onclick=()=>{ const sel=selectedNames(box);
     const its=gatherCreds(box, sel.size?sel:null);
     if(!its.length) return toast(sel.size?"У выбранных не заполнен логин:пароль":"Заполните логин:пароль хотя бы у одного");
@@ -484,11 +486,12 @@ function iconAct(name, act, glyph, title, danger, disabled){ return '<button cla
 //   ждёт выдачи — «Выдать» + ✕; проблема — «Заменить» + ✓ ↻ ⏸ ✕; остановлен —
 //   «Заменить» + «Продолжить» + ✕; в работе — «Заменить» + ⏸ ✕; выдан — «Копировать».
 function actWidth(a){ const b=bucket(a);
-  if(a.status==="paused") return 232;
-  if(b==="problem") return 232;
-  if(b==="progress") return 158;
+  // +36 к прежним ширинам под иконку куки (её нет только у выданных/отменённых)
+  if(a.status==="paused") return 268;
+  if(b==="problem") return 268;
+  if(b==="progress") return 194;
   if(b==="ready") return 124;
-  return 124; }                       // ждёт выдачи / отменён
+  return 160; }                       // ждёт выдачи (есть куки-иконка); отменён — с запасом
 function actColumn(rows){ return Math.max(124, ...rows.map(actWidth)); }
 function detGrid(w){ return 'grid-template-columns:minmax(168px,1fr) 160px minmax(0,3.6fr) '+w+'px'; }
 function detRow(a, actw){
@@ -565,11 +568,14 @@ function detRow(a, actw){
   const delIc=iconAct(nm,"del","✕","Удалить из заявки",true);   // 🗑 у всех, admin+issuer
   // вошли руками (капча/код) → строка встаёт в общий ряд, а не висит в проблемах
   const doneIc=iconAct(nm,"done","✓","Отметить готовым — вход сделан вручную");
+  // куки: вход без пароля. Зелёная, если уже загружены. Не показываем у выданных
+  // (там уже вошли) — только пока аккаунт ждёт/в проблеме/в работе.
+  const ckIc=(b==="ready")?"":'<button class="btn sm'+(a.has_cookies?" ok":"")+'" data-ck="'+nm+'" title="'+(a.has_cookies?"Куки загружены — заменить/снять":"Загрузить куки (вход без пароля)")+'" style="width:30px;height:30px;flex:none;padding:0;display:inline-flex;align-items:center;justify-content:center;font-size:14px;line-height:1;color:'+(a.has_cookies?"#2f7d4d":"var(--faint)")+'">🍪</button>';
   let act="";
-  if(paused) act='<button class="btn sm pri" data-give="'+nm+'" title="Пересоздать профиль" style="padding:7px 11px">Заменить</button> <button class="btn sm" data-resume="'+nm+'" title="Вернуть в очередь на вход">Продолжить</button> '+delIc;
-  else if(b==="waiting") act='<button class="btn sm pri" data-give="'+nm+'" style="padding:7px 16px">Выдать</button> '+delIc;
-  else if(b==="problem") act='<button class="btn sm pri" data-give="'+nm+'" style="padding:7px 11px">Заменить</button> '+doneIc+retryIc+stopIc+delIc;
-  else if(b==="progress") act='<button class="btn sm" data-give="'+nm+'" style="padding:7px 11px">Заменить</button> '+stopIc+delIc;
+  if(paused) act='<button class="btn sm pri" data-give="'+nm+'" title="Пересоздать профиль" style="padding:7px 11px">Заменить</button> <button class="btn sm" data-resume="'+nm+'" title="Вернуть в очередь на вход">Продолжить</button> '+ckIc+delIc;
+  else if(b==="waiting") act='<button class="btn sm pri" data-give="'+nm+'" style="padding:7px 16px">Выдать</button> '+ckIc+delIc;
+  else if(b==="problem") act='<button class="btn sm pri" data-give="'+nm+'" style="padding:7px 11px">Заменить</button> '+doneIc+ckIc+retryIc+stopIc+delIc;
+  else if(b==="progress") act='<button class="btn sm" data-give="'+nm+'" style="padding:7px 11px">Заменить</button> '+ckIc+stopIc+delIc;
   // выдан: одна понятная кнопка копирования с выбором, что именно копируем.
   // Выключенный ✕ не рисуем совсем — мёртвый контрол только шумит.
   else if(b==="ready") act='<button class="btn sm" data-copymenu="'+nm+'" title="Скопировать данные аккаунта" style="padding:7px 12px">Копировать <span style="font-size:9px;color:var(--faint)">▾</span></button>';
@@ -768,6 +774,7 @@ function wireDetRows(box){
   box.querySelectorAll("[data-give]").forEach(b=>b.onclick=async()=>{ const inp=document.querySelector('.cr[data-name="'+cssq(b.dataset.give)+'"]');
     const cr=inp&&parseCred(inp.value); if(!cr) return toast("Впишите логин:пароль"); b.disabled=true; try{ await issueItems([{name:b.dataset.give,login:cr.login,password:cr.password}]); } finally { b.disabled=false; } });
   box.querySelectorAll("[data-act]").forEach(b=>b.onclick=()=>ROWACT[b.dataset.act](b.dataset.name));
+  box.querySelectorAll("[data-ck]").forEach(b=>b.onclick=()=>openCookieFor(b.dataset.ck));
   box.querySelectorAll("[data-copy]").forEach(b=>b.onclick=()=>{ try{ navigator.clipboard.writeText(b.dataset.copy); }catch(e){} toast("Скопировано"); });
   // «Копировать ▾» у выданного — явно выбираем, ЧТО копируем (раньше кнопка «Копир.»
   // молча брала логин:пароль, а ⧉ у имени — имя+прокси; было не угадать)
@@ -1230,6 +1237,42 @@ async function uploadCookies(o, files){
   if(d.saved.length) refresh();
 }
 
+// куки одного аккаунта: вставить текст cookies.txt или бросить файл — имя не важно
+function openCookieFor(name){
+  const has=(ACC.find(a=>a.name===name)||{}).has_cookies;
+  const o=document.createElement("div"); o.className="over";
+  o.innerHTML='<div class="modal" style="width:460px">'+
+    '<div style="flex:none;padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:700">Куки — '+esc(name)+'</div>'+
+      '<div style="font-size:12.5px;color:var(--muted);margin-top:3px">Профиль откроется залогиненным, без входа по паролю.'+(has?' Сейчас куки уже загружены — новые заменят их.':'')+'</div></div>'+
+    '<div style="padding:18px 22px;overflow-y:auto;min-height:0">'+
+      '<textarea id="ckta" placeholder="Вставьте содержимое cookies.txt (формат Netscape) или перетащите файл сюда" style="width:100%;height:150px;resize:vertical;padding:12px 14px;border:1px dashed var(--line);border-radius:10px;font-family:var(--mono);font-size:12px;line-height:1.5;background:var(--soft)"></textarea>'+
+      '<div id="ckmsg" style="margin-top:10px;font-size:12.5px;display:none"></div>'+
+    '</div>'+
+    '<div style="flex:none;padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:space-between;gap:8px">'+
+      (has?'<button class="btn dgr" id="ckclear">Снять куки</button>':'<span></span>')+
+      '<div style="display:flex;gap:8px"><button class="btn" id="ckcancel">Отмена</button><button class="btn pri" id="cksave">Сохранить</button></div>'+
+    '</div></div>';
+  o.onclick=e=>{ if(e.target===o) o.remove(); };
+  document.body.appendChild(o);
+  const ta=o.querySelector("#ckta"), msg=o.querySelector("#ckmsg"); ta.focus();
+  // перетаскивание файла в поле — читаем как текст
+  ta.ondragover=ev=>{ ev.preventDefault(); ta.style.borderColor="var(--accent)"; };
+  ta.ondragleave=()=>{ ta.style.borderColor="var(--line)"; };
+  ta.ondrop=ev=>{ ev.preventDefault(); ta.style.borderColor="var(--line)"; const f=ev.dataTransfer.files[0];
+    if(f){ const r=new FileReader(); r.onload=()=>{ ta.value=r.result; }; r.readAsText(f); } };
+  o.querySelector("#ckcancel").onclick=()=>o.remove();
+  const save=o.querySelector("#cksave"); save.onclick=async()=>{
+    save.disabled=true; msg.style.display="none";
+    try{ const r=await api("/api/cookies/set",{method:"POST",body:JSON.stringify({name,text:ta.value})});
+      toast(r.count?("Куки загружены: "+r.count):"Куки сняты"); o.remove(); refresh();
+      if(r.count&&!r.has_auth) toast("Внимание: нет куки сессии (remixsid) — профиль откроется гостем");
+    }catch(e){ msg.style.display="block"; msg.style.color="#c23b3b"; msg.textContent=e.message; save.disabled=false; } };
+  const clr=o.querySelector("#ckclear"); if(clr) clr.onclick=async()=>{
+    clr.disabled=true;
+    try{ await api("/api/cookies/set",{method:"POST",body:JSON.stringify({name,text:""})}); toast("Куки сняты"); o.remove(); refresh(); }
+    catch(e){ toast(e.message); clr.disabled=false; } };
+}
+
 // легенда статусов
 const LEGEND=[
   ["requested","ждёт выдачи — впишите логин:пароль"],
@@ -1288,11 +1331,10 @@ function openProxyPaste(names){
 
 // --- ЭКРАН: Аккаунты ---------------------------------------------------------
 async function renderAccounts(){
-  shell('<header style="flex:none;display:flex;align-items:center;justify-content:space-between;gap:20px;padding:20px 32px;border-bottom:1px solid var(--line);background:var(--bg)"><div style="display:flex;align-items:center;gap:18px;flex:1"><h1 style="margin:0;font-size:21px;font-weight:700;letter-spacing:-.02em">Аккаунты</h1>'+searchField("accq",ACCQ,"поиск по профилю","flex:1;max-width:380px","width:100%;padding:10px 14px 10px 34px;background:#fff")+'</div><div style="display:flex;align-items:center;gap:16px"><span class="lnk" id="legendBtn" style="font-size:13px;color:var(--muted)">легенда статусов</span><span style="font-size:13px;color:var(--muted)">обновлено '+esc(ago(new Date(CACHE.at||Date.now()).toISOString())||"только что")+'</span><button class="btn" id="ckUpload" style="padding:11px 14px;font-size:14px" title="Загрузить cookies.txt, чтобы профили открывались уже залогиненными">🍪 Куки</button> <button class="btn pri" id="bulkRepl" style="padding:11px 18px;font-size:14px"><span style="font-size:16px;line-height:1">+</span> Заменить пачкой</button></div></header><div id="accbody" style="flex:1;overflow-y:auto;padding:22px 32px 40px"></div>');
+  shell('<header style="flex:none;display:flex;align-items:center;justify-content:space-between;gap:20px;padding:20px 32px;border-bottom:1px solid var(--line);background:var(--bg)"><div style="display:flex;align-items:center;gap:18px;flex:1"><h1 style="margin:0;font-size:21px;font-weight:700;letter-spacing:-.02em">Аккаунты</h1>'+searchField("accq",ACCQ,"поиск по профилю","flex:1;max-width:380px","width:100%;padding:10px 14px 10px 34px;background:#fff")+'</div><div style="display:flex;align-items:center;gap:16px"><span class="lnk" id="legendBtn" style="font-size:13px;color:var(--muted)">легенда статусов</span><span style="font-size:13px;color:var(--muted)">обновлено '+esc(ago(new Date(CACHE.at||Date.now()).toISOString())||"только что")+'</span><button class="btn pri" id="bulkRepl" style="padding:11px 18px;font-size:14px"><span style="font-size:16px;line-height:1">+</span> Заменить пачкой</button></div></header><div id="accbody" style="flex:1;overflow-y:auto;padding:22px 32px 40px"></div>');
   try{ await loadAccounts(); }catch(e){ document.getElementById("accbody").innerHTML='<div class="empty">'+esc(e.message)+'</div>'; return; }
   const q=document.getElementById("accq"); q.oninput=()=>{ ACCQ=q.value; const s=q.selectionStart; drawAcc(); const ni=document.getElementById("accq"); if(ni){ ni.focus(); ni.setSelectionRange(s,s); } };
   document.getElementById("bulkRepl").onclick=openBulkReplace;
-  const cku=document.getElementById("ckUpload"); if(cku) cku.onclick=openCookiesUpload;
   const lg=document.getElementById("legendBtn"); if(lg) lg.onclick=openLegend;
   drawAcc();
 }

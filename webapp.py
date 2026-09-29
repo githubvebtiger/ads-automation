@@ -805,6 +805,37 @@ async def api_cookies_upload(files: list[UploadFile] = File(...),
     return {"ok": True, "saved": saved, "errors": errors, "no_auth": no_auth}
 
 
+class CookiesSetBody(BaseModel):
+    name: str
+    text: str = ""            # содержимое cookies.txt (Netscape); пусто = сброс кук
+
+
+@app.post("/api/cookies/set")
+def api_cookies_set(body: CookiesSetBody, u: dict = Depends(require("admin", "issuer"))):
+    """Куки ОДНОГО аккаунта из вставленного текста/файла (имя аккаунта задаётся явно,
+    имя файла не важно). Пустой текст — снять куки. Возвращает число кук и есть ли
+    среди них remixsid (без неё профиль откроется гостем)."""
+    import cookie_convert
+    name = (body.name or "").strip()
+    with db.connect() as conn:
+        if not db.get_account(conn, name):
+            raise HTTPException(status_code=404, detail="Нет такого аккаунта")
+        text = (body.text or "").strip()
+        if not text:
+            db.set_cookies(conn, name, None)
+            db.log_event(conn, name, "cookies", f"куки сняты — {u.get('username') or u['chat_id']}")
+            return {"ok": True, "count": 0, "cleared": True, "has_auth": False}
+        try:
+            cookies = cookie_convert.parse(text)
+        except cookie_convert.CookieConvertError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        db.set_cookies(conn, name, json.dumps(cookies, ensure_ascii=False))
+        db.log_event(conn, name, "cookies",
+                     f"загружены куки ({len(cookies)} шт) — {u.get('username') or u['chat_id']}")
+        return {"ok": True, "count": len(cookies),
+                "has_auth": cookie_convert.has_auth_cookie(cookies)}
+
+
 def _login_schedule_state(conn) -> dict:
     from datetime import datetime, timezone
     state = login_schedule.describe(login_schedule.load(conn), datetime.now(timezone.utc))
