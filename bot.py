@@ -416,6 +416,7 @@ STATUS_LABELS = {
     "profile_locked": "🔒 заблокирован — снять в антике",
     "wrong_password": "🔑 неверный пароль",
     "password_locked": "🔒 лимит входов по паролю — нужны куки",
+    "auth_forbidden": "🚫 запрещён вход через VK ID",
     "bad_proxy": "🔌 прокси не работает",
     "flood_control": "⏳ лимит VK, ждёт",
     "retry_exhausted": "⛔ попытки входа кончились",
@@ -440,7 +441,7 @@ def _status_class(status: str | None) -> str:
         return "ok"
     if (s in ("failed", "captcha", "needs_2fa", "no_account", "wrong_password",
               "bad_proxy", "paused", "no_profile", "profile_locked",
-              "retry_exhausted", "password_locked")
+              "retry_exhausted", "password_locked", "auth_forbidden")
             or s.startswith("error")):
         return "problem"        # needs_2fa/captcha/paused ждут ручного действия — это «проблема», не «ждёт»
     if s in ("deleted", "cancelled"):

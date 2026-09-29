@@ -933,3 +933,43 @@ def test_password_locked_beats_visible_password_field():
 def test_plain_flood_still_flood():
     page = FakePage(body="слишком много запросов, попробуйте позже")
     assert v._wait_for_next_step(page, ctx_anon()) == "flood"
+
+
+# --- успех по адресу кабинета VK ID -------------------------------------------
+
+class UrlPage(FakePage):
+    def __init__(self, url, **kw):
+        super().__init__(**kw); self.url = url
+
+
+def test_account_page_counts_as_logged_in_without_cookie():
+    """При прямом входе профиль уходит на id.vk.ru/account, а remixsid ещё нет —
+    один вид этой страницы уже успех."""
+    page = UrlPage("https://id.vk.ru/account/#/main")
+    assert v._on_account_page(page) is True
+    assert v._logged_in(page, ctx_anon()) is True
+    assert v._wait_for_next_step(page, ctx_anon()) == "logged_in"
+
+
+def test_auth_page_not_logged_in():
+    page = UrlPage("https://id.vk.ru/auth?app_id=7497650")
+    assert v._on_account_page(page) is False
+    assert v._logged_in(page, ctx_anon()) is False
+
+
+def test_logged_in_still_true_by_cookie():
+    page = UrlPage("https://vk.ru/feed")
+    assert v._logged_in(page, ctx_logged_in()) is True
+
+
+# --- запрет входа через VK ID -------------------------------------------------
+
+def test_auth_forbidden_detected():
+    page = FakePage(body="вам запрещена авторизация через vk id")
+    assert v._wait_for_next_step(page, ctx_anon()) == "auth_forbidden"
+
+
+def test_auth_forbidden_beats_visible_password_field():
+    page = FakePage(visible={'input[name="password"]'},
+                    body="вам запрещена авторизация через vk id")
+    assert v._wait_for_next_step(page, ctx_anon()) == "auth_forbidden"

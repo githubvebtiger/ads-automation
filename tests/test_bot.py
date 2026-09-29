@@ -805,3 +805,8 @@ def test_password_locked_is_a_problem():
     кнопку «Повтор»/подсказку про куки."""
     assert bot._status_class("password_locked") == "problem"
     assert bot.status_label("password_locked") != "password_locked"
+
+
+def test_auth_forbidden_is_a_problem():
+    assert bot._status_class("auth_forbidden") == "problem"
+    assert bot.status_label("auth_forbidden") != "auth_forbidden"

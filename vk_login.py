@@ -296,6 +296,13 @@ PASSWORD_LOCKED_MARKERS = (
     "аккаунт по паролю",          # RU: ...попыток входа в этот аккаунт по паролю
     "account with a password",    # возможный EN-вариант
 )
+# Аккаунту ЗАПРЕЩЁН вход через VK ID: «Вам запрещена авторизация через VK ID».
+# Терминально — ни пароль, ни повтор не помогут, чинить нечем автоматически.
+AUTH_FORBIDDEN_MARKERS = (
+    "запрещена авторизация",          # RU
+    "authorization is not allowed",   # возможный EN
+    "sign-in is not allowed",
+)
 FLOOD_MARKERS = (
     "flood control",
     "too many requests",
@@ -317,6 +324,7 @@ class VkLoginResult:
     NO_ACCOUNT = "no_account"      # VK не нашёл аккаунт, ушёл на регистрацию (неверные креды)
     WRONG_PASSWORD = "wrong_password"  # VK: «Incorrect password» — пароль не подошёл
     PASSWORD_LOCKED = "password_locked"  # лимит входов по паролю (часы) — нужны куки
+    AUTH_FORBIDDEN = "auth_forbidden"    # VK ID запретил вход этому аккаунту — терминал
     FAILED = "failed"
 
 
@@ -362,6 +370,25 @@ def _has_auth_cookie(context) -> bool:
         if c.get("name") == "remixsid" and c.get("value"):
             return True
     return False
+
+
+# Личный кабинет VK ID: при прямом входе профиль после авторизации уходит СЮДА
+# (id.vk.ru/account), а remixsid для vk.ru появляется позже — только при переходе
+# на сам сайт. Поэтому один вид этой страницы уже означает успешный вход.
+ACCOUNT_URL_MARKERS = ("id.vk.ru/account", "id.vk.com/account")
+
+
+def _on_account_page(page) -> bool:
+    try:
+        url = (page.url or "").lower()
+    except Exception:
+        return False
+    return any(m in url for m in ACCOUNT_URL_MARKERS)
+
+
+def _logged_in(page, context) -> bool:
+    """Признак успешного входа: кука remixsid ИЛИ мы уже в кабинете VK ID."""
+    return _has_auth_cookie(context) or _on_account_page(page)
 
 
 def _body_text(page) -> str:
@@ -800,7 +827,7 @@ def _poll(page, context, attempts: int, interval_ms: int, check_password: bool,
     """
     verify_seen = twofa_seen = 0
     for _ in range(attempts):
-        if _has_auth_cookie(context):
+        if _logged_in(page, context):
             return "logged_in"
         body = _body_text(page)
         # Регистрацию проверяем РАНЬШЕ поля пароля: на форме создания аккаунта
@@ -814,6 +841,9 @@ def _poll(page, context, attempts: int, interval_ms: int, check_password: bool,
         # ещё видно, и иначе бот повторно впишет пароль и сожжёт очередную попытку.
         if any(w in body for w in PASSWORD_LOCKED_MARKERS):
             return "password_locked"
+        # Запрет входа через VK ID — тоже РАНЬШЕ поля пароля (оно на экране видно).
+        if any(w in body for w in AUTH_FORBIDDEN_MARKERS):
+            return "auth_forbidden"
         if check_password and _first_visible(page, PASSWORD_SELECTORS):
             return "password"
         if any(w in body for w in FLOOD_MARKERS):
@@ -975,7 +1005,7 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = 
     _goto_home(page, entry)          # с повторами, если страница не загрузилась
     _pause(page, 1800, 3000)
 
-    if _has_auth_cookie(context):
+    if _logged_in(page, context):
         shot("already_logged_in")
         return VkLoginResult.ALREADY
 
@@ -1037,6 +1067,9 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = 
     if step == "password_locked":
         shot("03_password_locked")
         return VkLoginResult.PASSWORD_LOCKED
+    if step == "auth_forbidden":
+        shot("03_auth_forbidden")
+        return VkLoginResult.AUTH_FORBIDDEN
     if step == "captcha":
         return VkLoginResult.CAPTCHA
     if step == "wrong_password":
@@ -1070,6 +1103,7 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = 
         "logged_in": VkLoginResult.LOGGED_IN,
         "flood": VkLoginResult.FLOOD,
         "password_locked": VkLoginResult.PASSWORD_LOCKED,
+        "auth_forbidden": VkLoginResult.AUTH_FORBIDDEN,
         "captcha": VkLoginResult.CAPTCHA,
         "registration": VkLoginResult.NO_ACCOUNT,
         "2fa": VkLoginResult.NEEDS_2FA,
