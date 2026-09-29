@@ -805,6 +805,53 @@ async def api_cookies_upload(files: list[UploadFile] = File(...),
     return {"ok": True, "saved": saved, "errors": errors, "no_auth": no_auth}
 
 
+@app.post("/api/cookies/import")
+async def api_cookies_import(files: list[UploadFile] = File(...),
+                            u: dict = Depends(require("admin", "issuer"))):
+    """Импорт выгрузки VKTalker (все аккаунты одним файлом): строка на аккаунт,
+    сопоставляем ПО ЛОГИНУ (телефон/почта) с аккаунтами панели и проставляем куки.
+    Возвращает: проставлено, не найдено по логину, без remixsid."""
+    import cookie_convert
+    saved, unmatched, no_auth, errors = [], [], [], []
+    with db.connect() as conn:
+        # карта нормализованный_логин → имя аккаунта; дубль логина делает его
+        # неоднозначным (пропустим и скажем), чтобы не проставить куки не туда.
+        by_login: dict[str, str | None] = {}
+        for a in db.list_accounts(conn):
+            k = cookie_convert._login_key(a.get("vk_login") or "")
+            if not k:
+                continue
+            by_login[k] = None if k in by_login else a["name"]
+        seen = 0
+        for f in files:
+            blob = await f.read()
+            if len(blob) > COOKIES_MAX_BYTES:
+                errors.append(f"{os.path.basename(f.filename or '')}: файл слишком большой")
+                continue
+            try:
+                rows = cookie_convert.parse_vktalker(blob.decode("utf-8-sig", errors="replace"))
+            except cookie_convert.CookieConvertError as exc:
+                errors.append(f"{os.path.basename(f.filename or '')}: {exc}")
+                continue
+            for r in rows:
+                seen += 1
+                name = by_login.get(r["login_key"], "MISSING")
+                if name == "MISSING":
+                    unmatched.append(r["login"])
+                    continue
+                if name is None:                      # логин встречается у >1 аккаунта
+                    errors.append(f"{r['login']}: логин не уникален — пропущен")
+                    continue
+                db.set_cookies(conn, name, json.dumps(r["cookies"], ensure_ascii=False))
+                db.log_event(conn, name, "cookies",
+                             f"импорт VKTalker ({len(r['cookies'])} шт) — {u.get('username') or u['chat_id']}")
+                saved.append(name)
+                if not cookie_convert.has_auth_cookie(r["cookies"]):
+                    no_auth.append(name)
+    return {"ok": True, "seen": seen, "saved": saved,
+            "unmatched": unmatched, "no_auth": no_auth, "errors": errors}
+
+
 class CookiesSetBody(BaseModel):
     name: str
     text: str = ""            # содержимое cookies.txt (Netscape); пусто = сброс кук

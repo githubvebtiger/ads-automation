@@ -107,6 +107,62 @@ def to_json(text: str, indent: int | None = None) -> str:
                       indent=indent, separators=None if indent else (",", ":"))
 
 
+def from_kv_string(kv: str, domain: str = ".vk.ru") -> list[dict]:
+    """Куки строкой «имя=значение,имя=значение» (формат выгрузки VKTalker) → объекты.
+
+    Значения VK url-кодированы (запятая внутри значения приходит как %2C), поэтому
+    делить по запятой безопасно. Дубли имён (VKTalker склеивает старые и новые куки)
+    разрешаем в пользу ПОСЛЕДНЕГО — обычно оно свежее.
+    """
+    out: dict[str, dict] = {}
+    for part in (kv or "").split(","):
+        part = part.strip()
+        if not part or "=" not in part:
+            continue
+        name, value = part.split("=", 1)
+        name = name.strip()
+        if not name:
+            continue
+        out[name] = {                       # по имени: последний побеждает
+            "domain": domain, "name": name, "value": value.strip(),
+            "path": "/", "secure": True, "httpOnly": False,
+            "hostOnly": False, "sameSite": "no_restriction", "session": True,
+        }
+    return list(out.values())
+
+
+def _login_key(login: str) -> str:
+    """Нормализованный логин для сопоставления: без ведущего +, в нижнем регистре."""
+    return (login or "").strip().lstrip("+").lower()
+
+
+def parse_vktalker(text: str) -> list[dict]:
+    """Выгрузка VKTalker (строка на аккаунт, поля через обратный апостроф) → список
+    [{login, login_key, cookies}]. Строку берём как:
+
+        логин:пароль ` тип:прокси ` user-agent ` имя=значение,имя=значение
+
+    login — часть до первого ':'; куки — ПОСЛЕДНЕЕ поле (в UA и прокси апострофов нет).
+    Строки без remixsid не отбрасываем здесь — это решает вызывающий (может предупредить).
+    """
+    rows = []
+    for i, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line:
+            continue
+        fields = line.split("`")
+        if len(fields) < 2:
+            raise CookieConvertError(f"строка {i}: не формат VKTalker (нет полей через `)")
+        login = fields[0].split(":", 1)[0].strip()
+        cookies = from_kv_string(fields[-1])
+        if not login or not cookies:
+            raise CookieConvertError(f"строка {i}: пустой логин или нет куков")
+        rows.append({"login": login, "login_key": _login_key(login), "cookies": cookies})
+    if not rows:
+        raise CookieConvertError("не нашлось ни одной строки с куками")
+    return rows
+
+
 def has_auth_cookie(cookies: list[dict], names=("remixsid",)) -> bool:
     """Есть ли среди кук та, что означает залогиненную сессию VK (remixsid).
     Без неё профиль откроется гостем — предупреждаем до создания, а не после."""

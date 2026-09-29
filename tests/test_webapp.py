@@ -1717,3 +1717,43 @@ def test_cookies_set_forbidden_for_employee(client):
     r = client.post("/api/cookies/set", json={"name": "1.2.3 Иван", "text": _NETSCAPE_OK},
                     headers=_hdr({"id": 888}))
     assert r.status_code == 403
+
+
+def _vkt_file(*lines):
+    body = "\n".join(lines).encode("utf-8")
+    return [("files", ("accounts.txt", body, "text/plain"))]
+
+
+def test_cookies_import_matches_by_login(client):
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+        db.request_replacement(c, "1.2.3 Иван")
+        db.set_credentials(c, "1.2.3 Иван", "+77757639638", "pw") if hasattr(db, "set_credentials") \
+            else c.execute("UPDATE accounts SET vk_login=? WHERE name=?", ("+77757639638", "1.2.3 Иван"))
+    line = "77757639638:pw`https:1.2.3.4:11223:u:p`UA`remixsid=S,remixnsid=N,p=P"
+    r = client.post("/api/cookies/import", files=_vkt_file(line), headers=_hdr({"id": 555})).json()
+    assert r["saved"] == ["1.2.3 Иван"] and r["unmatched"] == [] and r["no_auth"] == []
+    with db.connect() as c:
+        assert db.get_account(c, "1.2.3 Иван")["cookies"]
+
+
+def test_cookies_import_reports_unmatched_and_no_auth(client):
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+        db.request_replacement(c, "1.2.3 Иван")
+        c.execute("UPDATE accounts SET vk_login=? WHERE name=?", ("77757639638", "1.2.3 Иван"))
+    lines = [
+        "77757639638:pw`t`UA`tmr_lvid=x,remixstid=y",       # найден, но без remixsid
+        "70000000000:pw`t`UA`remixsid=S",                    # логина нет в панели
+    ]
+    r = client.post("/api/cookies/import", files=_vkt_file(*lines), headers=_hdr({"id": 555})).json()
+    assert r["saved"] == ["1.2.3 Иван"] and r["no_auth"] == ["1.2.3 Иван"]
+    assert r["unmatched"] == ["70000000000"]
+
+
+def test_cookies_import_forbidden_for_employee(client):
+    with db.connect() as c:
+        db.set_role(c, "888", "user")
+    r = client.post("/api/cookies/import",
+                    files=_vkt_file("7`t`UA`remixsid=S"), headers=_hdr({"id": 888}))
+    assert r.status_code == 403

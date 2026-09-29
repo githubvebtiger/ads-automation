@@ -108,3 +108,38 @@ def test_has_auth_cookie():
     assert cc.has_auth_cookie(other) is False
     assert cc.has_auth_cookie(cc.parse(
         _line(".vk.com", "TRUE", "/", "TRUE", "0", "remixsid", ""))) is False  # пустое значение
+
+
+# --- выгрузка VKTalker (kv-строка, аккаунт на строку) --------------------------
+
+VKT_LINE = ("77757639638:PaSs`https:1.2.3.4:11223:u:p`Mozilla/5.0 (Win) Chrome"
+            "`remixsid=OLD,p=x,remixsid=FRESH,remixnsid=n")
+
+
+def test_from_kv_string_last_dup_wins():
+    cs = cc.from_kv_string("remixsid=OLD,p=x,remixsid=FRESH")
+    by = {c["name"]: c for c in cs}
+    assert by["remixsid"]["value"] == "FRESH"
+    assert by["remixsid"]["domain"] == ".vk.ru" and by["remixsid"]["session"] is True
+
+
+def test_parse_vktalker_line():
+    (row,) = cc.parse_vktalker(VKT_LINE)
+    assert row["login"] == "77757639638" and row["login_key"] == "77757639638"
+    assert {c["name"] for c in row["cookies"]} == {"remixsid", "p", "remixnsid"}
+    assert cc.has_auth_cookie(row["cookies"]) is True
+
+
+def test_login_key_normalizes_plus_and_case():
+    assert cc._login_key("+77757639638") == "77757639638"
+    assert cc._login_key("Foo@Mail.RU") == "foo@mail.ru"
+
+
+def test_parse_vktalker_empty_raises():
+    with pytest.raises(cc.CookieConvertError):
+        cc.parse_vktalker("\n\n")
+
+
+def test_parse_vktalker_bad_line_raises():
+    with pytest.raises(cc.CookieConvertError):
+        cc.parse_vktalker("нетполейбезапострофа")
