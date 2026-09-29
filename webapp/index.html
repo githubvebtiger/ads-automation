@@ -226,7 +226,7 @@ function startPoll(){
     if(ae&&(ae.tagName==="INPUT"||ae.tagName==="TEXTAREA")) return;                // не перерисовываем (креды/прокси/поиск/ник)
     let before; try{ before=sig(); await loadAccounts(true); }catch(e){ return; }
     const list=people(); window._openTotal=list.reduce((x,p)=>x+p.c.req+p.c.prob,0);
-    if(before!==sig()){ drawEmpList(list); drawEmpDetail(list); }
+    if(before!==sig()){ drawEmpScreen(list); }
     if(!ACC.some(a=>bucket(a)==="progress")) stopPoll();
   }, 15000);
 }
@@ -284,65 +284,75 @@ function go(){
   if(SECTION==="access") return renderAccess();
 }
 
-// --- ЭКРАН: Сотрудники (мастер-деталь) ---------------------------------------
+// --- ЭКРАН: Сотрудники (сотрудник выбирается сверху, без левой колонки) -------
 async function renderEmployees(){
-  shell('<div style="display:flex;height:100%;overflow:hidden"><div id="empcol" style="width:248px;flex:none;background:#fff;border-right:1px solid var(--line);display:flex;flex-direction:column"></div><div id="empdetail" style="flex:1;display:flex;flex-direction:column;overflow:hidden;min-width:0"></div></div>');
-  try{ await loadAccounts(); await ensureRoster(); }catch(e){ document.getElementById("empdetail").innerHTML='<div class="empty">'+esc(e.message)+'</div>'; return; }
+  shell('<div id="empwrap" style="display:flex;flex-direction:column;height:100%;overflow:hidden"></div>');
+  const wrap=document.getElementById("empwrap");
+  try{ await loadAccounts(); await ensureRoster(); }catch(e){ wrap.innerHTML='<div class="empty">'+esc(e.message)+'</div>'; return; }
   const list=people();
   window._openTotal=list.reduce((a,p)=>a+p.c.req+p.c.prob,0);
   if(!PERSON||!list.some(p=>p.chat===PERSON)) PERSON=list[0]?list[0].chat:null;
-  drawEmpList(list); drawEmpDetail(list); startPoll();
-  // обновить бейдж на рельсе
+  drawEmpScreen(list); startPoll();
 }
-function drawEmpList(list){
-  const col=document.getElementById("empcol"); if(!col) return;
-  const openTotal=window._openTotal||0;
-  let l=list; const q=EMPQ.trim().toLowerCase();
-  if(q) l=list.filter(p=>((p.name||"")+" "+rosterNick(p.chat)).toLowerCase().includes(q));
-  col.innerHTML='<div style="padding:20px 18px 12px"><h1 style="margin:0 0 4px;font-size:19px;font-weight:700;letter-spacing:-.02em">Сотрудники</h1>'+
-    '<div style="font-size:12px;color:var(--muted);margin-bottom:10px">'+openTotal+' '+plural(openTotal,"открытая заявка","открытые заявки","открытых заявок")+'</div>'+
-    '<div id="schedChip" style="margin-bottom:12px;min-height:24px"></div>'+
-    searchField("empq",EMPQ,"поиск сотрудника","","width:100%;padding:9px 13px 9px 33px")+
-    '<button class="btn pri" id="reqAny" style="width:100%;justify-content:center;margin-top:10px"><span style="font-size:15px;line-height:1">+</span> Запросить замену</button></div>'+
-    '<div style="flex:1;overflow-y:auto;padding:0 10px 16px;display:flex;flex-direction:column;gap:2px">'+
-    (l.length?l.map(empRow).join(""):'<div class="empty" style="padding:24px 14px">Никого не найдено.</div>')+'</div>';
-  // единственная кнопка заявки: предвыбирает открытого сотрудника, если он выбран
-  const rqa=col.querySelector("#reqAny"); if(rqa) rqa.onclick=()=>openRequest(PERSON);
-  const inp=col.querySelector("#empq"); inp.oninput=()=>{ EMPQ=inp.value; const s=inp.selectionStart; drawEmpList(list); const ni=document.getElementById("empq"); if(ni){ ni.focus(); ni.setSelectionRange(s,s); } };
-  col.querySelectorAll("[data-emp]").forEach(e=>e.onclick=()=>{ PERSON=e.dataset.emp; ITAB="all"; IQ=""; SELTICKET=""; drawEmpList(list); drawEmpDetail(list); });
-  paintSched();
-}
-function empRow(p){ const sel=p.chat===PERSON, open=p.c.req+p.c.prob;
-  const nick=rosterNick(p.chat);
-  return '<div data-emp="'+esc(p.chat)+'" class="emprow" style="display:flex;align-items:center;gap:11px;padding:10px 12px;border-radius:10px;cursor:pointer;'+(sel?"background:var(--accent-bg)":"")+'">'+
-    '<div class="avatar" style="width:36px;height:36px;font-size:14px">'+esc((p.name[0]||"?").toUpperCase())+'</div>'+
-    '<div style="flex:1;overflow:hidden"><div style="font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(p.name)+'</div>'+
-    (nick?'<div style="font-size:12px;color:var(--muted)">@'+esc(nick)+'</div>':'')+'</div>'+
-    (open?'<span style="min-width:22px;height:22px;padding:0 7px;border-radius:10px;background:#fdf3e3;color:#a86a12;font-size:12px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;flex:none">'+open+'</span>'
-        :'<span style="width:8px;height:8px;border-radius:50%;background:#cfe9d8;flex:none"></span>')+'</div>';
-}
-async function drawEmpDetail(list){
-  const box=document.getElementById("empdetail"); if(!box) return;
+// верхняя панель: выбор сотрудника (плашка → выпадающий список), ник, сводка, заявка
+function empTopbar(list){
   const p=list.find(x=>x.chat===PERSON);
-  if(!p){ box.innerHTML='<div class="empty">Выберите сотрудника слева.</div>'; return; }
+  const nm=p?p.name:"—", open=p?(p.c.req+p.c.prob):0;
+  const tickets=p?ticketsOf(p.rows):[];
+  const openT=tickets.filter(t=>t.open).length, closedT=tickets.length-openT;
+  const av='<div class="avatar" style="width:28px;height:28px;font-size:12px;border-radius:8px;flex:none">'+esc((nm[0]||"?").toUpperCase())+'</div>';
+  const badge=open?'<span style="min-width:19px;height:19px;padding:0 6px;border-radius:10px;background:#fdf3e3;color:#a86a12;font-size:11.5px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;flex:none">'+open+'</span>':'';
+  return '<header style="flex:none;display:flex;align-items:center;gap:14px;padding:11px 24px;border-bottom:1px solid var(--line);background:var(--bg)">'+
+    '<div id="empPick" title="Выбрать сотрудника" style="display:flex;align-items:center;gap:10px;border:1px solid var(--line);border-radius:10px;padding:6px 12px;cursor:pointer;background:#fff;min-width:210px">'+
+      av+'<div style="flex:1;min-width:0"><div style="font-size:14px;font-weight:700;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(nm)+'</div>'+
+      '<div id="nickwrap" class="lnk" title="ник в антике" style="font-size:11.5px;color:var(--muted)"></div></div>'+
+      badge+'<span style="color:var(--faint);font-size:11px;flex:none">▾</span></div>'+
+    '<span style="font-size:12.5px;color:var(--muted)"><span style="display:inline-flex;align-items:center;gap:5px"><span style="width:6px;height:6px;border-radius:50%;background:#e9a13b"></span><b style="color:var(--text)">'+openT+'</b> открыто</span>'+
+      '<span style="display:inline-flex;align-items:center;gap:5px;margin-left:12px"><span style="width:6px;height:6px;border-radius:50%;background:#4cae6e"></span><b style="color:var(--text)">'+closedT+'</b> закрыто</span></span>'+
+    '<div id="schedChip" style="margin-left:6px"></div>'+
+    '<button class="btn pri" id="reqAny" style="margin-left:auto;flex:none"><span style="font-size:15px;line-height:1">+</span> Запросить замену</button>'+
+    '</header>';
+}
+function drawEmpScreen(list){
+  const wrap=document.getElementById("empwrap"); if(!wrap) return;
+  wrap.innerHTML=empTopbar(list)+'<div id="detbody" style="flex:1;display:flex;flex-direction:column;overflow:hidden;min-width:0"></div>';
+  const p=list.find(x=>x.chat===PERSON);
+  const pick=wrap.querySelector("#empPick"); if(pick) pick.onclick=()=>openEmpPicker(list, pick);
+  const rqa=wrap.querySelector("#reqAny"); if(rqa) rqa.onclick=()=>openRequest(PERSON);
+  const nw=wrap.querySelector("#nickwrap");
+  if(nw && p){ nw.onclick=ev=>{ ev.stopPropagation(); }; loadNick(p.chat); } else if(nw){ nw.textContent=""; }
+  paintSched();
+  if(!p){ document.getElementById("detbody").innerHTML='<div class="empty">Сотрудников пока нет.</div>'; return; }
   const tickets=ticketsOf(p.rows);
   if(!tickets.some(t=>t.key===SELTICKET)) SELTICKET=tickets[0]?tickets[0].key:"";
-  const openT=tickets.filter(t=>t.open).length, closedT=tickets.length-openT;
-  const header='<header style="flex:none;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:13px 24px;border-bottom:1px solid var(--line);background:var(--bg)">'+
-    '<div style="display:flex;align-items:center;gap:11px;min-width:0">'+
-      '<div class="avatar" style="width:32px;height:32px;border-radius:10px;font-size:14px;font-weight:700">'+esc((p.name[0]||"?").toUpperCase())+'</div>'+
-      '<span style="font-size:17px;font-weight:700;letter-spacing:-.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(p.name)+'</span>'+
-      '<span style="font-size:12.5px;color:var(--muted)" class="lnk" id="nickwrap" title="ник в антике"></span>'+
-    '</div>'+
-    '<div style="display:flex;align-items:center;gap:16px;flex:none">'+
-      '<div style="display:flex;align-items:center;gap:14px;font-size:12.5px;color:var(--muted)">'+
-        '<span style="display:inline-flex;align-items:center;gap:6px"><span style="width:6px;height:6px;border-radius:50%;background:#e9a13b"></span><b style="color:var(--text)">'+openT+'</b> открыто</span>'+
-        '<span style="display:inline-flex;align-items:center;gap:6px"><span style="width:6px;height:6px;border-radius:50%;background:#4cae6e"></span><b style="color:var(--text)">'+closedT+'</b> закрыто</span>'+
-      '</div>'+
-    '</div></header>';   // «Запросить замену» — одна кнопка в левой колонке (всегда доступна)
-  box.innerHTML=header+'<div id="detbody" style="flex:1;display:flex;flex-direction:column;overflow:hidden"></div>';
-  loadNick(p.chat);
   drawDetBody(p,tickets);
+}
+// выпадающий список сотрудников с поиском: сперва с открытыми заявками
+function openEmpPicker(list, anchor){
+  document.querySelectorAll(".emp-pop").forEach(m=>m.remove());
+  const r=anchor.getBoundingClientRect();
+  const pop=document.createElement("div"); pop.className="emp-pop";
+  pop.style.cssText="position:fixed;left:"+Math.round(r.left)+"px;top:"+Math.round(r.bottom+6)+"px;width:280px;max-height:70vh;display:flex;flex-direction:column;background:#fff;border:1px solid var(--line);border-radius:11px;box-shadow:0 10px 30px rgba(20,20,40,.14);z-index:70;overflow:hidden";
+  const draw=()=>{ const q=EMPQ.trim().toLowerCase();
+    const l=q?list.filter(p=>((p.name||"")+" "+rosterNick(p.chat)).toLowerCase().includes(q)):list;
+    pop.querySelector("#eplist").innerHTML=l.length?l.map(p=>{ const sel=p.chat===PERSON, open=p.c.req+p.c.prob, nick=rosterNick(p.chat);
+      return '<div data-emp="'+esc(p.chat)+'" class="'+(sel?"":"emprow")+'" style="display:flex;align-items:center;gap:9px;padding:8px 11px;border-radius:8px;cursor:pointer;'+(sel?"background:var(--accent-bg)":"")+'">'+
+        '<div class="avatar" style="width:24px;height:24px;font-size:11px">'+esc((p.name[0]||"?").toUpperCase())+'</div>'+
+        '<div style="flex:1;min-width:0"><div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(p.name)+'</div>'+
+        (nick?'<div style="font-size:11px;color:var(--muted)">@'+esc(nick)+'</div>':'')+'</div>'+
+        (open?'<span style="min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:#fdf3e3;color:#a86a12;font-size:11px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;flex:none">'+open+'</span>'
+            :'<span style="width:7px;height:7px;border-radius:50%;background:#cfe9d8;flex:none"></span>')+'</div>'; }).join("")
+      :'<div class="empty" style="padding:20px 14px">Никого не найдено.</div>';
+    pop.querySelectorAll("[data-emp]").forEach(e=>e.onclick=()=>{ PERSON=e.dataset.emp; ITAB="all"; IQ=""; SELTICKET=""; close(); drawEmpScreen(list); });
+  };
+  pop.innerHTML='<div style="flex:none;padding:9px 10px;border-bottom:1px solid var(--line2)">'+searchField("empq",EMPQ,"поиск сотрудника","","width:100%;padding:8px 12px 8px 31px")+'</div>'+
+    '<div id="eplist" style="flex:1;overflow-y:auto;padding:4px"></div>';
+  const close=()=>{ pop.remove(); document.removeEventListener("click",onDoc,true); document.removeEventListener("keydown",onKey); };
+  const onDoc=e=>{ if(!pop.contains(e.target)&&!anchor.contains(e.target)) close(); };
+  const onKey=e=>{ if(e.key==="Escape") close(); };
+  document.body.appendChild(pop); draw();
+  const inp=pop.querySelector("#empq"); if(inp){ inp.focus(); inp.oninput=()=>{ EMPQ=inp.value; const s=inp.selectionStart; draw(); const ni=pop.querySelector("#empq"); if(ni){ ni.focus(); ni.setSelectionRange(s,s); } }; }
+  setTimeout(()=>{ document.addEventListener("click",onDoc,true); document.addEventListener("keydown",onKey); },0);
 }
 // заявки-«тикеты» = аккаунты, запрошенные вместе (по времени заявки)
 // Группировка строк в заявки (пачки). Ключ — ticket: он выдаётся ОДИН на нажатие
@@ -375,13 +385,14 @@ function editNick(chat,w){
   const ok=document.getElementById("nickok"); if(ok) ok.onclick=async()=>{
     try{ await api("/api/nick",{method:"POST",body:JSON.stringify({chat,nick:inp.value})}); toast("Ник сохранён"); renderEmployees(); }catch(e){ toast(e.message); } };
 }
+// компактный чип заявки в одну строку: точка-статус · число · «время · выдано/всего»
 function ticketChip(tk){ const on=tk.key===SELTICKET, n=tk.items.length;
   const hasProb=tk.items.some(a=>a.cls==="problem"), hasWork=tk.items.some(a=>bucket(a)==="progress");
   const dot=hasProb?"#e35555":hasWork?"#7c3aed":tk.open?"#e9a13b":"#4cae6e";
-  return '<div data-tk="'+esc(tk.key)+'" style="flex:none;min-width:150px;padding:9px 13px;border:1px solid '+(on?"var(--accent)":"var(--line)")+';border-radius:10px;cursor:pointer;background:'+(on?"var(--soft)":"#fff")+'">'+
-    '<div style="display:flex;align-items:center;gap:8px"><span class="mono" style="font-size:11.5px;color:var(--muted)">'+esc(ago(tk.at)||"давно")+'</span><span style="width:7px;height:7px;border-radius:50%;background:'+dot+'"></span></div>'+
-    '<div style="font-size:13px;font-weight:700;white-space:nowrap;margin-top:3px">'+n+' '+plural(n,"аккаунт","аккаунта","аккаунтов")+' на замену</div>'+
-    '<div style="font-size:11.5px;color:var(--muted);margin-top:1px">'+tk.done+'/'+n+' выдано</div></div>';
+  return '<div data-tk="'+esc(tk.key)+'" title="'+n+' на замену · '+tk.done+'/'+n+' выдано" style="flex:none;display:flex;align-items:center;gap:7px;padding:5px 11px;border:1px solid '+(on?"var(--accent)":"var(--line)")+';border-radius:9px;cursor:pointer;background:'+(on?"var(--accent-bg)":"#fff")+'">'+
+    '<span style="width:6px;height:6px;border-radius:50%;background:'+dot+';flex:none"></span>'+
+    '<span style="font-size:12.5px;font-weight:700">'+n+'</span>'+
+    '<span style="font-size:11px;color:var(--muted);white-space:nowrap">'+esc(ago(tk.at)||"давно")+' · '+tk.done+'/'+n+'</span></div>';
 }
 function drawDetBody(p,tickets){
   const box=document.getElementById("detbody"); if(!box) return;
@@ -407,8 +418,6 @@ function drawDetBody(p,tickets){
     '<div style="flex:1;min-width:150px;max-width:260px">'+searchField("iq",IQ,"поиск аккаунта","","width:100%;padding:8px 12px 8px 31px")+'</div>'+
     '<span id="selhint" style="display:none;font-size:12px;color:var(--accent-ink);background:var(--accent-bg);padding:4px 10px;border-radius:var(--r-pill)"></span>'+
     '<div style="display:flex;align-items:center;gap:8px;margin-left:auto">'+
-      '<button class="btn" id="paste">Вставить пачку</button>'+
-      '<button class="btn" id="ckBatch" title="Загрузить куки на всю заявку файлами (имя файла = имя аккаунта)">🍪 Куки</button>'+
       '<button class="btn pri" id="giveAll"'+(waitN?'':' disabled title="На этой вкладке нечего выдавать"')+'>Выдать всё · '+waitN+'</button>'+
       '<button class="btn" id="moreBtn" title="Ещё действия для заявки">Ещё <span style="font-size:9px;color:var(--faint)">▾</span></button>'+
     '</div></div>';
@@ -425,8 +434,6 @@ function drawDetBody(p,tickets){
   box.querySelectorAll("[data-tk]").forEach(e=>e.onclick=()=>{ SELTICKET=e.dataset.tk; ITAB="all"; IQ=""; drawDetBody(p,tickets); });
   box.querySelectorAll("[data-itab]").forEach(e=>e.onclick=()=>{ ITAB=e.dataset.itab; drawDetBody(p,tickets); });
   const iqi=box.querySelector("#iq"); iqi.oninput=()=>{ IQ=iqi.value; const s=iqi.selectionStart; drawDetBody(p,tickets); const ni=document.getElementById("iq"); if(ni){ ni.focus(); ni.setSelectionRange(s,s); } };
-  box.querySelector("#paste").onclick=()=>openPaste(box);
-  const ckb=box.querySelector("#ckBatch"); if(ckb) ckb.onclick=openCookiesUpload;
   box.querySelector("#giveAll").onclick=()=>{ const sel=selectedNames(box);
     const its=gatherCreds(box, sel.size?sel:null);
     if(!its.length) return toast(sel.size?"У выбранных не заполнен логин:пароль":"Заполните логин:пароль хотя бы у одного");
@@ -460,6 +467,8 @@ function drawDetBody(p,tickets){
     const rows=sel.size?items.filter(a=>sel.has(a.name)):items;
     const prows=(sel.size?items.filter(a=>sel.has(a.name)):vis).filter(a=>a.status==="paused");
     const menu=[
+    {label:"Вставить пачку кредов", icon:"📋", onClick:()=>openPaste(box)},
+    {label:"Загрузить куки на заявку", icon:"🍪", onClick:openCookiesUpload},
     {label:"Скопировать всё ("+rows.length+")"+(sel.size?" — выбранные":""),
      icon:"⧉", onClick:()=>{ const txt=fullLines(rows, box);
        copyText(txt, "Скопировано строк: "+rows.length); }},
