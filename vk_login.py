@@ -69,6 +69,10 @@ VK_HOME_URL = os.environ.get("VK_HOME_URL", "https://vk.ru/")
 # и может ломать обмен silent_token). app_id — id приложения VK ID; если VK его
 # отзовёт, форма не появится и мы откатимся на лендинг (см. вход ниже).
 # Пустая строка (VK_AUTH_URL="") — выключить прямой вход, ходить только через лендинг.
+# redirect_uri = id.vk.ru/account — он в белом списке приложения 7497650 (проверено:
+# vk.ru/feed VK отклоняет, форма не грузится). После входа профиль паркуется на
+# панели VK ID, но для автоматики это успех (remixsid ловим сразу), а человек
+# открывает профиль на vk.ru через START_PAGES Undetectable.
 VK_AUTH_URL = os.environ.get(
     "VK_AUTH_URL",
     "https://id.vk.ru/auth?response_type=silent_token&uuid={uuid}&v=1.0.2"
