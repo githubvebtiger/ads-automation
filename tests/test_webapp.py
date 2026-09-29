@@ -1617,3 +1617,62 @@ def test_login_schedule_rejects_bad_values(client):
     # ничего не сохранилось
     with db.connect() as c:
         assert db.get_setting(c, "login_interval_sec") is None
+
+
+# --- загрузка куков ------------------------------------------------------------
+
+_NETSCAPE_OK = (
+    ".vk.com\tTRUE\t/\tTRUE\t1790000000\tremixsid\tSECRET\n"
+    ".vk.com\tTRUE\t/\tTRUE\t1790000000\tremixnsid\tNNN\n"
+)
+_NETSCAPE_NOAUTH = ".vk.com\tTRUE\t/\tTRUE\t1790000000\ttmr\tX\n"
+
+
+def _ck_files(*pairs):
+    return [("files", (name, body.encode("utf-8"), "text/plain")) for name, body in pairs]
+
+
+def test_cookies_upload_stores_json_on_account(client):
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+        db.request_replacement(c, "1.2.3 Иван")
+    r = client.post("/api/cookies/upload",
+                    files=_ck_files(("1.2.3 Иван.txt", _NETSCAPE_OK)),
+                    headers=_hdr({"id": 555}))
+    body = r.json()
+    assert body["saved"] == ["1.2.3 Иван"] and not body["errors"] and not body["no_auth"]
+    with db.connect() as c:
+        import json
+        stored = json.loads(db.get_account(c, "1.2.3 Иван")["cookies"])
+    assert {ck["name"] for ck in stored} == {"remixsid", "remixnsid"}
+
+
+def test_cookies_upload_warns_when_no_auth_cookie(client):
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+        db.request_replacement(c, "1.2.3 Иван")
+    r = client.post("/api/cookies/upload",
+                    files=_ck_files(("1.2.3 Иван.txt", _NETSCAPE_NOAUTH)),
+                    headers=_hdr({"id": 555})).json()
+    assert r["saved"] == ["1.2.3 Иван"] and r["no_auth"] == ["1.2.3 Иван"]
+
+
+def test_cookies_upload_reports_unknown_account_and_bad_file(client):
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+        db.request_replacement(c, "1.2.3 Иван")
+    r = client.post("/api/cookies/upload", files=_ck_files(
+        ("Чужой.txt", _NETSCAPE_OK),
+        ("1.2.3 Иван.txt", "# только комментарий\n"),
+    ), headers=_hdr({"id": 555})).json()
+    assert r["saved"] == []
+    assert any("нет такого аккаунта" in e for e in r["errors"])
+    assert any(e.startswith("1.2.3 Иван:") for e in r["errors"])
+
+
+def test_cookies_upload_forbidden_for_employee(client):
+    with db.connect() as c:
+        db.set_role(c, "888", "user")
+    r = client.post("/api/cookies/upload",
+                    files=_ck_files(("x.txt", _NETSCAPE_OK)), headers=_hdr({"id": 888}))
+    assert r.status_code == 403

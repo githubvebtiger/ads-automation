@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS accounts (
     reason       TEXT,   -- причина замены: ban_hook | suspicious | other:<текст>|NULL
     attempts     INTEGER DEFAULT 0,  -- число попыток входа (для авто-ретрая с бэк-оффом)
     proxy_guess  INTEGER DEFAULT 0,  -- 1 = прокси взят из пачки (догадка), надо перепроверить
+    cookies      TEXT,   -- JSON-массив куков (из Netscape): профиль поднимается залогиненным
     updated_at   TEXT
 );
 CREATE TABLE IF NOT EXISTS boards (
@@ -159,6 +160,7 @@ _LATER_COLUMNS = (
     ("action", "TEXT"),          # в самых старых БД колонки может не быть
     ("vk_id", "TEXT"),
     ("new_profile", "INTEGER DEFAULT 0"),   # 1 = профиля в антике ещё нет, создаём с нуля
+    ("cookies", "TEXT"),                    # JSON-массив куков для входа без пароля
 )
 
 # Колонки, добавленные позже в таблицу replacements (для миграции старых БД).
@@ -478,6 +480,13 @@ def set_vk_id(conn, name: str, vk_id: str, now: str | None = None) -> None:
     сброс."""
     conn.execute("UPDATE accounts SET vk_id=?, updated_at=? WHERE name=?",
                  ((vk_id or "").strip(), now or _now(), name))
+
+
+def set_cookies(conn, name: str, cookies_json: str | None, now: str | None = None) -> None:
+    """Куки аккаунта (JSON-строка из cookie_convert). При создании профиля они
+    кладутся в него, и он открывается уже залогиненным. Пусто/None — сброс."""
+    conn.execute("UPDATE accounts SET cookies=?, updated_at=? WHERE name=?",
+                 ((cookies_json or None), now or _now(), name))
 
 
 def clear_action(conn, name: str, now: str | None = None) -> None:

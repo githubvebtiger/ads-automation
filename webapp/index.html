@@ -174,6 +174,7 @@ function statusCell(a,b){
   if(b==="progress"&&a.updated_at){ const g=ago(a.updated_at); if(g) meta.push(esc(g==="только что"?g:g+" назад")); }
   if(a.new_profile){ const need=(!a.has_proxy&&!a.has_folder)?"нет прокси и папки":(!a.has_proxy?"нет прокси":(!a.has_folder?"нет папки":""));
     meta.push('<span title="Профиля в антике нет — создастся при выдаче" style="color:'+(need?"#b7671a":"#1e40af")+'">новый'+(need?' · '+esc(need):' профиль')+'</span>'); }
+  if(a.has_cookies) meta.push('<span title="Загружены куки — профиль откроется залогиненным, без входа по паролю" style="color:#2f7d4d">🍪 вход по кукам</span>');
   return head+(meta.length?'<div style="font-size:11.5px;color:var(--faint);line-height:1.45;margin:2px 0 0 14px">'+meta.map(m=>'<div>'+m+'</div>').join("")+'</div>':"");
 }
 function stChip(a,lg){ const c=stStyle(a), live=bucket(a)==="progress"?" live":"";
@@ -1172,6 +1173,63 @@ function openSched(){
   document.body.appendChild(o);
 }
 
+// --- загрузка куков ----------------------------------------------------------
+// Netscape cookies.txt пачкой: имя файла = имя аккаунта, сервер конвертит в JSON и
+// кладёт на аккаунт. При следующем создании профиля куки лягут в него, и он
+// откроется залогиненным — шаг входа по паролю пропускается (пароль в запасе).
+function openCookiesUpload(){
+  const arrow='<span style="width:19px;height:19px;display:inline-flex;align-items:flex-end;justify-content:center;position:relative">'+
+    '<span style="position:absolute;top:1px;width:0;height:0;border-left:6px solid transparent;border-right:6px solid transparent;border-bottom:7px solid currentColor"></span>'+
+    '<span style="position:absolute;top:7px;width:3px;height:7px;border-radius:1px;background:currentColor"></span>'+
+    '<span style="width:15px;height:3px;border-radius:2px;background:currentColor"></span></span>';
+  const o=document.createElement("div"); o.className="over";
+  o.innerHTML='<div class="modal" style="width:480px">'+
+    '<div style="flex:none;padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:700">Загрузка куков</div>'+
+      '<div style="font-size:12.5px;color:var(--muted);margin-top:3px">Профиль откроется уже залогиненным — вход по паролю не понадобится (пароль останется в запасе).</div></div>'+
+    '<div style="padding:18px 22px;overflow-y:auto;min-height:0">'+
+      '<div id="ckdrop" style="border:1.5px dashed var(--line);border-radius:14px;padding:26px 22px;text-align:center;background:var(--soft);cursor:pointer;transition:border-color .12s,background .12s">'+
+        '<div style="width:44px;height:44px;margin:0 auto 12px;border-radius:12px;background:var(--accent-bg);color:var(--accent);display:flex;align-items:center;justify-content:center">'+arrow+'</div>'+
+        '<div style="font-size:14.5px;font-weight:700;letter-spacing:-.01em">Перетащите файлы cookies.txt сюда</div>'+
+        '<div style="font-size:13px;margin-top:5px;color:var(--muted)">или <span style="color:var(--accent);font-weight:600;text-decoration:underline;text-underline-offset:2px">выберите на компьютере</span></div>'+
+        '<div style="height:1px;background:var(--line);max-width:250px;margin:16px auto 12px"></div>'+
+        '<div style="font-size:12px;color:var(--muted);line-height:1.6">Формат Netscape. Имя файла = имя аккаунта:<br><span class="mono" style="background:#fff;border:1px solid var(--line);border-radius:5px;padding:1px 5px">1.2.3 Имя.txt</span> — печатать ничего не нужно</div>'+
+        '<input type="file" id="ckfiles" multiple accept=".txt" style="display:none">'+
+      '</div>'+
+      '<div id="ckres" style="margin-top:14px;font-size:12.5px;text-align:left;display:none"></div>'+
+    '</div>'+
+    '<div style="flex:none;padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:flex-end"><button class="btn" id="ckclose">Закрыть</button></div></div>';
+  o.onclick=e=>{ if(e.target===o) o.remove(); };
+  document.body.appendChild(o);
+  o.querySelector("#ckclose").onclick=()=>o.remove();
+  const zone=o.querySelector("#ckdrop"), inp=o.querySelector("#ckfiles");
+  zone.onclick=ev=>{ if(ev.target!==inp) inp.click(); };
+  inp.onchange=()=>{ if(inp.files.length) uploadCookies(o, inp.files); };
+  const hi=on=>{ zone.style.borderColor=on?"var(--accent)":"var(--line)"; zone.style.background=on?"var(--accent-bg)":"var(--soft)"; };
+  zone.onmouseenter=()=>{ zone.style.borderColor="var(--accent)"; };
+  zone.onmouseleave=()=>hi(false);
+  zone.ondragover=ev=>{ ev.preventDefault(); hi(true); };
+  zone.ondragleave=()=>hi(false);
+  zone.ondrop=ev=>{ ev.preventDefault(); hi(false); if(ev.dataTransfer.files.length) uploadCookies(o, ev.dataTransfer.files); };
+}
+async function uploadCookies(o, files){
+  const res=o.querySelector("#ckres"); res.style.display="block";
+  res.innerHTML='<span style="color:var(--muted)">Загрузка '+files.length+' '+plural(files.length,"файла","файлов","файлов")+'…</span>';
+  const fd=new FormData();
+  for(const f of files) fd.append("files", f, f.name);
+  const h={}; if(tg&&tg.initData) h["X-Telegram-Init-Data"]=tg.initData;
+  let d;
+  try{
+    const r=await fetch("/api/cookies/upload",{method:"POST",headers:h,body:fd});
+    if(!r.ok){ let m="Ошибка "+r.status; try{ m=(await r.json()).detail||m; }catch(e){} throw new Error(m); }
+    d=await r.json();
+  }catch(e){ res.innerHTML='<span style="color:#c23b3b">'+esc(e.message)+'</span>'; return; }
+  res.innerHTML='<div style="font-weight:600;color:'+(d.saved.length?"#2f7d4d":"var(--muted)")+'">Загружено: '+d.saved.length+'</div>'+
+    ((d.no_auth||[]).length?'<div style="margin-top:6px;color:#b7671a">Без куки сессии (remixsid) — профиль откроется гостем: '+d.no_auth.length+'<br>'+d.no_auth.map(esc).join("<br>")+'</div>':"")+
+    ((d.errors||[]).length?'<div style="margin-top:6px;color:#c23b3b">Пропущено: '+d.errors.length+'<br>'+d.errors.map(esc).join("<br>")+'</div>':"");
+  toast(d.saved.length?("Загружено: "+d.saved.length):"Ничего не загружено");
+  if(d.saved.length) refresh();
+}
+
 // легенда статусов
 const LEGEND=[
   ["requested","ждёт выдачи — впишите логин:пароль"],
@@ -1229,10 +1287,11 @@ function openProxyPaste(names){
 
 // --- ЭКРАН: Аккаунты ---------------------------------------------------------
 async function renderAccounts(){
-  shell('<header style="flex:none;display:flex;align-items:center;justify-content:space-between;gap:20px;padding:20px 32px;border-bottom:1px solid var(--line);background:var(--bg)"><div style="display:flex;align-items:center;gap:18px;flex:1"><h1 style="margin:0;font-size:21px;font-weight:700;letter-spacing:-.02em">Аккаунты</h1>'+searchField("accq",ACCQ,"поиск по профилю","flex:1;max-width:380px","width:100%;padding:10px 14px 10px 34px;background:#fff")+'</div><div style="display:flex;align-items:center;gap:16px"><span class="lnk" id="legendBtn" style="font-size:13px;color:var(--muted)">легенда статусов</span><span style="font-size:13px;color:var(--muted)">обновлено '+esc(ago(new Date(CACHE.at||Date.now()).toISOString())||"только что")+'</span><button class="btn pri" id="bulkRepl" style="padding:11px 18px;font-size:14px"><span style="font-size:16px;line-height:1">+</span> Заменить пачкой</button></div></header><div id="accbody" style="flex:1;overflow-y:auto;padding:22px 32px 40px"></div>');
+  shell('<header style="flex:none;display:flex;align-items:center;justify-content:space-between;gap:20px;padding:20px 32px;border-bottom:1px solid var(--line);background:var(--bg)"><div style="display:flex;align-items:center;gap:18px;flex:1"><h1 style="margin:0;font-size:21px;font-weight:700;letter-spacing:-.02em">Аккаунты</h1>'+searchField("accq",ACCQ,"поиск по профилю","flex:1;max-width:380px","width:100%;padding:10px 14px 10px 34px;background:#fff")+'</div><div style="display:flex;align-items:center;gap:16px"><span class="lnk" id="legendBtn" style="font-size:13px;color:var(--muted)">легенда статусов</span><span style="font-size:13px;color:var(--muted)">обновлено '+esc(ago(new Date(CACHE.at||Date.now()).toISOString())||"только что")+'</span><button class="btn" id="ckUpload" style="padding:11px 14px;font-size:14px" title="Загрузить cookies.txt, чтобы профили открывались уже залогиненными">🍪 Куки</button> <button class="btn pri" id="bulkRepl" style="padding:11px 18px;font-size:14px"><span style="font-size:16px;line-height:1">+</span> Заменить пачкой</button></div></header><div id="accbody" style="flex:1;overflow-y:auto;padding:22px 32px 40px"></div>');
   try{ await loadAccounts(); }catch(e){ document.getElementById("accbody").innerHTML='<div class="empty">'+esc(e.message)+'</div>'; return; }
   const q=document.getElementById("accq"); q.oninput=()=>{ ACCQ=q.value; const s=q.selectionStart; drawAcc(); const ni=document.getElementById("accq"); if(ni){ ni.focus(); ni.setSelectionRange(s,s); } };
   document.getElementById("bulkRepl").onclick=openBulkReplace;
+  const cku=document.getElementById("ckUpload"); if(cku) cku.onclick=openCookiesUpload;
   const lg=document.getElementById("legendBtn"); if(lg) lg.onclick=openLegend;
   drawAcc();
 }

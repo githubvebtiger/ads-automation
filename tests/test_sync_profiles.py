@@ -414,3 +414,45 @@ def test_create_without_cloud_id_flags_status(conn):
     assert got["status"] == "created_no_cloud_id"
     assert got["cloud_id"] is None
     assert got["action"] is None
+
+
+def test_create_injects_cookies_when_present(conn):
+    """Загруженные куки кладутся в профиль при создании — он откроется залогиненным."""
+    import json
+    a = acc("vk-ck", action="create")
+    db.upsert_account(conn, a, now="T1")
+    db.set_cookies(conn, "vk-ck", json.dumps([{"name": "remixsid", "value": "x"}]))
+    created = {}
+    sp.process_actions(
+        conn, apply=True, now="T2",
+        find_by_name=lambda name: [],
+        create_profile=lambda cfg: created.update(cfg) or "PID",
+        get_profile=lambda pid: {},
+    )
+    assert created["cookies"] == [{"name": "remixsid", "value": "x"}]
+
+
+def test_create_without_cookies_omits_field(conn):
+    db.upsert_account(conn, acc("vk-noc", action="create"), now="T1")
+    created = {}
+    sp.process_actions(
+        conn, apply=True, now="T2",
+        find_by_name=lambda name: [],
+        create_profile=lambda cfg: created.update(cfg) or "PID",
+        get_profile=lambda pid: {},
+    )
+    assert "cookies" not in created
+
+
+def test_create_survives_broken_cookies_json(conn):
+    """Битый JSON в поле cookies не должен срывать создание профиля."""
+    db.upsert_account(conn, acc("vk-bad", action="create"), now="T1")
+    conn.execute("UPDATE accounts SET cookies=? WHERE name=?", ("{not json", "vk-bad"))
+    created = {}
+    sp.process_actions(
+        conn, apply=True, now="T2",
+        find_by_name=lambda name: [],
+        create_profile=lambda cfg: created.update(cfg) or "PID",
+        get_profile=lambda pid: {},
+    )
+    assert "cookies" not in created and created.get("name") == "vk-bad"

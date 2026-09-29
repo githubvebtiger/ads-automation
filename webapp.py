@@ -11,6 +11,7 @@
     uvicorn webapp:app --host 127.0.0.1 --port 8080
 """
 
+import json
 import os
 import re
 
@@ -237,6 +238,7 @@ def _acc_view(a: dict, names: dict | None = None, req: dict | None = None,
         "ticket": ((req or {}).get(a.get("name")) or {}).get("ticket") or "",
         "reason": a.get("reason") or "",                        # причина замены (код/other:текст)
         "new_profile": bool(a.get("new_profile")),              # профиля ещё нет, создаём с нуля
+        "has_cookies": bool((a.get("cookies") or "").strip()),  # куки загружены → вход без пароля
         "has_proxy": bool((a.get("proxy") or "").strip()),
         "has_folder": bool((a.get("folder") or "").strip()),
         "reason_label": bot.reason_label(a.get("reason")),      # человеко-понятная причина
@@ -755,6 +757,52 @@ def api_retry(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
             db.reset_attempts(conn, n)
             retried.append(n)
     return {"retried": retried, "skipped": skipped, "no_profile": no_profile}
+
+
+# Потолок на файл кук: их набор — это десятки килобайт; мегабайт означает «не тот
+# файл», и лучше отказать, чем принять мусор.
+COOKIES_MAX_BYTES = 2 * 1024 * 1024
+
+
+@app.post("/api/cookies/upload")
+async def api_cookies_upload(files: list[UploadFile] = File(...),
+                             u: dict = Depends(require("admin", "issuer"))):
+    """Загрузка куков пачкой: имя файла = имя аккаунта («1.2.3 Иван.txt» → аккаунт
+    «1.2.3 Иван»), содержимое — Netscape cookies.txt. Конвертируем в JSON и кладём
+    на аккаунт; при следующем создании профиля они лягут в него, и он откроется
+    залогиненным. Печатать имена не нужно — как с session-файлами в ТГ."""
+    import cookie_convert
+    saved, errors, no_auth = [], [], []
+    with db.connect() as conn:
+        for f in files:
+            fname = os.path.basename(f.filename or "")
+            stem = os.path.splitext(fname)[0].strip()
+            if not stem:
+                errors.append(f"{fname}: пустое имя файла")
+                continue
+            acc = db.get_account(conn, stem)
+            if not acc:
+                errors.append(f"{stem}: нет такого аккаунта в заявках")
+                continue
+            blob = await f.read()
+            if len(blob) > COOKIES_MAX_BYTES:
+                errors.append(f"{stem}: файл слишком большой ({len(blob)} байт)")
+                continue
+            try:
+                text = blob.decode("utf-8-sig", errors="replace")
+                cookies = cookie_convert.parse(text)
+            except cookie_convert.CookieConvertError as exc:
+                errors.append(f"{stem}: {exc}")
+                continue
+            db.set_cookies(conn, stem, json.dumps(cookies, ensure_ascii=False))
+            db.log_event(conn, stem, "cookies",
+                         f"загружены куки ({len(cookies)} шт) — {u.get('username') or u['chat_id']}")
+            saved.append(stem)
+            # remixsid нет — профиль откроется гостем: не ошибка (могли залить куки
+            # другого сервиса), но предупреждаем, иначе «вход без пароля» молча не сработает.
+            if not cookie_convert.has_auth_cookie(cookies):
+                no_auth.append(stem)
+    return {"ok": True, "saved": saved, "errors": errors, "no_auth": no_auth}
 
 
 def _login_schedule_state(conn) -> dict:

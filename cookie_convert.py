@@ -1,0 +1,114 @@
+"""Netscape cookies.txt → JSON для Undetectable (профиль поднимается уже залогиненным).
+
+Зачем: вход по логину/паролю упирается в лимит VK (flood_control). Если в профиль
+положить рабочие куки сессии, браузер открывается уже авторизованным — шага входа
+нет вообще, и лимит не при чём.
+
+Формат на входе — Netscape (его отдаёт большинство расширений-экспортёров кук):
+
+    # каждая строка — 7 полей через ТАБ:
+    # domain  includeSub(TRUE/FALSE)  path  secure(TRUE/FALSE)  expiry  name  value
+    .vk.com   TRUE   /   TRUE   1790000000   remixsid   AbCd...
+
+Строки с `#` — комментарии, КРОМЕ префикса `#HttpOnly_` (так помечают httpOnly-куку).
+
+Формат на выходе — массив объектов, как у экспорта Chrome/EditThisCookie (именно его
+принимает импорт кук Undetectable): domain, name, value, path, secure, httpOnly,
+expirationDate (число), hostOnly, session, sameSite.
+"""
+
+from __future__ import annotations
+
+import json
+
+HTTPONLY_PREFIX = "#HttpOnly_"
+
+
+class CookieConvertError(Exception):
+    """Ошибка разбора, которую можно показать пользователю как есть."""
+
+
+def _split_fields(line: str) -> list[str]:
+    """Netscape — это ТАБы. Но экспортёры порой кладут пробелы, а значение куки
+    пробелов не содержит, поэтому по табам делим строго, а на пробелы переходим
+    только если табов не оказалось вовсе."""
+    if "\t" in line:
+        return line.split("\t")
+    return line.split()
+
+
+def _one(raw: str, line_no: int) -> dict | None:
+    """Одна строка Netscape → объект куки (или None для комментария/пустой)."""
+    line = raw.rstrip("\n").rstrip("\r")
+    if not line.strip():
+        return None
+    http_only = False
+    if line.startswith(HTTPONLY_PREFIX):
+        http_only = True
+        line = line[len(HTTPONLY_PREFIX):]
+    elif line.lstrip().startswith("#"):
+        return None
+
+    f = _split_fields(line)
+    # 7 полей — канон. Значение куки бывает пустым (тогда экспортёр даёт 6 полей) —
+    # это законно, дополняем пустым значением, а не отбрасываем строку.
+    if len(f) == 6:
+        f = f + [""]
+    if len(f) != 7:
+        raise CookieConvertError(
+            f"строка {line_no}: ожидалось 7 полей через таб, получено {len(f)}")
+
+    domain, include_sub, path, secure, expiry, name, value = (x.strip() for x in f)
+    if not name:
+        raise CookieConvertError(f"строка {line_no}: пустое имя куки")
+
+    try:
+        exp = int(float(expiry)) if expiry else 0
+    except ValueError:
+        raise CookieConvertError(f"строка {line_no}: возраст куки не число: {expiry!r}")
+
+    cookie = {
+        "domain": domain,
+        "name": name,
+        "value": value,
+        "path": path or "/",
+        "secure": secure.upper() == "TRUE",
+        "httpOnly": http_only,
+        # hostOnly — обратное includeSubdomains: точка в начале домена = кука на все
+        # поддомены (hostOnly=false). Так же это трактует и сам Netscape-флаг.
+        "hostOnly": not (domain.startswith(".") or include_sub.upper() == "TRUE"),
+        "sameSite": "no_restriction" if secure.upper() == "TRUE" else "unspecified",
+    }
+    # expiry 0 в Netscape = сессионная кука: живёт до закрытия браузера, срока нет.
+    if exp > 0:
+        cookie["expirationDate"] = exp
+        cookie["session"] = False
+    else:
+        cookie["session"] = True
+    return cookie
+
+
+def parse(text: str) -> list[dict]:
+    """Весь файл Netscape → список объектов куков. Пустой результат — ошибка:
+    значит файл не тот, и молча отдавать профиль без кук нельзя."""
+    cookies = []
+    for i, raw in enumerate(text.splitlines(), 1):
+        c = _one(raw, i)
+        if c:
+            cookies.append(c)
+    if not cookies:
+        raise CookieConvertError("не нашлось ни одной куки — файл пустой или не в формате Netscape")
+    return cookies
+
+
+def to_json(text: str, indent: int | None = None) -> str:
+    """Netscape-текст → строка JSON (для сохранения в файл/передачи в Undetectable)."""
+    return json.dumps(parse(text), ensure_ascii=False,
+                      indent=indent, separators=None if indent else (",", ":"))
+
+
+def has_auth_cookie(cookies: list[dict], names=("remixsid",)) -> bool:
+    """Есть ли среди кук та, что означает залогиненную сессию VK (remixsid).
+    Без неё профиль откроется гостем — предупреждаем до создания, а не после."""
+    want = {n.lower() for n in names}
+    return any((c.get("name") or "").lower() in want and c.get("value") for c in cookies)
