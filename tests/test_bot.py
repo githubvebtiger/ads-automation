@@ -798,3 +798,10 @@ def test_job_login_respects_window_and_pace(monkeypatch, tmp_path):
     clock["mono"] = 1095.0; queue["items"] = [{"name": "b", "result": "logged_in",
                                                "notify": None, "seconds": 1.0}]; tick()
     assert calls == [1000.0, 1090.0, 1095.0]             # пустой тик темп не сдвинул
+
+
+def test_password_locked_is_a_problem():
+    """Иначе аккаунт с лимитом по паролю не попадёт в «Проблемы» и не получит
+    кнопку «Повтор»/подсказку про куки."""
+    assert bot._status_class("password_locked") == "problem"
+    assert bot.status_label("password_locked") != "password_locked"

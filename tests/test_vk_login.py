@@ -905,3 +905,31 @@ def test_goto_home_uses_given_url_then_defaults():
     v._goto_home(p, "https://id.vk.ru/auth?uuid=x")
     v._goto_home(p)                                  # без url → домашняя
     assert seen == ["https://id.vk.ru/auth?uuid=x", v.VK_HOME_URL]
+
+
+# --- лимит входов по паролю ----------------------------------------------------
+
+def test_password_locked_detected():
+    page = FakePage(body="произведено слишком много попыток входа в этот аккаунт "
+                         "по паролю. воспользуйтесь другим способом входа")
+    assert v._wait_for_next_step(page, ctx_anon()) == "password_locked"
+
+
+def test_password_locked_beats_generic_flood():
+    """Текст лимита-по-паролю содержит «слишком много» (маркер flood), но это НЕ
+    обычный flood: держится часами, лечится куками, а не повтором пароля."""
+    page = FakePage(body="слишком много попыток входа в этот аккаунт по паролю")
+    assert v._wait_for_next_step(page, ctx_anon()) == "password_locked"
+
+
+def test_password_locked_beats_visible_password_field():
+    """На этом экране поле пароля ещё видно — не должны вернуть 'password' и снова
+    вписать пароль, сжигая попытку."""
+    page = FakePage(visible={'input[name="password"]'},
+                    body="аккаунт по паролю. воспользуйтесь другим способом")
+    assert v._wait_for_next_step(page, ctx_anon()) == "password_locked"
+
+
+def test_plain_flood_still_flood():
+    page = FakePage(body="слишком много запросов, попробуйте позже")
+    assert v._wait_for_next_step(page, ctx_anon()) == "flood"

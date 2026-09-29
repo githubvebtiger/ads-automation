@@ -283,6 +283,15 @@ WRONG_PW_MARKERS = (
     "неверный пароль",
     "неправильный пароль",
 )
+# Лимит входов ПО ПАРОЛЮ на конкретном аккаунте: «Произведено слишком много попыток
+# входа в этот аккаунт по паролю. Воспользуйтесь другим способом входа или попробуйте
+# через несколько часов». Это НЕ обычный flood (25 мин): держится часами и лечится
+# не повтором пароля, а входом по кукам. Проверяем РАНЬШЕ flood — его текст тоже
+# содержит «слишком много», иначе уедет в flood_control и будет жечь попытки.
+PASSWORD_LOCKED_MARKERS = (
+    "аккаунт по паролю",          # RU: ...попыток входа в этот аккаунт по паролю
+    "account with a password",    # возможный EN-вариант
+)
 FLOOD_MARKERS = (
     "flood control",
     "too many requests",
@@ -303,6 +312,7 @@ class VkLoginResult:
     CAPTCHA = "captcha"            # капча, которую не удалось решить автоматически — нужен человек
     NO_ACCOUNT = "no_account"      # VK не нашёл аккаунт, ушёл на регистрацию (неверные креды)
     WRONG_PASSWORD = "wrong_password"  # VK: «Incorrect password» — пароль не подошёл
+    PASSWORD_LOCKED = "password_locked"  # лимит входов по паролю (часы) — нужны куки
     FAILED = "failed"
 
 
@@ -796,6 +806,10 @@ def _poll(page, context, attempts: int, interval_ms: int, check_password: bool,
         if check_registration and (_looks_like_registration(page)
                                    or any(w in body for w in REGISTRATION_MARKERS)):
             return "registration"
+        # Лимит входов по паролю — РАНЬШЕ проверки поля пароля: на этом экране поле
+        # ещё видно, и иначе бот повторно впишет пароль и сожжёт очередную попытку.
+        if any(w in body for w in PASSWORD_LOCKED_MARKERS):
+            return "password_locked"
         if check_password and _first_visible(page, PASSWORD_SELECTORS):
             return "password"
         if any(w in body for w in FLOOD_MARKERS):
@@ -1016,6 +1030,9 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = 
         return VkLoginResult.LOGGED_IN
     if step == "flood":
         return VkLoginResult.FLOOD
+    if step == "password_locked":
+        shot("03_password_locked")
+        return VkLoginResult.PASSWORD_LOCKED
     if step == "captcha":
         return VkLoginResult.CAPTCHA
     if step == "wrong_password":
@@ -1048,6 +1065,7 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = 
     return {
         "logged_in": VkLoginResult.LOGGED_IN,
         "flood": VkLoginResult.FLOOD,
+        "password_locked": VkLoginResult.PASSWORD_LOCKED,
         "captcha": VkLoginResult.CAPTCHA,
         "registration": VkLoginResult.NO_ACCOUNT,
         "2fa": VkLoginResult.NEEDS_2FA,

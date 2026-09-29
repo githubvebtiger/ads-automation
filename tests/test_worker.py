@@ -383,3 +383,16 @@ def test_flood_cooldown_outlasts_vk_window():
     """Повтор должен приходить ПОСЛЕ окна лимита VK (~20-25 мин), а не внутри него:
     попытка внутри окна не проходит, а продлевает лимит."""
     assert worker.RETRY_COOLDOWN_MIN["flood_control"] >= 40
+
+
+def test_password_locked_not_auto_retried(conn):
+    """Лимит входов по паролю держится часами и лечится куками — авто-ретрай не
+    должен его дёргать (иначе жжём попытки и продлеваем лимит)."""
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    old = (now - timedelta(minutes=600)).isoformat(timespec="seconds")
+    _ready(conn, "pl", status="password_locked")
+    db.set_status(conn, "pl", "password_locked", old)
+    assert worker.requeue_due(conn, now_dt=now) == []
+    assert worker.expire_exhausted(conn) == []
+    assert db.get_account(conn, "pl")["status"] == "password_locked"
