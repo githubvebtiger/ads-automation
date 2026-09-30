@@ -116,6 +116,9 @@ def _patch_login(monkeypatch, stop_calls):
     monkeypatch.setattr(main.undetectable, "cdp_endpoint", lambda d: "ws://x")
     monkeypatch.setattr(main.undetectable, "stop_profile",
                         lambda pid: stop_calls.append(pid))
+    # По умолчанию не трогаем сеть: профиль не запущен, unlock — заглушка.
+    monkeypatch.setattr(main.undetectable, "is_started", lambda pid: False)
+    monkeypatch.setattr(main.undetectable, "unlock_profile", lambda pid: None)
     monkeypatch.setattr(main, "sync_playwright", lambda: _FakePW())
     monkeypatch.setattr(main, "ensure_logged_in", lambda *a, **k: "logged_in")
 
@@ -163,3 +166,26 @@ def test_interactive_does_not_restart_open_profile(monkeypatch):
     main.login_account({"name": "vk-1", "vk_login": "+1", "vk_password": "p"},
                        profile_id="PID", close_after=False)
     assert pre == []                        # интерактивный режим окно не трогает
+
+
+def test_login_unlocks_cloud_profile_after_stop(monkeypatch):
+    """После сессии профиль надо разблокировать (красный замок), иначе он «закрыт»."""
+    ev = []
+    _patch_login(monkeypatch, [])
+    monkeypatch.setattr(main.undetectable, "stop_profile_verified",
+                        lambda pid, **k: ev.append("stop") or True)
+    monkeypatch.setattr(main.undetectable, "unlock_profile",
+                        lambda pid: ev.append("unlock"))
+    main.login_account({"name": "vk-1", "vk_login": "+1", "vk_password": "p"},
+                       profile_id="PID", close_after=True)
+    # unlock и перед стартом (снять зависший замок), и после остановки
+    assert ev[0] == "unlock" and ev[-1] == "unlock" and "stop" in ev
+
+
+def test_login_no_unlock_when_not_close_after(monkeypatch):
+    ev = []
+    _patch_login(monkeypatch, [])
+    monkeypatch.setattr(main.undetectable, "unlock_profile", lambda pid: ev.append("unlock"))
+    main.login_account({"name": "vk-1", "vk_login": "+1", "vk_password": "p"},
+                       profile_id="PID", close_after=False)
+    assert ev == []                         # интерактивный режим блокировку не трогает

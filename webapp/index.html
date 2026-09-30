@@ -468,8 +468,7 @@ function drawDetBody(p,tickets){
     const prows=(sel.size?items.filter(a=>sel.has(a.name)):vis).filter(a=>a.status==="paused");
     const menu=[
     {label:"Вставить пачку кредов", icon:"📋", onClick:()=>openPaste(box)},
-    {label:"Загрузить куки на заявку", icon:"🍪", onClick:openCookiesUpload},
-    {label:"Импорт куков файлом", icon:"📥", onClick:openCookiesImport},
+    {label:"Загрузить куки", icon:"🍪", onClick:openCookiesLoad},
     {label:"Скопировать всё ("+rows.length+")"+(sel.size?" — выбранные":""),
      icon:"⧉", onClick:()=>{ const txt=fullLines(rows, box);
        copyText(txt, "Скопировано строк: "+rows.length); }},
@@ -1194,22 +1193,24 @@ function openSched(){
 // Netscape cookies.txt пачкой: имя файла = имя аккаунта, сервер конвертит в JSON и
 // кладёт на аккаунт. При следующем создании профиля куки лягут в него, и он
 // откроется залогиненным — шаг входа по паролю пропускается (пароль в запасе).
-function openCookiesUpload(){
+// единая загрузка куков: формат файла определяем сами (выгрузка одним файлом →
+// по логину; отдельные cookies.txt → по имени файла). Один вход вместо трёх.
+function openCookiesLoad(){
   const arrow='<span style="width:19px;height:19px;display:inline-flex;align-items:flex-end;justify-content:center;position:relative">'+
     '<span style="position:absolute;top:1px;width:0;height:0;border-left:6px solid transparent;border-right:6px solid transparent;border-bottom:7px solid currentColor"></span>'+
     '<span style="position:absolute;top:7px;width:3px;height:7px;border-radius:1px;background:currentColor"></span>'+
     '<span style="width:15px;height:3px;border-radius:2px;background:currentColor"></span></span>';
   const o=document.createElement("div"); o.className="over";
   o.innerHTML='<div class="modal" style="width:480px">'+
-    '<div style="flex:none;padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:700">Загрузка куков</div>'+
-      '<div style="font-size:12.5px;color:var(--muted);margin-top:3px">Профиль откроется уже залогиненным — вход по паролю не понадобится (пароль останется в запасе).</div></div>'+
+    '<div style="flex:none;padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:700">Загрузить куки</div>'+
+      '<div style="font-size:12.5px;color:var(--muted);margin-top:3px">Профиль откроется залогиненным, без входа по паролю. Куки сразу применятся и к уже созданным профилям.</div></div>'+
     '<div style="padding:18px 22px;overflow-y:auto;min-height:0">'+
       '<div id="ckdrop" style="border:1.5px dashed var(--line);border-radius:14px;padding:26px 22px;text-align:center;background:var(--soft);cursor:pointer;transition:border-color .12s,background .12s">'+
         '<div style="width:44px;height:44px;margin:0 auto 12px;border-radius:12px;background:var(--accent-bg);color:var(--accent);display:flex;align-items:center;justify-content:center">'+arrow+'</div>'+
-        '<div style="font-size:14.5px;font-weight:700;letter-spacing:-.01em">Перетащите файлы cookies.txt сюда</div>'+
+        '<div style="font-size:14.5px;font-weight:700;letter-spacing:-.01em">Перетащите файлы сюда</div>'+
         '<div style="font-size:13px;margin-top:5px;color:var(--muted)">или <span style="color:var(--accent);font-weight:600;text-decoration:underline;text-underline-offset:2px">выберите на компьютере</span></div>'+
         '<div style="height:1px;background:var(--line);max-width:250px;margin:16px auto 12px"></div>'+
-        '<div style="font-size:12px;color:var(--muted);line-height:1.6">Формат Netscape. Имя файла = имя аккаунта:<br><span class="mono" style="background:#fff;border:1px solid var(--line);border-radius:5px;padding:1px 5px">1.2.3 Имя.txt</span> — печатать ничего не нужно</div>'+
+        '<div style="font-size:12px;color:var(--muted);line-height:1.6">Понимаем два формата:<br>• выгрузка одним файлом (строка на аккаунт) — сопоставим по логину<br>• отдельные <span class="mono" style="background:#fff;border:1px solid var(--line);border-radius:5px;padding:1px 5px">1.2.3 Имя.txt</span> — по имени файла</div>'+
         '<input type="file" id="ckfiles" multiple accept=".txt" style="display:none">'+
       '</div>'+
       '<div id="ckres" style="margin-top:14px;font-size:12.5px;text-align:left;display:none"></div>'+
@@ -1220,110 +1221,30 @@ function openCookiesUpload(){
   o.querySelector("#ckclose").onclick=()=>o.remove();
   const zone=o.querySelector("#ckdrop"), inp=o.querySelector("#ckfiles");
   zone.onclick=ev=>{ if(ev.target!==inp) inp.click(); };
-  inp.onchange=()=>{ if(inp.files.length) uploadCookies(o, inp.files); };
+  inp.onchange=()=>{ if(inp.files.length) loadCookies(o, inp.files); };
   const hi=on=>{ zone.style.borderColor=on?"var(--accent)":"var(--line)"; zone.style.background=on?"var(--accent-bg)":"var(--soft)"; };
   zone.onmouseenter=()=>{ zone.style.borderColor="var(--accent)"; };
   zone.onmouseleave=()=>hi(false);
   zone.ondragover=ev=>{ ev.preventDefault(); hi(true); };
   zone.ondragleave=()=>hi(false);
-  zone.ondrop=ev=>{ ev.preventDefault(); hi(false); if(ev.dataTransfer.files.length) uploadCookies(o, ev.dataTransfer.files); };
+  zone.ondrop=ev=>{ ev.preventDefault(); hi(false); if(ev.dataTransfer.files.length) loadCookies(o, ev.dataTransfer.files); };
 }
-async function uploadCookies(o, files){
+async function loadCookies(o, files){
   const res=o.querySelector("#ckres"); res.style.display="block";
   res.innerHTML='<span style="color:var(--muted)">Загрузка '+files.length+' '+plural(files.length,"файла","файлов","файлов")+'…</span>';
   const fd=new FormData();
   for(const f of files) fd.append("files", f, f.name);
   const h={}; if(tg&&tg.initData) h["X-Telegram-Init-Data"]=tg.initData;
   let d;
-  try{
-    const r=await fetch("/api/cookies/upload",{method:"POST",headers:h,body:fd});
+  try{ const r=await fetch("/api/cookies/load",{method:"POST",headers:h,body:fd});
     if(!r.ok){ let m="Ошибка "+r.status; try{ m=(await r.json()).detail||m; }catch(e){} throw new Error(m); }
     d=await r.json();
   }catch(e){ res.innerHTML='<span style="color:#c23b3b">'+esc(e.message)+'</span>'; return; }
-  res.innerHTML='<div style="font-weight:600;color:'+(d.saved.length?"#2f7d4d":"var(--muted)")+'">Загружено: '+d.saved.length+(d.pushed?' · применено к профилям: '+d.pushed:'')+'</div>'+
-    ((d.no_auth||[]).length?'<div style="margin-top:6px;color:#b7671a">Без куки сессии (remixsid) — профиль откроется гостем: '+d.no_auth.length+'<br>'+d.no_auth.map(esc).join("<br>")+'</div>':"")+
-    ((d.errors||[]).length?'<div style="margin-top:6px;color:#c23b3b">Пропущено: '+d.errors.length+'<br>'+d.errors.map(esc).join("<br>")+'</div>':"");
-  toast(d.saved.length?("Загружено: "+d.saved.length):"Ничего не загружено");
-  if(d.saved.length) refresh();
-}
-
-// куки одного аккаунта: вставить текст cookies.txt или бросить файл — имя не важно
-function openCookieFor(name){
-  const has=(ACC.find(a=>a.name===name)||{}).has_cookies;
-  const o=document.createElement("div"); o.className="over";
-  o.innerHTML='<div class="modal" style="width:460px">'+
-    '<div style="flex:none;padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:700">Куки — '+esc(name)+'</div>'+
-      '<div style="font-size:12.5px;color:var(--muted);margin-top:3px">Профиль откроется залогиненным, без входа по паролю.'+(has?' Сейчас куки уже загружены — новые заменят их.':'')+'</div></div>'+
-    '<div style="padding:18px 22px;overflow-y:auto;min-height:0">'+
-      '<textarea id="ckta" placeholder="Вставьте содержимое cookies.txt (формат Netscape) или перетащите файл сюда" style="width:100%;height:150px;resize:vertical;padding:12px 14px;border:1px dashed var(--line);border-radius:10px;font-family:var(--mono);font-size:12px;line-height:1.5;background:var(--soft)"></textarea>'+
-      '<div id="ckmsg" style="margin-top:10px;font-size:12.5px;display:none"></div>'+
-    '</div>'+
-    '<div style="flex:none;padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:space-between;gap:8px">'+
-      (has?'<button class="btn dgr" id="ckclear">Снять куки</button>':'<span></span>')+
-      '<div style="display:flex;gap:8px"><button class="btn" id="ckcancel">Отмена</button><button class="btn pri" id="cksave">Сохранить</button></div>'+
-    '</div></div>';
-  o.onclick=e=>{ if(e.target===o) o.remove(); };
-  document.body.appendChild(o);
-  const ta=o.querySelector("#ckta"), msg=o.querySelector("#ckmsg"); ta.focus();
-  // перетаскивание файла в поле — читаем как текст
-  ta.ondragover=ev=>{ ev.preventDefault(); ta.style.borderColor="var(--accent)"; };
-  ta.ondragleave=()=>{ ta.style.borderColor="var(--line)"; };
-  ta.ondrop=ev=>{ ev.preventDefault(); ta.style.borderColor="var(--line)"; const f=ev.dataTransfer.files[0];
-    if(f){ const r=new FileReader(); r.onload=()=>{ ta.value=r.result; }; r.readAsText(f); } };
-  o.querySelector("#ckcancel").onclick=()=>o.remove();
-  const save=o.querySelector("#cksave"); save.onclick=async()=>{
-    save.disabled=true; msg.style.display="none";
-    try{ const r=await api("/api/cookies/set",{method:"POST",body:JSON.stringify({name,text:ta.value})});
-      toast(r.count?("Куки загружены: "+r.count+(r.pushed?" · применены к профилю":"")):"Куки сняты"); o.remove(); refresh();
-      if(r.count&&!r.has_auth) toast("Внимание: нет куки сессии (remixsid) — профиль откроется гостем");
-    }catch(e){ msg.style.display="block"; msg.style.color="#c23b3b"; msg.textContent=e.message; save.disabled=false; } };
-  const clr=o.querySelector("#ckclear"); if(clr) clr.onclick=async()=>{
-    clr.disabled=true;
-    try{ await api("/api/cookies/set",{method:"POST",body:JSON.stringify({name,text:""})}); toast("Куки сняты"); o.remove(); refresh(); }
-    catch(e){ toast(e.message); clr.disabled=false; } };
-}
-
-// импорт куков файлом: весь файл разом, аккаунты сопоставляются по логину
-function openCookiesImport(){
-  const o=document.createElement("div"); o.className="over";
-  o.innerHTML='<div class="modal" style="width:480px">'+
-    '<div style="flex:none;padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:700">Импорт куков файлом</div>'+
-      '<div style="font-size:12.5px;color:var(--muted);margin-top:3px">Один файл на все аккаунты. Сопоставляем по логину (телефон/почта) с аккаунтами панели и проставляем куки.</div></div>'+
-    '<div style="padding:18px 22px;overflow-y:auto;min-height:0">'+
-      '<div id="ckidrop" style="border:1.5px dashed var(--line);border-radius:14px;padding:24px 22px;text-align:center;background:var(--soft);cursor:pointer">'+
-        '<div style="font-size:14px;font-weight:700">Перетащите файл выгрузки сюда</div>'+
-        '<div style="font-size:13px;margin-top:5px;color:var(--muted)">или <span style="color:var(--accent);font-weight:600;text-decoration:underline;text-underline-offset:2px">выберите на компьютере</span></div>'+
-        '<div style="font-size:11.5px;color:var(--muted);margin-top:10px">Строка на аккаунт: <span class="mono" style="background:#fff;border:1px solid var(--line);border-radius:5px;padding:1px 5px">логин:пароль ` прокси ` UA ` куки</span></div>'+
-        '<input type="file" id="ckifiles" accept=".txt" style="display:none"></div>'+
-      '<div id="ckires" style="margin-top:14px;font-size:12.5px;text-align:left;display:none"></div>'+
-    '</div>'+
-    '<div style="flex:none;padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:flex-end"><button class="btn" id="ckiclose">Закрыть</button></div></div>';
-  o.onclick=e=>{ if(e.target===o) o.remove(); };
-  document.body.appendChild(o);
-  o.querySelector("#ckiclose").onclick=()=>o.remove();
-  const zone=o.querySelector("#ckidrop"), inp=o.querySelector("#ckifiles");
-  zone.onclick=ev=>{ if(ev.target!==inp) inp.click(); };
-  inp.onchange=()=>{ if(inp.files.length) importVkt(o, inp.files); };
-  zone.ondragover=ev=>{ ev.preventDefault(); zone.style.borderColor="var(--accent)"; zone.style.background="var(--accent-bg)"; };
-  zone.ondragleave=()=>{ zone.style.borderColor="var(--line)"; zone.style.background="var(--soft)"; };
-  zone.ondrop=ev=>{ ev.preventDefault(); zone.style.borderColor="var(--line)"; zone.style.background="var(--soft)"; if(ev.dataTransfer.files.length) importVkt(o, ev.dataTransfer.files); };
-}
-async function importVkt(o, files){
-  const res=o.querySelector("#ckires"); res.style.display="block";
-  res.innerHTML='<span style="color:var(--muted)">Импорт…</span>';
-  const fd=new FormData();
-  for(const f of files) fd.append("files", f, f.name);
-  const h={}; if(tg&&tg.initData) h["X-Telegram-Init-Data"]=tg.initData;
-  let d;
-  try{ const r=await fetch("/api/cookies/import",{method:"POST",headers:h,body:fd});
-    if(!r.ok){ let m="Ошибка "+r.status; try{ m=(await r.json()).detail||m; }catch(e){} throw new Error(m); }
-    d=await r.json();
-  }catch(e){ res.innerHTML='<span style="color:#c23b3b">'+esc(e.message)+'</span>'; return; }
-  res.innerHTML='<div style="font-weight:600;color:'+(d.saved.length?"#2f7d4d":"var(--muted)")+'">Проставлено куки: '+d.saved.length+' из '+d.seen+(d.pushed?' · применено к профилям: '+d.pushed:'')+'</div>'+
+  res.innerHTML='<div style="font-weight:600;color:'+(d.saved.length?"#2f7d4d":"var(--muted)")+'">Загружено: '+d.saved.length+' из '+d.seen+(d.pushed?' · применено к профилям: '+d.pushed:'')+'</div>'+
     ((d.no_auth||[]).length?'<div style="margin-top:6px;color:#b7671a">Без remixsid (откроются гостем): '+d.no_auth.length+'</div>':"")+
     ((d.unmatched||[]).length?'<div style="margin-top:6px;color:#c23b3b">Не найдены по логину: '+d.unmatched.length+'<br><span style="color:var(--muted)">'+d.unmatched.slice(0,20).map(esc).join(", ")+(d.unmatched.length>20?" …":"")+'</span></div>':"")+
-    ((d.errors||[]).length?'<div style="margin-top:6px;color:#c23b3b">'+d.errors.map(esc).join("<br>")+'</div>':"");
-  toast(d.saved.length?("Проставлено: "+d.saved.length):"Ничего не проставлено");
+    ((d.errors||[]).length?'<div style="margin-top:6px;color:#c23b3b">Пропущено: '+d.errors.length+'<br>'+d.errors.slice(0,20).map(esc).join("<br>")+'</div>':"");
+  toast(d.saved.length?("Загружено: "+d.saved.length):"Ничего не загружено");
   if(d.saved.length) refresh();
 }
 

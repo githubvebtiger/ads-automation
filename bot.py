@@ -1946,6 +1946,10 @@ def _sweep_started_profiles() -> list[str]:
         if p.get("name") in managed:
             try:
                 undetectable.stop_profile(str(p.get("id")))
+                try:                        # снять облачную блокировку (красный замок)
+                    undetectable.unlock_profile(str(p.get("id")))
+                except Exception:
+                    pass
                 stopped.append(str(p.get("name")))
             except Exception:
                 log.warning("метёлка: не смог остановить %s", p.get("name"))

@@ -141,6 +141,13 @@ def login_account(account: dict, verbose: bool = False, profile_id: str | None =
     if close_after and undetectable.is_started(profile_id):
         log("→ Профиль был запущен — останавливаю перед входом (свежий старт).")
         undetectable.stop_profile_verified(profile_id)
+    if close_after:
+        # Снимаем возможную зависшую облачную блокировку (красный замок) от прошлой
+        # сессии — иначе start может не отдать рабочий браузер. best-effort.
+        try:
+            undetectable.unlock_profile(profile_id)
+        except Exception:
+            pass
     log("→ Запускаю профиль в Undetectable...")
     t0 = time.perf_counter()
     start_data = undetectable.start_profile(profile_id)
@@ -176,6 +183,13 @@ def login_account(account: dict, verbose: bool = False, profile_id: str | None =
                           f"браузера (проверьте Undetectable).")
             except Exception as exc:
                 print(f"⚠️  Ошибка при остановке профиля {profile_id}: {exc}")
+            # Снимаем облачную блокировку ПОСЛЕ остановки: иначе профиль остаётся с
+            # красным замком («закрыт»/занят) и его нельзя открыть. best-effort.
+            try:
+                undetectable.unlock_profile(profile_id)
+                log("→ Блокировка профиля снята.")
+            except Exception:
+                pass
 
 
 def main() -> None:

@@ -263,6 +263,13 @@ def stop_profile(profile_id: str) -> None:
     _get(f"/profile/stop/{profile_id}")
 
 
+def unlock_profile(profile_id: str) -> None:
+    """Снимает блокировку с ОБЛАЧНОГО профиля (красный замок в антике). stop гасит
+    браузер, но облачную блокировку не снимает — без unlock профиль остаётся
+    «занятым» и его нельзя открыть ни человеку, ни следующему запуску."""
+    _get(f"/profile/unlock/{profile_id}")
+
+
 def is_started(profile_id: str) -> bool:
     """Запущен ли сейчас браузер профиля (status == Started)."""
     try:

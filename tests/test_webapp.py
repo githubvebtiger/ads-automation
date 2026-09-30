@@ -1636,7 +1636,7 @@ def test_cookies_upload_stores_json_on_account(client):
     with db.connect() as c:
         db.set_role(c, "555", "admin")
         db.request_replacement(c, "1.2.3 Иван")
-    r = client.post("/api/cookies/upload",
+    r = client.post("/api/cookies/load",
                     files=_ck_files(("1.2.3 Иван.txt", _NETSCAPE_OK)),
                     headers=_hdr({"id": 555}))
     body = r.json()
@@ -1651,7 +1651,7 @@ def test_cookies_upload_warns_when_no_auth_cookie(client):
     with db.connect() as c:
         db.set_role(c, "555", "admin")
         db.request_replacement(c, "1.2.3 Иван")
-    r = client.post("/api/cookies/upload",
+    r = client.post("/api/cookies/load",
                     files=_ck_files(("1.2.3 Иван.txt", _NETSCAPE_NOAUTH)),
                     headers=_hdr({"id": 555})).json()
     assert r["saved"] == ["1.2.3 Иван"] and r["no_auth"] == ["1.2.3 Иван"]
@@ -1661,19 +1661,19 @@ def test_cookies_upload_reports_unknown_account_and_bad_file(client):
     with db.connect() as c:
         db.set_role(c, "555", "admin")
         db.request_replacement(c, "1.2.3 Иван")
-    r = client.post("/api/cookies/upload", files=_ck_files(
+    r = client.post("/api/cookies/load", files=_ck_files(
         ("Чужой.txt", _NETSCAPE_OK),
         ("1.2.3 Иван.txt", "# только комментарий\n"),
     ), headers=_hdr({"id": 555})).json()
     assert r["saved"] == []
-    assert any("нет такого аккаунта" in e for e in r["errors"])
-    assert any(e.startswith("1.2.3 Иван:") for e in r["errors"])
+    assert any("не нашёл аккаунт" in e for e in r["errors"])     # «Чужой» — ни по имени, ни по логину
+    assert any(e.startswith("1.2.3 Иван:") for e in r["errors"])  # пустой файл кук
 
 
 def test_cookies_upload_forbidden_for_employee(client):
     with db.connect() as c:
         db.set_role(c, "888", "user")
-    r = client.post("/api/cookies/upload",
+    r = client.post("/api/cookies/load",
                     files=_ck_files(("x.txt", _NETSCAPE_OK)), headers=_hdr({"id": 888}))
     assert r.status_code == 403
 
@@ -1731,7 +1731,7 @@ def test_cookies_import_matches_by_login(client):
         db.set_credentials(c, "1.2.3 Иван", "+77757639638", "pw") if hasattr(db, "set_credentials") \
             else c.execute("UPDATE accounts SET vk_login=? WHERE name=?", ("+77757639638", "1.2.3 Иван"))
     line = "77757639638:pw`https:1.2.3.4:11223:u:p`UA`remixsid=S,remixnsid=N,p=P"
-    r = client.post("/api/cookies/import", files=_vkt_file(line), headers=_hdr({"id": 555})).json()
+    r = client.post("/api/cookies/load", files=_vkt_file(line), headers=_hdr({"id": 555})).json()
     assert r["saved"] == ["1.2.3 Иван"] and r["unmatched"] == [] and r["no_auth"] == []
     with db.connect() as c:
         assert db.get_account(c, "1.2.3 Иван")["cookies"]
@@ -1746,7 +1746,7 @@ def test_cookies_import_reports_unmatched_and_no_auth(client):
         "77757639638:pw`t`UA`tmr_lvid=x,remixstid=y",       # найден, но без remixsid
         "70000000000:pw`t`UA`remixsid=S",                    # логина нет в панели
     ]
-    r = client.post("/api/cookies/import", files=_vkt_file(*lines), headers=_hdr({"id": 555})).json()
+    r = client.post("/api/cookies/load", files=_vkt_file(*lines), headers=_hdr({"id": 555})).json()
     assert r["saved"] == ["1.2.3 Иван"] and r["no_auth"] == ["1.2.3 Иван"]
     assert r["unmatched"] == ["70000000000"]
 
@@ -1754,7 +1754,7 @@ def test_cookies_import_reports_unmatched_and_no_auth(client):
 def test_cookies_import_forbidden_for_employee(client):
     with db.connect() as c:
         db.set_role(c, "888", "user")
-    r = client.post("/api/cookies/import",
+    r = client.post("/api/cookies/load",
                     files=_vkt_file("7`t`UA`remixsid=S"), headers=_hdr({"id": 888}))
     assert r.status_code == 403
 
@@ -1795,5 +1795,26 @@ def test_cookies_import_pushes_to_existing_profiles(client, monkeypatch):
         c.execute("UPDATE accounts SET vk_login=?, profile_id=? WHERE name=?",
                   ("77757639638", "PIDX", "1.2.3 Иван"))
     line = "77757639638:pw`t`UA`remixsid=S,remixnsid=N"
-    r = client.post("/api/cookies/import", files=_vkt_file(line), headers=_hdr({"id": 555})).json()
+    r = client.post("/api/cookies/load", files=_vkt_file(line), headers=_hdr({"id": 555})).json()
     assert r["saved"] == ["1.2.3 Иван"] and r["pushed"] == 1 and pushed == ["PIDX"]
+
+
+def test_cookies_load_netscape_matched_by_login_in_filename(client):
+    """Файл вида «998702679942_N_xxx_netscape.txt» (имя не совпадает с аккаунтом) —
+    берём логин из начала имени и находим аккаунт по нему, без переименования."""
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+        db.request_replacement(c, "1.2.3 Иван")
+        c.execute("UPDATE accounts SET vk_login=? WHERE name=?", ("+998702679942", "1.2.3 Иван"))
+    files = [("files", ("998702679942_N_@4WCYFnehb_netscape.txt", _NETSCAPE_OK.encode(), "text/plain"))]
+    r = client.post("/api/cookies/load", files=files, headers=_hdr({"id": 555})).json()
+    assert r["saved"] == ["1.2.3 Иван"] and not r["errors"]
+
+
+def test_cookies_load_netscape_still_matches_by_exact_name(client):
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+        db.request_replacement(c, "1.2.3 Иван")
+    files = [("files", ("1.2.3 Иван.txt", _NETSCAPE_OK.encode(), "text/plain"))]
+    r = client.post("/api/cookies/load", files=files, headers=_hdr({"id": 555})).json()
+    assert r["saved"] == ["1.2.3 Иван"]

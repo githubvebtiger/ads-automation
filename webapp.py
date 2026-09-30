@@ -782,99 +782,79 @@ def _push_cookies_to_profiles(pairs) -> int:
     return pushed
 
 
-@app.post("/api/cookies/upload")
-async def api_cookies_upload(files: list[UploadFile] = File(...),
-                             u: dict = Depends(require("admin", "issuer"))):
-    """Загрузка куков пачкой: имя файла = имя аккаунта («1.2.3 Иван.txt» → аккаунт
-    «1.2.3 Иван»), содержимое — Netscape cookies.txt. Конвертируем в JSON и кладём
-    на аккаунт; при следующем создании профиля они лягут в него, и он откроется
-    залогиненным. Печатать имена не нужно — как с session-файлами в ТГ."""
-    import cookie_convert
-    saved, errors, no_auth, push = [], [], [], []
-    with db.connect() as conn:
-        for f in files:
-            fname = os.path.basename(f.filename or "")
-            stem = os.path.splitext(fname)[0].strip()
-            if not stem:
-                errors.append(f"{fname}: пустое имя файла")
-                continue
-            acc = db.get_account(conn, stem)
-            if not acc:
-                errors.append(f"{stem}: нет такого аккаунта в заявках")
-                continue
-            blob = await f.read()
-            if len(blob) > COOKIES_MAX_BYTES:
-                errors.append(f"{stem}: файл слишком большой ({len(blob)} байт)")
-                continue
-            try:
-                text = blob.decode("utf-8-sig", errors="replace")
-                cookies = cookie_convert.parse(text)
-            except cookie_convert.CookieConvertError as exc:
-                errors.append(f"{stem}: {exc}")
-                continue
-            db.set_cookies(conn, stem, json.dumps(cookies, ensure_ascii=False))
-            db.log_event(conn, stem, "cookies",
-                         f"загружены куки ({len(cookies)} шт) — {u.get('username') or u['chat_id']}")
-            saved.append(stem)
-            if acc.get("profile_id"):
-                push.append((acc["profile_id"], cookies))   # дошлём в живой профиль
-            # remixsid нет — профиль откроется гостем: не ошибка (могли залить куки
-            # другого сервиса), но предупреждаем, иначе «вход без пароля» молча не сработает.
-            if not cookie_convert.has_auth_cookie(cookies):
-                no_auth.append(stem)
-    pushed = _push_cookies_to_profiles(push)            # ВНЕ транзакции — сеть
-    return {"ok": True, "saved": saved, "errors": errors, "no_auth": no_auth, "pushed": pushed}
-
-
-@app.post("/api/cookies/import")
-async def api_cookies_import(files: list[UploadFile] = File(...),
-                            u: dict = Depends(require("admin", "issuer"))):
-    """Импорт выгрузки VKTalker (все аккаунты одним файлом): строка на аккаунт,
-    сопоставляем ПО ЛОГИНУ (телефон/почта) с аккаунтами панели и проставляем куки.
-    Возвращает: проставлено, не найдено по логину, без remixsid."""
+@app.post("/api/cookies/load")
+async def api_cookies_load(files: list[UploadFile] = File(...),
+                           u: dict = Depends(require("admin", "issuer"))):
+    """Единая загрузка куков — формат каждого файла определяем сами:
+      * есть обратный апостроф (`) → выгрузка «строка на аккаунт», сопоставляем
+        ПО ЛОГИНУ (телефон/почта);
+      * иначе → Netscape cookies.txt, аккаунт берём из ИМЕНИ ФАЙЛА.
+    Куки кладём на аккаунт и сразу дошлём в живой профиль (если он создан).
+    Отчёт: сохранено, не найдено по логину, без remixsid, применено к профилям."""
     import cookie_convert
     saved, unmatched, no_auth, errors, push = [], [], [], [], []
+    seen = 0
+    who = u.get("username") or u["chat_id"]
     with db.connect() as conn:
-        # карта нормализованный_логин → (имя, profile_id); дубль логина делает его
-        # неоднозначным (пропустим и скажем), чтобы не проставить куки не туда.
-        by_login: dict[str, tuple | None] = {}
+        by_login: dict[str, tuple | None] = {}      # логин → (имя, profile_id); дубль → None
         for a in db.list_accounts(conn):
             k = cookie_convert._login_key(a.get("vk_login") or "")
             if not k:
                 continue
             by_login[k] = None if k in by_login else (a["name"], a.get("profile_id"))
-        seen = 0
+
+        def store(name, pid, cookies, note):
+            db.set_cookies(conn, name, json.dumps(cookies, ensure_ascii=False))
+            db.log_event(conn, name, "cookies", f"{note} ({len(cookies)} шт) — {who}")
+            saved.append(name)
+            if pid:
+                push.append((pid, cookies))
+            if not cookie_convert.has_auth_cookie(cookies):
+                no_auth.append(name)
+
         for f in files:
+            fname = os.path.basename(f.filename or "")
             blob = await f.read()
             if len(blob) > COOKIES_MAX_BYTES:
-                errors.append(f"{os.path.basename(f.filename or '')}: файл слишком большой")
+                errors.append(f"{fname}: файл слишком большой")
                 continue
-            try:
-                rows = cookie_convert.parse_vktalker(blob.decode("utf-8-sig", errors="replace"))
-            except cookie_convert.CookieConvertError as exc:
-                errors.append(f"{os.path.basename(f.filename or '')}: {exc}")
-                continue
-            for r in rows:
+            text = blob.decode("utf-8-sig", errors="replace")
+            if "`" in text:                          # выгрузка «строка на аккаунт» → по логину
+                try:
+                    rows = cookie_convert.parse_vktalker(text)
+                except cookie_convert.CookieConvertError as exc:
+                    errors.append(f"{fname}: {exc}")
+                    continue
+                for r in rows:
+                    seen += 1
+                    hit = by_login.get(r["login_key"], "MISSING")
+                    if hit == "MISSING":
+                        unmatched.append(r["login"]); continue
+                    if hit is None:
+                        errors.append(f"{r['login']}: логин не уникален — пропущен"); continue
+                    store(hit[0], hit[1], r["cookies"], "импорт куков")
+            else:                                    # Netscape cookies.txt → по имени файла
                 seen += 1
-                hit = by_login.get(r["login_key"], "MISSING")
-                if hit == "MISSING":
-                    unmatched.append(r["login"])
-                    continue
-                if hit is None:                       # логин встречается у >1 аккаунта
-                    errors.append(f"{r['login']}: логин не уникален — пропущен")
-                    continue
-                name, pid = hit
-                db.set_cookies(conn, name, json.dumps(r["cookies"], ensure_ascii=False))
-                db.log_event(conn, name, "cookies",
-                             f"импорт куков ({len(r['cookies'])} шт) — {u.get('username') or u['chat_id']}")
-                saved.append(name)
-                if pid:
-                    push.append((pid, r["cookies"]))
-                if not cookie_convert.has_auth_cookie(r["cookies"]):
-                    no_auth.append(name)
-    pushed = _push_cookies_to_profiles(push)            # ВНЕ транзакции — сеть
-    return {"ok": True, "seen": seen, "saved": saved,
-            "unmatched": unmatched, "no_auth": no_auth, "errors": errors, "pushed": pushed}
+                stem = os.path.splitext(fname)[0].strip()
+                acc = db.get_account(conn, stem) if stem else None
+                name, pid = (acc["name"], acc.get("profile_id")) if acc else (None, None)
+                if not acc and stem:
+                    # имя файла не совпало с аккаунтом — пробуем ЛОГИН из начала имени
+                    # (экспортёры дают «998702679942_N_..._netscape»): берём часть до
+                    # первого «_» и ищем по логину, как в выгрузке одним файлом.
+                    hit = by_login.get(cookie_convert._login_key(stem.split("_", 1)[0]), "MISSING")
+                    if hit not in ("MISSING", None):
+                        name, pid = hit
+                if not name:
+                    errors.append(f"{stem or fname}: не нашёл аккаунт (ни по имени, ни по логину)"); continue
+                try:
+                    cookies = cookie_convert.parse(text)
+                except cookie_convert.CookieConvertError as exc:
+                    errors.append(f"{stem}: {exc}"); continue
+                store(name, pid, cookies, "загружены куки")
+    pushed = _push_cookies_to_profiles(push)         # ВНЕ транзакции — сеть
+    return {"ok": True, "seen": seen, "saved": saved, "unmatched": unmatched,
+            "no_auth": no_auth, "errors": errors, "pushed": pushed}
 
 
 class CookiesSetBody(BaseModel):
