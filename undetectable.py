@@ -337,6 +337,13 @@ def set_saved_password(profile_id: str, username: str, password: str,
     })
 
 
+def set_cookies(profile_id: str, cookies: list[dict]) -> dict:
+    """Кладёт куки в СУЩЕСТВУЮЩИЙ профиль (для аккаунтов, чей профиль уже создан).
+    При создании профиля куки передаются в create; этот вызов — чтобы применить
+    их к уже готовому профилю без пересоздания."""
+    return update_profile(profile_id, {"cookies": cookies})
+
+
 def to_cloud(profile_ids: list[str], group: str | None = None) -> dict:
     """Переносит профили в облако (видны другим операторам).
 

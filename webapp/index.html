@@ -1240,7 +1240,7 @@ async function uploadCookies(o, files){
     if(!r.ok){ let m="Ошибка "+r.status; try{ m=(await r.json()).detail||m; }catch(e){} throw new Error(m); }
     d=await r.json();
   }catch(e){ res.innerHTML='<span style="color:#c23b3b">'+esc(e.message)+'</span>'; return; }
-  res.innerHTML='<div style="font-weight:600;color:'+(d.saved.length?"#2f7d4d":"var(--muted)")+'">Загружено: '+d.saved.length+'</div>'+
+  res.innerHTML='<div style="font-weight:600;color:'+(d.saved.length?"#2f7d4d":"var(--muted)")+'">Загружено: '+d.saved.length+(d.pushed?' · применено к профилям: '+d.pushed:'')+'</div>'+
     ((d.no_auth||[]).length?'<div style="margin-top:6px;color:#b7671a">Без куки сессии (remixsid) — профиль откроется гостем: '+d.no_auth.length+'<br>'+d.no_auth.map(esc).join("<br>")+'</div>':"")+
     ((d.errors||[]).length?'<div style="margin-top:6px;color:#c23b3b">Пропущено: '+d.errors.length+'<br>'+d.errors.map(esc).join("<br>")+'</div>':"");
   toast(d.saved.length?("Загружено: "+d.saved.length):"Ничего не загружено");
@@ -1274,7 +1274,7 @@ function openCookieFor(name){
   const save=o.querySelector("#cksave"); save.onclick=async()=>{
     save.disabled=true; msg.style.display="none";
     try{ const r=await api("/api/cookies/set",{method:"POST",body:JSON.stringify({name,text:ta.value})});
-      toast(r.count?("Куки загружены: "+r.count):"Куки сняты"); o.remove(); refresh();
+      toast(r.count?("Куки загружены: "+r.count+(r.pushed?" · применены к профилю":"")):"Куки сняты"); o.remove(); refresh();
       if(r.count&&!r.has_auth) toast("Внимание: нет куки сессии (remixsid) — профиль откроется гостем");
     }catch(e){ msg.style.display="block"; msg.style.color="#c23b3b"; msg.textContent=e.message; save.disabled=false; } };
   const clr=o.querySelector("#ckclear"); if(clr) clr.onclick=async()=>{
@@ -1319,7 +1319,7 @@ async function importVkt(o, files){
     if(!r.ok){ let m="Ошибка "+r.status; try{ m=(await r.json()).detail||m; }catch(e){} throw new Error(m); }
     d=await r.json();
   }catch(e){ res.innerHTML='<span style="color:#c23b3b">'+esc(e.message)+'</span>'; return; }
-  res.innerHTML='<div style="font-weight:600;color:'+(d.saved.length?"#2f7d4d":"var(--muted)")+'">Проставлено куки: '+d.saved.length+' из '+d.seen+'</div>'+
+  res.innerHTML='<div style="font-weight:600;color:'+(d.saved.length?"#2f7d4d":"var(--muted)")+'">Проставлено куки: '+d.saved.length+' из '+d.seen+(d.pushed?' · применено к профилям: '+d.pushed:'')+'</div>'+
     ((d.no_auth||[]).length?'<div style="margin-top:6px;color:#b7671a">Без remixsid (откроются гостем): '+d.no_auth.length+'</div>':"")+
     ((d.unmatched||[]).length?'<div style="margin-top:6px;color:#c23b3b">Не найдены по логину: '+d.unmatched.length+'<br><span style="color:var(--muted)">'+d.unmatched.slice(0,20).map(esc).join(", ")+(d.unmatched.length>20?" …":"")+'</span></div>':"")+
     ((d.errors||[]).length?'<div style="margin-top:6px;color:#c23b3b">'+d.errors.map(esc).join("<br>")+'</div>':"");

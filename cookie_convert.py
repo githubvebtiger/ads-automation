@@ -67,6 +67,11 @@ def _one(raw: str, line_no: int) -> dict | None:
     except ValueError:
         raise CookieConvertError(f"строка {line_no}: возраст куки не число: {expiry!r}")
 
+    # Формат объекта — как у Undetectable (см. GET /profile/cookies): ключи
+    # domain/name/value/path/secure/httpOnly/session/expirationDate. samesite
+    # НЕ шлём: у Undetectable это поле строчными и со своим набором значений
+    # («Unspecefied»), а неверное значение кука может не принять — без него
+    # применится значение по умолчанию, и на переход к vk.ru кука всё равно уйдёт.
     cookie = {
         "domain": domain,
         "name": name,
@@ -74,12 +79,8 @@ def _one(raw: str, line_no: int) -> dict | None:
         "path": path or "/",
         "secure": secure.upper() == "TRUE",
         "httpOnly": http_only,
-        # hostOnly — обратное includeSubdomains: точка в начале домена = кука на все
-        # поддомены (hostOnly=false). Так же это трактует и сам Netscape-флаг.
-        "hostOnly": not (domain.startswith(".") or include_sub.upper() == "TRUE"),
-        "sameSite": "no_restriction" if secure.upper() == "TRUE" else "unspecified",
     }
-    # expiry 0 в Netscape = сессионная кука: живёт до закрытия браузера, срока нет.
+    # expiry 0 в Netscape = сессионная кука.
     if exp > 0:
         cookie["expirationDate"] = exp
         cookie["session"] = False
@@ -107,13 +108,22 @@ def to_json(text: str, indent: int | None = None) -> str:
                       indent=indent, separators=None if indent else (",", ":"))
 
 
-def from_kv_string(kv: str, domain: str = ".vk.ru") -> list[dict]:
+# Срок жизни для кук без своего expiry (kv-строка его не несёт): делаем их
+# ПОСТОЯННЫМИ на полгода, а не сессионными — сессионная кука может не пережить
+# перезапуск браузера профиля, а нам нужно, чтобы вход держался.
+KV_TTL_SECONDS = 180 * 24 * 3600
+
+
+def from_kv_string(kv: str, domain: str = ".vk.ru", now=None) -> list[dict]:
     """Куки строкой «имя=значение,имя=значение» (формат выгрузки VKTalker) → объекты.
 
     Значения VK url-кодированы (запятая внутри значения приходит как %2C), поэтому
     делить по запятой безопасно. Дубли имён (VKTalker склеивает старые и новые куки)
-    разрешаем в пользу ПОСЛЕДНЕГО — обычно оно свежее.
+    разрешаем в пользу ПОСЛЕДНЕГО — обычно оно свежее. Формат объекта — как у
+    Undetectable (без samesite, см. _one).
     """
+    import time
+    exp = int((now or time.time()) + KV_TTL_SECONDS)
     out: dict[str, dict] = {}
     for part in (kv or "").split(","):
         part = part.strip()
@@ -126,7 +136,7 @@ def from_kv_string(kv: str, domain: str = ".vk.ru") -> list[dict]:
         out[name] = {                       # по имени: последний побеждает
             "domain": domain, "name": name, "value": value.strip(),
             "path": "/", "secure": True, "httpOnly": False,
-            "hostOnly": False, "sameSite": "no_restriction", "session": True,
+            "session": False, "expirationDate": exp,
         }
     return list(out.values())
 

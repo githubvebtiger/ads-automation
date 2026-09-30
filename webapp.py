@@ -764,6 +764,24 @@ def api_retry(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
 COOKIES_MAX_BYTES = 2 * 1024 * 1024
 
 
+def _push_cookies_to_profiles(pairs) -> int:
+    """pairs: [(profile_id, cookies_list)]. Досылает куки в уже созданные профили
+    через Undetectable update. Вызывать ТОЛЬКО вне транзакции БД (сетевой вызов
+    держал бы блокировку SQLite). best-effort; возвращает число применённых.
+    Без этого куки, загруженные на аккаунт с готовым профилем, не попадали бы в
+    сам профиль до его пересоздания («Заменить»)."""
+    pushed = 0
+    for pid, cookies in pairs:
+        if not pid or not cookies:
+            continue
+        try:
+            undetectable.set_cookies(str(pid), cookies)
+            pushed += 1
+        except Exception:
+            pass
+    return pushed
+
+
 @app.post("/api/cookies/upload")
 async def api_cookies_upload(files: list[UploadFile] = File(...),
                              u: dict = Depends(require("admin", "issuer"))):
@@ -772,7 +790,7 @@ async def api_cookies_upload(files: list[UploadFile] = File(...),
     на аккаунт; при следующем создании профиля они лягут в него, и он откроется
     залогиненным. Печатать имена не нужно — как с session-файлами в ТГ."""
     import cookie_convert
-    saved, errors, no_auth = [], [], []
+    saved, errors, no_auth, push = [], [], [], []
     with db.connect() as conn:
         for f in files:
             fname = os.path.basename(f.filename or "")
@@ -798,11 +816,14 @@ async def api_cookies_upload(files: list[UploadFile] = File(...),
             db.log_event(conn, stem, "cookies",
                          f"загружены куки ({len(cookies)} шт) — {u.get('username') or u['chat_id']}")
             saved.append(stem)
+            if acc.get("profile_id"):
+                push.append((acc["profile_id"], cookies))   # дошлём в живой профиль
             # remixsid нет — профиль откроется гостем: не ошибка (могли залить куки
             # другого сервиса), но предупреждаем, иначе «вход без пароля» молча не сработает.
             if not cookie_convert.has_auth_cookie(cookies):
                 no_auth.append(stem)
-    return {"ok": True, "saved": saved, "errors": errors, "no_auth": no_auth}
+    pushed = _push_cookies_to_profiles(push)            # ВНЕ транзакции — сеть
+    return {"ok": True, "saved": saved, "errors": errors, "no_auth": no_auth, "pushed": pushed}
 
 
 @app.post("/api/cookies/import")
@@ -812,16 +833,16 @@ async def api_cookies_import(files: list[UploadFile] = File(...),
     сопоставляем ПО ЛОГИНУ (телефон/почта) с аккаунтами панели и проставляем куки.
     Возвращает: проставлено, не найдено по логину, без remixsid."""
     import cookie_convert
-    saved, unmatched, no_auth, errors = [], [], [], []
+    saved, unmatched, no_auth, errors, push = [], [], [], [], []
     with db.connect() as conn:
-        # карта нормализованный_логин → имя аккаунта; дубль логина делает его
+        # карта нормализованный_логин → (имя, profile_id); дубль логина делает его
         # неоднозначным (пропустим и скажем), чтобы не проставить куки не туда.
-        by_login: dict[str, str | None] = {}
+        by_login: dict[str, tuple | None] = {}
         for a in db.list_accounts(conn):
             k = cookie_convert._login_key(a.get("vk_login") or "")
             if not k:
                 continue
-            by_login[k] = None if k in by_login else a["name"]
+            by_login[k] = None if k in by_login else (a["name"], a.get("profile_id"))
         seen = 0
         for f in files:
             blob = await f.read()
@@ -835,21 +856,25 @@ async def api_cookies_import(files: list[UploadFile] = File(...),
                 continue
             for r in rows:
                 seen += 1
-                name = by_login.get(r["login_key"], "MISSING")
-                if name == "MISSING":
+                hit = by_login.get(r["login_key"], "MISSING")
+                if hit == "MISSING":
                     unmatched.append(r["login"])
                     continue
-                if name is None:                      # логин встречается у >1 аккаунта
+                if hit is None:                       # логин встречается у >1 аккаунта
                     errors.append(f"{r['login']}: логин не уникален — пропущен")
                     continue
+                name, pid = hit
                 db.set_cookies(conn, name, json.dumps(r["cookies"], ensure_ascii=False))
                 db.log_event(conn, name, "cookies",
-                             f"импорт VKTalker ({len(r['cookies'])} шт) — {u.get('username') or u['chat_id']}")
+                             f"импорт куков ({len(r['cookies'])} шт) — {u.get('username') or u['chat_id']}")
                 saved.append(name)
+                if pid:
+                    push.append((pid, r["cookies"]))
                 if not cookie_convert.has_auth_cookie(r["cookies"]):
                     no_auth.append(name)
+    pushed = _push_cookies_to_profiles(push)            # ВНЕ транзакции — сеть
     return {"ok": True, "seen": seen, "saved": saved,
-            "unmatched": unmatched, "no_auth": no_auth, "errors": errors}
+            "unmatched": unmatched, "no_auth": no_auth, "errors": errors, "pushed": pushed}
 
 
 class CookiesSetBody(BaseModel):
@@ -864,10 +889,13 @@ def api_cookies_set(body: CookiesSetBody, u: dict = Depends(require("admin", "is
     среди них remixsid (без неё профиль откроется гостем)."""
     import cookie_convert
     name = (body.name or "").strip()
+    text = (body.text or "").strip()
+    cookies, pid = None, None
     with db.connect() as conn:
-        if not db.get_account(conn, name):
+        acc = db.get_account(conn, name)
+        if not acc:
             raise HTTPException(status_code=404, detail="Нет такого аккаунта")
-        text = (body.text or "").strip()
+        pid = acc.get("profile_id")
         if not text:
             db.set_cookies(conn, name, None)
             db.log_event(conn, name, "cookies", f"куки сняты — {u.get('username') or u['chat_id']}")
@@ -879,8 +907,10 @@ def api_cookies_set(body: CookiesSetBody, u: dict = Depends(require("admin", "is
         db.set_cookies(conn, name, json.dumps(cookies, ensure_ascii=False))
         db.log_event(conn, name, "cookies",
                      f"загружены куки ({len(cookies)} шт) — {u.get('username') or u['chat_id']}")
-        return {"ok": True, "count": len(cookies),
-                "has_auth": cookie_convert.has_auth_cookie(cookies)}
+    # сеть — вне транзакции: дошлём куки в живой профиль, если он уже создан
+    pushed = _push_cookies_to_profiles([(pid, cookies)]) if pid else 0
+    return {"ok": True, "count": len(cookies), "pushed": bool(pushed),
+            "has_auth": cookie_convert.has_auth_cookie(cookies)}
 
 
 def _login_schedule_state(conn) -> dict:

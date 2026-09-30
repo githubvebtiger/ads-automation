@@ -1757,3 +1757,43 @@ def test_cookies_import_forbidden_for_employee(client):
     r = client.post("/api/cookies/import",
                     files=_vkt_file("7`t`UA`remixsid=S"), headers=_hdr({"id": 888}))
     assert r.status_code == 403
+
+
+def test_cookies_set_pushes_to_existing_profile(client, monkeypatch):
+    """Куки на аккаунт с готовым профилем должны сразу уходить в сам профиль
+    (Undetectable update), а не ждать пересоздания."""
+    pushed = {}
+    monkeypatch.setattr(undetectable, "set_cookies",
+                        lambda pid, cookies: pushed.update(pid=pid, n=len(cookies)))
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+        db.request_replacement(c, "1.2.3 Иван")
+        c.execute("UPDATE accounts SET profile_id=? WHERE name=?", ("PID9", "1.2.3 Иван"))
+    r = client.post("/api/cookies/set", json={"name": "1.2.3 Иван", "text": _NETSCAPE_OK},
+                    headers=_hdr({"id": 555})).json()
+    assert r["pushed"] is True
+    assert pushed == {"pid": "PID9", "n": 2}
+
+
+def test_cookies_set_no_profile_no_push(client, monkeypatch):
+    calls = []
+    monkeypatch.setattr(undetectable, "set_cookies", lambda pid, cookies: calls.append(pid))
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+        db.request_replacement(c, "1.2.3 Иван")     # без profile_id
+    r = client.post("/api/cookies/set", json={"name": "1.2.3 Иван", "text": _NETSCAPE_OK},
+                    headers=_hdr({"id": 555})).json()
+    assert r["pushed"] is False and calls == []
+
+
+def test_cookies_import_pushes_to_existing_profiles(client, monkeypatch):
+    pushed = []
+    monkeypatch.setattr(undetectable, "set_cookies", lambda pid, cookies: pushed.append(pid))
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+        db.request_replacement(c, "1.2.3 Иван")
+        c.execute("UPDATE accounts SET vk_login=?, profile_id=? WHERE name=?",
+                  ("77757639638", "PIDX", "1.2.3 Иван"))
+    line = "77757639638:pw`t`UA`remixsid=S,remixnsid=N"
+    r = client.post("/api/cookies/import", files=_vkt_file(line), headers=_hdr({"id": 555})).json()
+    assert r["saved"] == ["1.2.3 Иван"] and r["pushed"] == 1 and pushed == ["PIDX"]

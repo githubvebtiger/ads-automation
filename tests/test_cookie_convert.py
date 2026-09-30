@@ -17,10 +17,10 @@ def _line(*fields):
 def test_basic_cookie():
     txt = _line(".vk.com", "TRUE", "/", "TRUE", "1790000000", "remixsid", "AbCd")
     (c,) = cc.parse(txt)
+    # форма — как у Undetectable: без sameSite/hostOnly
     assert c == {
         "domain": ".vk.com", "name": "remixsid", "value": "AbCd", "path": "/",
-        "secure": True, "httpOnly": False, "hostOnly": False,
-        "sameSite": "no_restriction", "expirationDate": 1790000000, "session": False,
+        "secure": True, "httpOnly": False, "expirationDate": 1790000000, "session": False,
     }
 
 
@@ -40,17 +40,16 @@ def test_comments_and_blank_lines_skipped():
     assert len(cc.parse(txt)) == 1
 
 
-def test_host_only_when_no_leading_dot():
+def test_domain_kept_as_is():
     txt = _line("vk.com", "FALSE", "/", "TRUE", "1790000000", "a", "b")
     (c,) = cc.parse(txt)
-    assert c["hostOnly"] is True
+    assert c["domain"] == "vk.com" and "hostOnly" not in c and "sameSite" not in c
 
 
 def test_session_cookie_when_expiry_zero():
     txt = _line(".vk.com", "TRUE", "/", "FALSE", "0", "a", "b")
     (c,) = cc.parse(txt)
     assert c["session"] is True and "expirationDate" not in c
-    assert c["sameSite"] == "unspecified"          # не secure → unspecified
 
 
 def test_empty_value_allowed_six_fields():
@@ -117,10 +116,13 @@ VKT_LINE = ("77757639638:PaSs`https:1.2.3.4:11223:u:p`Mozilla/5.0 (Win) Chrome"
 
 
 def test_from_kv_string_last_dup_wins():
-    cs = cc.from_kv_string("remixsid=OLD,p=x,remixsid=FRESH")
+    cs = cc.from_kv_string("remixsid=OLD,p=x,remixsid=FRESH", now=1_000_000_000)
     by = {c["name"]: c for c in cs}
     assert by["remixsid"]["value"] == "FRESH"
-    assert by["remixsid"]["domain"] == ".vk.ru" and by["remixsid"]["session"] is True
+    # kv-куки делаем постоянными (не сессионными), домен .vk.ru
+    assert by["remixsid"]["domain"] == ".vk.ru" and by["remixsid"]["session"] is False
+    assert by["remixsid"]["expirationDate"] == 1_000_000_000 + cc.KV_TTL_SECONDS
+    assert "sameSite" not in by["remixsid"]
 
 
 def test_parse_vktalker_line():
