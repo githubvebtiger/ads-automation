@@ -123,13 +123,19 @@ ENTRY_SELECTORS = [
     'a:has-text("Log in")',
 ]
 # «Продолжить как <Имя>» — VK ID предлагает войти под сохранённым аккаунтом (после
-# подстановки куков). Ищем именно «...как» / «Continue as», а НЕ голое «Продолжить»
-# (оно же — кнопка на экране пароля). «Войти в другой аккаунт» не трогаем.
+# подстановки куков). Текст кнопки разбит по вложенным <span> (VKUI), поэтому
+# has-text("Продолжить как") не срабатывает. Экран узнаём по ТЕКСТУ страницы
+# (CONTINUE_AS_MARKERS), а жмём ОСНОВНУЮ кнопку (modePrimary/appearanceAccent):
+# «Войти в другой аккаунт» — вторичная (modeSecondary), её не трогаем.
+CONTINUE_AS_MARKERS = ("продолжить как", "continue as")
 CONTINUE_AS_SELECTORS = [
     'button:has-text("Продолжить как")',
-    '[role="button"]:has-text("Продолжить как")',
     'button:has-text("Continue as")',
-    '[role="button"]:has-text("Continue as")',
+    'button:text-matches("продолжить\\s*как", "i")',
+    'button:text-matches("continue\\s*as", "i")',
+    # на этом экране primary = «Продолжить как …»; «Войти в другой» — Secondary,
+    # поэтому берём именно modePrimary, а не appearanceAccent (он у обеих кнопок)
+    'button.vkuiButton__modePrimary',
 ]
 # Вкладка/радио «Email or login» — нужна, если логинимся почтой, а не телефоном.
 EMAIL_TAB_SELECTORS = [
@@ -1033,7 +1039,9 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = 
         if _logged_in(page, context):
             shot("already_logged_in")
             return VkLoginResult.ALREADY
-        if _click_first(page, CONTINUE_AS_SELECTORS):
+        body = _body_text(page)
+        # экран «Продолжить как» узнаём по тексту, жмём основную кнопку
+        if any(m in body for m in CONTINUE_AS_MARKERS) and _click_first(page, CONTINUE_AS_SELECTORS):
             shot("01d_continue_as")
             clicked_continue = True
             _pause(page, 1200, 2200)
@@ -1041,7 +1049,6 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = 
         # появилось поле логина/пароля или иной определимый экран — дальше обычный путь
         if _login_field_visible(page) or _first_visible(page, PASSWORD_SELECTORS):
             break
-        body = _body_text(page)
         if any(w in body for w in FLOOD_MARKERS + CAPTCHA_MARKERS
                + PASSWORD_LOCKED_MARKERS + AUTH_FORBIDDEN_MARKERS):
             break

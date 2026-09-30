@@ -990,3 +990,14 @@ def test_continue_as_ignores_plain_continue():
     # continue-as не должен срабатывать
     page = FakePage(visible={'button:has-text("Продолжить")'})
     assert v._click_first(page, v.CONTINUE_AS_SELECTORS) is False
+
+
+def test_continue_as_clicks_primary_vkui_button():
+    """Кнопка «Продолжить как» — VKUI modePrimary; текст разбит по span, ловим по классу."""
+    page = FakePage(visible={'button.vkuiButton__modePrimary'})
+    assert v._click_first(page, v.CONTINUE_AS_SELECTORS) is True
+
+
+def test_continue_as_selectors_avoid_secondary_accent():
+    """Не берём appearanceAccent: он есть и у «Войти в другой аккаунт»."""
+    assert not any("appearanceAccent" in s for s in v.CONTINUE_AS_SELECTORS)
