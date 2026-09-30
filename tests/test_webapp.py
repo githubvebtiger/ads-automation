@@ -1666,7 +1666,7 @@ def test_cookies_upload_reports_unknown_account_and_bad_file(client):
         ("1.2.3 Иван.txt", "# только комментарий\n"),
     ), headers=_hdr({"id": 555})).json()
     assert r["saved"] == []
-    assert any("не нашёл аккаунт" in e for e in r["errors"])     # «Чужой» — ни по имени, ни по логину
+    assert any("аккаунт не найден" in e for e in r["errors"])    # «Чужой» — ни по имени, ни по логину
     assert any(e.startswith("1.2.3 Иван:") for e in r["errors"])  # пустой файл кук
 
 
@@ -1818,3 +1818,34 @@ def test_cookies_load_netscape_still_matches_by_exact_name(client):
     files = [("files", ("1.2.3 Иван.txt", _NETSCAPE_OK.encode(), "text/plain"))]
     r = client.post("/api/cookies/load", files=files, headers=_hdr({"id": 555})).json()
     assert r["saved"] == ["1.2.3 Иван"]
+
+
+def test_cookies_load_duplicate_login_resolved_by_password(client):
+    """Логин у двух аккаунтов → выбираем по паролю из имени файла (login_pw_netscape)."""
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+        db.request_replacement(c, "1.1.4 Илья Б")
+        db.request_replacement(c, "1.2.3 Илья Е")
+        c.execute("UPDATE accounts SET vk_login=?, vk_password=? WHERE name=?",
+                  ("+5564984460232", "76bFruuN@he#", "1.1.4 Илья Б"))
+        c.execute("UPDATE accounts SET vk_login=?, vk_password=? WHERE name=?",
+                  ("+5564984460232", "otherpass", "1.2.3 Илья Е"))
+    files = [("files", ("5564984460232_76bFruuN@he#_netscape.txt", _NETSCAPE_OK.encode(), "text/plain"))]
+    r = client.post("/api/cookies/load", files=files, headers=_hdr({"id": 555})).json()
+    assert r["saved"] == ["1.1.4 Илья Б"] and not r["errors"]
+
+
+def test_cookies_load_duplicate_login_ambiguous_reported(client):
+    """Логин у двух, пароль не различил → честная ошибка, а не «не нашёл»."""
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+        db.request_replacement(c, "acc A")
+        db.request_replacement(c, "acc B")
+        c.execute("UPDATE accounts SET vk_login=?, vk_password=? WHERE name=?",
+                  ("+5564984460232", "pwA", "acc A"))
+        c.execute("UPDATE accounts SET vk_login=?, vk_password=? WHERE name=?",
+                  ("+5564984460232", "pwB", "acc B"))
+    files = [("files", ("5564984460232_nomatch_netscape.txt", _NETSCAPE_OK.encode(), "text/plain"))]
+    r = client.post("/api/cookies/load", files=files, headers=_hdr({"id": 555})).json()
+    assert r["saved"] == []
+    assert any("логин у нескольких" in e for e in r["errors"])

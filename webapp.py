@@ -764,6 +764,20 @@ def api_retry(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
 COOKIES_MAX_BYTES = 2 * 1024 * 1024
 
 
+def _password_from_stem(stem: str) -> str:
+    """Пароль из имени файла вида «<логин>_<пароль>_netscape» (или «..._N_<пароль>...»).
+    Берём часть между первым «_» и хвостом «_netscape»; если хвоста нет — всё после
+    первого «_». Пустая строка, если разделить нечем. Пароль может содержать «_»,
+    поэтому режем именно по краям, а не по всем разделителям."""
+    s = stem
+    for tail in ("_netscape", "_Netscape", "_NETSCAPE"):
+        if s.endswith(tail):
+            s = s[: -len(tail)]
+            break
+    i = s.find("_")
+    return s[i + 1:].strip() if i >= 0 else ""
+
+
 def _push_cookies_to_profiles(pairs) -> int:
     """pairs: [(profile_id, cookies_list)]. Досылает куки в уже созданные профили
     через Undetectable update. Вызывать ТОЛЬКО вне транзакции БД (сетевой вызов
@@ -796,12 +810,29 @@ async def api_cookies_load(files: list[UploadFile] = File(...),
     seen = 0
     who = u.get("username") or u["chat_id"]
     with db.connect() as conn:
-        by_login: dict[str, tuple | None] = {}      # логин → (имя, profile_id); дубль → None
+        # логин → список кандидатов [(имя, profile_id, пароль)]: один логин бывает
+        # у нескольких аккаунтов (дубли в данных), тогда выбираем по паролю.
+        by_login: dict[str, list] = {}
         for a in db.list_accounts(conn):
             k = cookie_convert._login_key(a.get("vk_login") or "")
             if not k:
                 continue
-            by_login[k] = None if k in by_login else (a["name"], a.get("profile_id"))
+            by_login.setdefault(k, []).append(
+                (a["name"], a.get("profile_id"), (a.get("vk_password") or "").strip()))
+
+        def resolve(login_key, password):
+            """(name, pid) | None если аккаунт не найден | 'AMBIG' если логин у
+            нескольких и пароль не различил."""
+            cand = by_login.get(login_key)
+            if not cand:
+                return None
+            if len(cand) == 1:
+                return cand[0][0], cand[0][1]
+            if password:                              # логин не уникален → различаем паролем
+                pw = [c for c in cand if c[2] == password.strip()]
+                if len(pw) == 1:
+                    return pw[0][0], pw[0][1]
+            return "AMBIG"
 
         def store(name, pid, cookies, note):
             db.set_cookies(conn, name, json.dumps(cookies, ensure_ascii=False))
@@ -827,26 +858,32 @@ async def api_cookies_load(files: list[UploadFile] = File(...),
                     continue
                 for r in rows:
                     seen += 1
-                    hit = by_login.get(r["login_key"], "MISSING")
-                    if hit == "MISSING":
-                        unmatched.append(r["login"]); continue
+                    hit = resolve(r["login_key"], r.get("password"))
                     if hit is None:
-                        errors.append(f"{r['login']}: логин не уникален — пропущен"); continue
+                        unmatched.append(r["login"]); continue
+                    if hit == "AMBIG":
+                        errors.append(f"{r['login']}: логин у нескольких аккаунтов, пароль не совпал — пропущен"); continue
                     store(hit[0], hit[1], r["cookies"], "импорт куков")
             else:                                    # Netscape cookies.txt → по имени файла
                 seen += 1
                 stem = os.path.splitext(fname)[0].strip()
                 acc = db.get_account(conn, stem) if stem else None
-                name, pid = (acc["name"], acc.get("profile_id")) if acc else (None, None)
-                if not acc and stem:
-                    # имя файла не совпало с аккаунтом — пробуем ЛОГИН из начала имени
-                    # (экспортёры дают «998702679942_N_..._netscape»): берём часть до
-                    # первого «_» и ищем по логину, как в выгрузке одним файлом.
-                    hit = by_login.get(cookie_convert._login_key(stem.split("_", 1)[0]), "MISSING")
-                    if hit not in ("MISSING", None):
-                        name, pid = hit
+                # имя файла = «<логин>_<пароль>_netscape» у экспортёров: берём логин
+                # из начала и пароль из середины, различаем дубли логина паролем.
+                name = pid = None
+                if acc:
+                    name, pid = acc["name"], acc.get("profile_id")
+                elif stem:
+                    login_key = cookie_convert._login_key(stem.split("_", 1)[0])
+                    password = _password_from_stem(stem)
+                    hit = resolve(login_key, password)
+                    if hit is None:
+                        errors.append(f"{stem}: аккаунт не найден (ни по имени, ни по логину)"); continue
+                    if hit == "AMBIG":
+                        errors.append(f"{stem}: логин у нескольких аккаунтов, пароль не совпал — переименуйте файл в имя аккаунта"); continue
+                    name, pid = hit
                 if not name:
-                    errors.append(f"{stem or fname}: не нашёл аккаунт (ни по имени, ни по логину)"); continue
+                    errors.append(f"{stem or fname}: аккаунт не найден"); continue
                 try:
                     cookies = cookie_convert.parse(text)
                 except cookie_convert.CookieConvertError as exc:

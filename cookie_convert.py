@@ -148,12 +148,13 @@ def _login_key(login: str) -> str:
 
 def parse_vktalker(text: str) -> list[dict]:
     """Выгрузка VKTalker (строка на аккаунт, поля через обратный апостроф) → список
-    [{login, login_key, cookies}]. Строку берём как:
+    [{login, login_key, password, cookies}]. Строку берём как:
 
         логин:пароль ` тип:прокси ` user-agent ` имя=значение,имя=значение
 
-    login — часть до первого ':'; куки — ПОСЛЕДНЕЕ поле (в UA и прокси апострофов нет).
-    Строки без remixsid не отбрасываем здесь — это решает вызывающий (может предупредить).
+    login — часть до первого ':', password — после (для различения дублей логина);
+    куки — ПОСЛЕДНЕЕ поле (в UA и прокси апострофов нет). Строки без remixsid здесь
+    не отбрасываем — это решает вызывающий (может предупредить).
     """
     rows = []
     for i, raw in enumerate(text.splitlines(), 1):
@@ -163,11 +164,14 @@ def parse_vktalker(text: str) -> list[dict]:
         fields = line.split("`")
         if len(fields) < 2:
             raise CookieConvertError(f"строка {i}: не формат VKTalker (нет полей через `)")
-        login = fields[0].split(":", 1)[0].strip()
+        cred = fields[0].split(":", 1)
+        login = cred[0].strip()
+        password = cred[1].strip() if len(cred) > 1 else ""
         cookies = from_kv_string(fields[-1])
         if not login or not cookies:
             raise CookieConvertError(f"строка {i}: пустой логин или нет куков")
-        rows.append({"login": login, "login_key": _login_key(login), "cookies": cookies})
+        rows.append({"login": login, "login_key": _login_key(login),
+                     "password": password, "cookies": cookies})
     if not rows:
         raise CookieConvertError("не нашлось ни одной строки с куками")
     return rows
