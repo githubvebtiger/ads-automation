@@ -771,9 +771,6 @@ def fulfill_request(conn, name: str, vk_login: str, vk_password: str,
     """Выдающий вписывает новые креды под заявку: ставит логин/пароль и action='replace',
     снимает заявку. Возвращает 1, если заявка была (и обновлена), иначе 0."""
     now = now or _now()
-    row = conn.execute(
-        "SELECT requested_chat FROM accounts WHERE name=? AND request='requested'",
-        (name,)).fetchone()
     cur = conn.execute(
         "UPDATE accounts SET vk_login=?, vk_password=?, action='replace', "
         "request=NULL, status='fulfilled', updated_at=? WHERE name=? AND request='requested'",
@@ -782,9 +779,7 @@ def fulfill_request(conn, name: str, vk_login: str, vk_password: str,
     if cur.rowcount:
         repl_fulfilled(conn, name, now)
         log_event(conn, name, "fulfilled", "креды выданы", now)
-        if row and (row["requested_chat"] or ""):
-            enqueue_notify(conn, row["requested_chat"],
-                           NOTIFY_FULFILLED.format(name=name), now)
+        # уведомление «взято в работу» намеренно НЕ шлём (по просьбе — лишний шум)
     return cur.rowcount
 
 
@@ -799,10 +794,6 @@ def queue_replacement(conn, name: str, vk_login: str, vk_password: str,
     if not name:
         return False
     now = now or _now()
-    # была ли под этим именем ПЕНДИНГ-заявка — тогда сотруднику полагается «взято в работу»
-    row = conn.execute(
-        "SELECT requested_chat FROM accounts WHERE name=? AND request='requested'",
-        (name,)).fetchone()
     conn.execute("INSERT OR IGNORE INTO accounts (name, updated_at) VALUES (?, ?)", (name, now))
     conn.execute(
         "UPDATE accounts SET vk_login=?, vk_password=?, action='replace', "
@@ -811,8 +802,7 @@ def queue_replacement(conn, name: str, vk_login: str, vk_password: str,
     )
     repl_fulfilled(conn, name, now)
     log_event(conn, name, "fulfilled", "пакетная замена", now)
-    if row and (row["requested_chat"] or ""):     # закрыли заявку пачкой — уведомляем так же
-        enqueue_notify(conn, row["requested_chat"], NOTIFY_FULFILLED.format(name=name), now)
+    # уведомление «взято в работу» намеренно НЕ шлём (по просьбе — лишний шум)
     return True
 
 

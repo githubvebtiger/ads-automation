@@ -46,6 +46,9 @@ def _say(msg: str) -> None:
 # Сколько ждать смену экрана/появление куки (× 500мс). На медленных прокси VK
 # ставит remixsid не сразу — короткое окно даёт ложный 'failed'. ~30с по умолчанию.
 WAIT_ATTEMPTS = int(os.environ.get("VK_LOGIN_WAIT_ATTEMPTS", "60"))
+# Сколько раз (× 500мс) ждать стартовый экран после куков: «Продолжить как»,
+# поле логина/пароля или факт входа. ~10с хватает на загрузку silent_token.
+CONTINUE_WAIT_ATTEMPTS = int(os.environ.get("VK_CONTINUE_WAIT_ATTEMPTS", "20"))
 
 # Сколько проверок подряд текстовый вердикт verify/2fa должен держаться, прежде чем
 # ему верить (× interval_ms). Защита от преждевременного закрытия профиля во время
@@ -1020,16 +1023,34 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = 
 
     shot("01_login_page")
 
-    # «Продолжить как <Имя>» — VK ID предлагает войти под сохранённым аккаунтом
-    # (после подстановки куков). Жмём — вход завершится без ввода логина/пароля.
-    # Дальше экран сам станет «залогинен» или «пароль», это разберёт общий шаг
-    # ожидания ниже, поэтому ввод логина пропускаем.
-    clicked_continue = _click_first(page, CONTINUE_AS_SELECTORS)
-    if clicked_continue:
-        shot("01d_continue_as")
-        _pause(page, 1200, 2200)
+    # Стартовый экран после куков доезжает не сразу (грузится silent_token), поэтому
+    # НЕ проверяем один раз, а ждём: как только увидим «Продолжить как <Имя>» — жмём
+    # (вход завершится без логина/пароля); увидим поле логина/пароля или залогинились
+    # — выходим из ожидания. Без этого ожидания клик по «Продолжить» промахивался,
+    # вход падал в неуспех и профиль закрывался сразу.
+    clicked_continue = False
+    for _ in range(CONTINUE_WAIT_ATTEMPTS):
+        if _logged_in(page, context):
+            shot("already_logged_in")
+            return VkLoginResult.ALREADY
+        if _click_first(page, CONTINUE_AS_SELECTORS):
+            shot("01d_continue_as")
+            clicked_continue = True
+            _pause(page, 1200, 2200)
+            break
+        # появилось поле логина/пароля или иной определимый экран — дальше обычный путь
+        if _login_field_visible(page) or _first_visible(page, PASSWORD_SELECTORS):
+            break
+        body = _body_text(page)
+        if any(w in body for w in FLOOD_MARKERS + CAPTCHA_MARKERS
+               + PASSWORD_LOCKED_MARKERS + AUTH_FORBIDDEN_MARKERS):
+            break
+        page.wait_for_timeout(500)
 
-    if not clicked_continue:
+    # Ввод логина пропускаем, если уже нажали «Продолжить как» ИЛИ на экране сразу
+    # поле пароля (частичные куки): и там, и там логин уже выбран, а лендинг сбил бы
+    # экран. В обоих случаях дальше сразу общий шаг ожидания.
+    if not clicked_continue and not _first_visible(page, PASSWORD_SELECTORS):
         # Прямой вход не показал поле логина (VK сменил app_id / отдал не форму) —
         # откатываемся на лендинг vk.ru и открываем форму обычным путём. Так поломка
         # прямой ссылки не роняет вход целиком.

@@ -371,30 +371,30 @@ def test_reason_saved_to_account_and_replacement(client):
     assert next(i for i in accs if i["name"] == "vk-r")["reason_label"] == bot.reason_label("suspicious")
 
 
-def test_request_enqueues_staff_notification(client):
-    """Новая заявка на сайте кладёт уведомление штату в очередь notifications."""
+def test_request_does_not_enqueue_staff_notification(client):
+    """Новая заявка НЕ шлёт уведомление штату (убрали как лишний шум)."""
     with db.connect() as c:
         db.set_role(c, "777", "issuer")          # штат = он сам (issuer)
     h = _hdr({"id": 777})
     client.post("/api/request", json={"names": "vk-n", "reason": "ban_hook"}, headers=h)
     with db.connect() as c:
         pend = db.take_unsent(c)
-    assert any("777" == n["chat_id"] and "vk-n" in n["text"] for n in pend)
+    assert not any("vk-n" in n["text"] for n in pend)
 
 
-def test_fulfill_and_login_enqueue_requester_notifications(client):
-    """«Взято в работу» (fulfill) и «замена готова» (logged_in) уведомляют заявителя."""
+def test_fulfill_no_notification_but_login_notifies_ready(client):
+    """«Взято в работу» (fulfill) больше НЕ шлём; «замена готова» (logged_in) — шлём."""
     with db.connect() as c:
         db.set_role(c, "777", "issuer")
         db.request_replacement(c, "vk-f", requested_by="@u", requested_chat="555", reason="ban_hook")
-    # выдача → уведомление заявителю (555)
     client.post("/api/fulfill",
                 json={"items": [{"name": "vk-f", "login": "79990000000", "password": "p"}]},
                 headers=_hdr({"id": 777}))
     with db.connect() as c:
         pend = db.take_unsent(c)
-        assert any(n["chat_id"] == "555" and "работу" in n["text"] for n in pend)
-        db.mark_sent(c, [n["id"] for n in pend])          # очистили очередь
+        assert not any("работу" in n["text"] for n in pend)   # «взято в работу» убрано
+        if pend:
+            db.mark_sent(c, [n["id"] for n in pend])
         db.set_status(c, "vk-f", "logged_in")             # успешный вход
         pend2 = db.take_unsent(c)
     assert any(n["chat_id"] == "555" and "готова" in n["text"] for n in pend2)
@@ -467,13 +467,13 @@ def test_done_notified_once_per_replacement(client):
     assert sum(1 for t in texts if "готова" in t) == 1
 
 
-def test_batch_replacement_notifies_requester(client):
-    """Заявку закрыли пакетной вставкой — сотрудник всё равно получает «взято в работу»."""
+def test_batch_replacement_does_not_notify_taken(client):
+    """Пакетная вставка больше НЕ шлёт «взято в работу» (убрали как лишний шум)."""
     with db.connect() as c:
         db.request_replacement(c, "acc-b", requested_by="@u", requested_chat="555", reason="ban_hook")
         db.queue_replacement(c, "acc-b", "+79990000000", "pw")
         texts = [r["text"] for r in c.execute("SELECT text FROM notifications WHERE chat_id='555'")]
-    assert any("работу" in t for t in texts)
+    assert not any("работу" in t for t in texts)
 
 
 def test_user_cannot_hijack_foreign_account(client):
@@ -691,10 +691,8 @@ def test_reason_text_is_trimmed_and_capped(client):
     assert r.status_code == 200
     with db.connect() as c:
         saved = db.get_account(c, "acc-l")["reason"]
-        notif = c.execute("SELECT text FROM notifications").fetchone()
     assert len(saved) <= len("other:") + bot.REASON_TEXT_MAX
-    assert "\n" not in saved
-    assert len(notif["text"]) < 4096          # влезает в лимит Telegram
+    assert "\n" not in saved                   # переносы схлопнуты, длина обрезана
 
 
 def test_status_reasons_collapse_free_text(client):

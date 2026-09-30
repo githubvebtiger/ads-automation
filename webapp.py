@@ -407,7 +407,6 @@ def api_request(body: RequestBody, u: dict = Depends(require("admin", "issuer", 
     ticket = db.new_ticket()        # одна заявка = один id, даже если её подали секунда в секунду
     # для проверки «своей» папки: живые папки тянем ОДНИМ запросом, а не по имени
     live_folders = _live_folders(_names_of(body.names)) if u["role"] == "user" else {}
-    staff = bot._staff_ids()        # до открытия транзакции: _staff_ids сам ходит в БД
     with db.connect() as conn:
         if target:                                  # на конкретного сотрудника
             chat = target
@@ -440,11 +439,7 @@ def api_request(body: RequestBody, u: dict = Depends(require("admin", "issuer", 
                 names_made.append(name)
                 if proxy:
                     db.set_proxy(conn, name, proxy)     # указан явно → подтверждён (guess=0)
-        if names_made:                              # уведомить выдающих/админов через outbox
-            txt = ("🆕 Новая заявка на замену от %s (%s): %s"
-                   % (who, bot.reason_label(reason), ", ".join(names_made)))
-            for cid in staff:
-                db.enqueue_notify(conn, cid, txt)
+        # уведомление «Новая заявка» выдающим намеренно НЕ шлём (по просьбе — лишний шум)
     if not seen:
         raise HTTPException(status_code=400, detail="Не разобрал имена профилей.")
     if foreign and not created:
