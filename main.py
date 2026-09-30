@@ -148,6 +148,19 @@ def login_account(account: dict, verbose: bool = False, profile_id: str | None =
             undetectable.unlock_profile(profile_id)
         except Exception:
             pass
+    # Куки (если загружены на аккаунт) кладём в профиль ПЕРЕД стартом — тогда он
+    # откроется уже залогиненным. Раньше их досылали пачкой при загрузке на сайте,
+    # и 30+ файлов вешали панель; здесь досылка распределяется по очереди входа.
+    _cookies = (account.get("cookies") or "").strip()
+    if _cookies:
+        try:
+            import json as _json
+            parsed = _json.loads(_cookies)
+            if parsed:
+                undetectable.set_cookies(profile_id, parsed)
+                log("→ Куки загружены в профиль (вход без пароля).")
+        except Exception as exc:
+            log(f"→ Не удалось положить куки в профиль: {exc}")
     log("→ Запускаю профиль в Undetectable...")
     t0 = time.perf_counter()
     start_data = undetectable.start_profile(profile_id)

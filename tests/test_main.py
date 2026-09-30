@@ -189,3 +189,29 @@ def test_login_no_unlock_when_not_close_after(monkeypatch):
     main.login_account({"name": "vk-1", "vk_login": "+1", "vk_password": "p"},
                        profile_id="PID", close_after=False)
     assert ev == []                         # интерактивный режим блокировку не трогает
+
+
+def test_login_injects_cookies_before_start(monkeypatch):
+    """Куки из аккаунта кладутся в профиль ПЕРЕД стартом (вход без пароля),
+    и именно до start_profile."""
+    import json as _json
+    ev = []
+    _patch_login(monkeypatch, [])
+    monkeypatch.setattr(main.undetectable, "set_cookies",
+                        lambda pid, cookies: ev.append(("cookies", len(cookies))))
+    monkeypatch.setattr(main.undetectable, "start_profile",
+                        lambda pid: ev.append(("start", pid)) or {})
+    acc = {"name": "vk-1", "vk_login": "+1", "vk_password": "p",
+           "cookies": _json.dumps([{"name": "remixsid", "value": "x"}])}
+    main.login_account(acc, profile_id="PID", close_after=True)
+    assert ("cookies", 1) in ev
+    assert ev.index(("cookies", 1)) < ev.index(("start", "PID"))   # до старта
+
+
+def test_login_no_cookies_no_set(monkeypatch):
+    ev = []
+    _patch_login(monkeypatch, [])
+    monkeypatch.setattr(main.undetectable, "set_cookies", lambda pid, cookies: ev.append("set"))
+    main.login_account({"name": "vk-1", "vk_login": "+1", "vk_password": "p"},
+                       profile_id="PID", close_after=True)
+    assert ev == []

@@ -773,24 +773,6 @@ def _password_from_stem(stem: str) -> str:
     return s[i + 1:].strip() if i >= 0 else ""
 
 
-def _push_cookies_to_profiles(pairs) -> int:
-    """pairs: [(profile_id, cookies_list)]. Досылает куки в уже созданные профили
-    через Undetectable update. Вызывать ТОЛЬКО вне транзакции БД (сетевой вызов
-    держал бы блокировку SQLite). best-effort; возвращает число применённых.
-    Без этого куки, загруженные на аккаунт с готовым профилем, не попадали бы в
-    сам профиль до его пересоздания («Заменить»)."""
-    pushed = 0
-    for pid, cookies in pairs:
-        if not pid or not cookies:
-            continue
-        try:
-            undetectable.set_cookies(str(pid), cookies)
-            pushed += 1
-        except Exception:
-            pass
-    return pushed
-
-
 @app.post("/api/cookies/load")
 async def api_cookies_load(files: list[UploadFile] = File(...),
                            u: dict = Depends(require("admin", "issuer"))):
@@ -798,10 +780,11 @@ async def api_cookies_load(files: list[UploadFile] = File(...),
       * есть обратный апостроф (`) → выгрузка «строка на аккаунт», сопоставляем
         ПО ЛОГИНУ (телефон/почта);
       * иначе → Netscape cookies.txt, аккаунт берём из ИМЕНИ ФАЙЛА.
-    Куки кладём на аккаунт и сразу дошлём в живой профиль (если он создан).
-    Отчёт: сохранено, не найдено по логину, без remixsid, применено к профилям."""
+    Куки только ПИШЕМ в базу — в профиль они попадут при входе (login_account
+    кладёт их перед стартом). Раньше их досылали по сети прямо здесь, и 30+ файлов
+    вешали панель. Отчёт: сохранено, не найдено по логину, без remixsid."""
     import cookie_convert
-    saved, unmatched, no_auth, errors, push = [], [], [], [], []
+    saved, unmatched, no_auth, errors = [], [], [], []
     seen = 0
     who = u.get("username") or u["chat_id"]
     with db.connect() as conn:
@@ -833,8 +816,6 @@ async def api_cookies_load(files: list[UploadFile] = File(...),
             db.set_cookies(conn, name, json.dumps(cookies, ensure_ascii=False))
             db.log_event(conn, name, "cookies", f"{note} ({len(cookies)} шт) — {who}")
             saved.append(name)
-            if pid:
-                push.append((pid, cookies))
             if not cookie_convert.has_auth_cookie(cookies):
                 no_auth.append(name)
 
@@ -884,9 +865,8 @@ async def api_cookies_load(files: list[UploadFile] = File(...),
                 except cookie_convert.CookieConvertError as exc:
                     errors.append(f"{stem}: {exc}"); continue
                 store(name, pid, cookies, "загружены куки")
-    pushed = _push_cookies_to_profiles(push)         # ВНЕ транзакции — сеть
     return {"ok": True, "seen": seen, "saved": saved, "unmatched": unmatched,
-            "no_auth": no_auth, "errors": errors, "pushed": pushed}
+            "no_auth": no_auth, "errors": errors}
 
 
 class CookiesSetBody(BaseModel):
@@ -902,12 +882,9 @@ def api_cookies_set(body: CookiesSetBody, u: dict = Depends(require("admin", "is
     import cookie_convert
     name = (body.name or "").strip()
     text = (body.text or "").strip()
-    cookies, pid = None, None
     with db.connect() as conn:
-        acc = db.get_account(conn, name)
-        if not acc:
+        if not db.get_account(conn, name):
             raise HTTPException(status_code=404, detail="Нет такого аккаунта")
-        pid = acc.get("profile_id")
         if not text:
             db.set_cookies(conn, name, None)
             db.log_event(conn, name, "cookies", f"куки сняты — {u.get('username') or u['chat_id']}")
@@ -919,9 +896,8 @@ def api_cookies_set(body: CookiesSetBody, u: dict = Depends(require("admin", "is
         db.set_cookies(conn, name, json.dumps(cookies, ensure_ascii=False))
         db.log_event(conn, name, "cookies",
                      f"загружены куки ({len(cookies)} шт) — {u.get('username') or u['chat_id']}")
-    # сеть — вне транзакции: дошлём куки в живой профиль, если он уже создан
-    pushed = _push_cookies_to_profiles([(pid, cookies)]) if pid else 0
-    return {"ok": True, "count": len(cookies), "pushed": bool(pushed),
+    # в профиль куки попадут при входе (login_account кладёт их перед стартом)
+    return {"ok": True, "count": len(cookies),
             "has_auth": cookie_convert.has_auth_cookie(cookies)}
 
 
