@@ -119,6 +119,15 @@ ENTRY_SELECTORS = [
     'button:has-text("Log in")',
     'a:has-text("Log in")',
 ]
+# «Продолжить как <Имя>» — VK ID предлагает войти под сохранённым аккаунтом (после
+# подстановки куков). Ищем именно «...как» / «Continue as», а НЕ голое «Продолжить»
+# (оно же — кнопка на экране пароля). «Войти в другой аккаунт» не трогаем.
+CONTINUE_AS_SELECTORS = [
+    'button:has-text("Продолжить как")',
+    '[role="button"]:has-text("Продолжить как")',
+    'button:has-text("Continue as")',
+    '[role="button"]:has-text("Continue as")',
+]
 # Вкладка/радио «Email or login» — нужна, если логинимся почтой, а не телефоном.
 EMAIL_TAB_SELECTORS = [
     'button:has-text("Email")',
@@ -1011,35 +1020,45 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = 
 
     shot("01_login_page")
 
-    # Прямой вход не показал поле логина (VK сменил app_id / отдал не форму) —
-    # откатываемся на лендинг vk.ru и открываем форму обычным путём. Так поломка
-    # прямой ссылки не роняет вход целиком.
-    if entry and not _login_field_visible(page):
-        _goto_home(page, VK_HOME_URL)
-        _pause(page, 1500, 2500)
-        shot("01a_fallback_landing")
+    # «Продолжить как <Имя>» — VK ID предлагает войти под сохранённым аккаунтом
+    # (после подстановки куков). Жмём — вход завершится без ввода логина/пароля.
+    # Дальше экран сам станет «залогинен» или «пароль», это разберёт общий шаг
+    # ожидания ниже, поэтому ввод логина пропускаем.
+    clicked_continue = _click_first(page, CONTINUE_AS_SELECTORS)
+    if clicked_continue:
+        shot("01d_continue_as")
+        _pause(page, 1200, 2200)
 
-    # Шаг 0 — лендинг показывает QR-вход. Раскрываем форму логина:
-    # дождаться кнопки «другой способ», пробивающе кликнуть, дождаться поля логина.
-    if not _login_field_visible(page):
-        opened = _open_signin_form(page)   # жмёт, пока не появится поле логина
-        shot("01b_login_form")
-        if not opened:
-            # Форма так и не открылась — дальше пришлось бы «вслепую» закрыть профиль.
-            # Отдельный дамп: видно, что было на стартовом экране и по чему не попали.
-            shot("01c_no_signin_form")
+    if not clicked_continue:
+        # Прямой вход не показал поле логина (VK сменил app_id / отдал не форму) —
+        # откатываемся на лендинг vk.ru и открываем форму обычным путём. Так поломка
+        # прямой ссылки не роняет вход целиком.
+        if entry and not _login_field_visible(page):
+            _goto_home(page, VK_HOME_URL)
+            _pause(page, 1500, 2500)
+            shot("01a_fallback_landing")
 
-    # Если логинимся почтой — переключаемся на вкладку Email.
-    if "@" in vk_login:
-        _click_first(page, EMAIL_TAB_SELECTORS)
-        _pause(page, 400, 900)
+        # Шаг 0 — лендинг показывает QR-вход. Раскрываем форму логина:
+        # дождаться кнопки «другой способ», пробивающе кликнуть, дождаться поля логина.
+        if not _login_field_visible(page):
+            opened = _open_signin_form(page)   # жмёт, пока не появится поле логина
+            shot("01b_login_form")
+            if not opened:
+                # Форма так и не открылась — дальше пришлось бы «вслепую» закрыть профиль.
+                # Отдельный дамп: видно, что было на стартовом экране и по чему не попали.
+                shot("01c_no_signin_form")
 
-    # Шаг 1 — логин (почта/телефон).
-    if not _fill_first(page, LOGIN_SELECTORS, vk_login):
-        shot("02_no_login_field")
-        return VkLoginResult.FAILED
-    _click_first(page, SUBMIT_SELECTORS)
-    _pause(page, 1000, 1800)
+        # Если логинимся почтой — переключаемся на вкладку Email.
+        if "@" in vk_login:
+            _click_first(page, EMAIL_TAB_SELECTORS)
+            _pause(page, 400, 900)
+
+        # Шаг 1 — логин (почта/телефон).
+        if not _fill_first(page, LOGIN_SELECTORS, vk_login):
+            shot("02_no_login_field")
+            return VkLoginResult.FAILED
+        _click_first(page, SUBMIT_SELECTORS)
+        _pause(page, 1000, 1800)
 
     # Шаг 2 — ждём появления следующего экрана (медленный прокси = долгий спиннер).
     step = _wait_for_next_step(page, context)

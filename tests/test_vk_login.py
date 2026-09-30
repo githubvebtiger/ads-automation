@@ -973,3 +973,20 @@ def test_auth_forbidden_beats_visible_password_field():
     page = FakePage(visible={'input[name="password"]'},
                     body="вам запрещена авторизация через vk id")
     assert v._wait_for_next_step(page, ctx_anon()) == "auth_forbidden"
+
+
+# --- экран «Продолжить как <Имя>» (после куков) --------------------------------
+
+def test_continue_as_selector_clicked():
+    """Кнопку «Продолжить как …» надо нажать; голое «Продолжить» (кнопка пароля)
+    сюда не попадает."""
+    page = FakePage(visible={'button:has-text("Продолжить как")'})
+    assert v._click_first(page, v.CONTINUE_AS_SELECTORS) is True
+    assert page._els['button:has-text("Продолжить как")'].clicked is True
+
+
+def test_continue_as_ignores_plain_continue():
+    # на экране пароля есть «Продолжить» (SUBMIT), но НЕ «Продолжить как» —
+    # continue-as не должен срабатывать
+    page = FakePage(visible={'button:has-text("Продолжить")'})
+    assert v._click_first(page, v.CONTINUE_AS_SELECTORS) is False
