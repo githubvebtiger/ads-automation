@@ -962,6 +962,19 @@ def test_logged_in_still_true_by_cookie():
     assert v._logged_in(page, ctx_logged_in()) is True
 
 
+# --- быстрый путь по кукам на ленту vk.ru/feed ---------------------------------
+
+def test_on_feed_true_on_feed_url():
+    assert v._on_feed(UrlPage("https://vk.ru/feed")) is True
+    assert v._on_feed(UrlPage("https://vk.com/feed")) is True
+
+
+def test_on_feed_false_when_bounced_to_login():
+    # кука протухла → VK увёл на вход, /feed пропал из URL
+    assert v._on_feed(UrlPage("https://id.vk.ru/auth?app_id=7497650")) is False
+    assert v._on_feed(UrlPage("https://vk.ru/login")) is False
+
+
 # --- запрет входа через VK ID -------------------------------------------------
 
 def test_auth_forbidden_detected():

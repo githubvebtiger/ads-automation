@@ -65,6 +65,12 @@ VERIFY_WAIT_MS = int(os.environ.get("VK_VERIFY_WAIT_MS", "45000"))
 # VK_HOME_URL (напр. обратно на https://vk.com/).
 VK_HOME_URL = os.environ.get("VK_HOME_URL", "https://vk.ru/")
 
+# Лента VK. Быстрый путь по кукам: если в профиль залиты сессионные куки, открываем
+# СРАЗУ ленту (а не VK ID) — валидная кука пускает на сам сайт, и профиль оказывается
+# на vk.ru/feed, а не на панели id.vk.ru/account. Кука протухла → VK уводит на вход,
+# это видно (поля логина/нет /feed в URL) и мы откатываемся на обычный поток VK ID.
+VK_FEED_URL = os.environ.get("VK_FEED_URL", "https://vk.ru/feed")
+
 # Прямой вход через VK ID: страница id.vk.ru/auth сразу показывает форму логина
 # (телефон/почта), минуя лендинг vk.ru и клик «Войти» — самый ненадёжный шаг
 # (VK порой не реагирует на первый клик). uuid — одноразовый: подставляем СВЕЖИЙ
@@ -407,6 +413,19 @@ def _on_account_page(page) -> bool:
 def _logged_in(page, context) -> bool:
     """Признак успешного входа: кука remixsid ИЛИ мы уже в кабинете VK ID."""
     return _has_auth_cookie(context) or _on_account_page(page)
+
+
+# Адрес ленты VK (vk.ru/feed): сюда попадаем ТОЛЬКО залогиненными. Если кука протухла,
+# VK уводит на вход и /feed из URL пропадает — значит быстрый путь не сработал.
+FEED_URL_MARKERS = ("vk.ru/feed", "vk.com/feed")
+
+
+def _on_feed(page) -> bool:
+    try:
+        url = (page.url or "").lower()
+    except Exception:
+        return False
+    return any(m in url for m in FEED_URL_MARKERS)
 
 
 def _body_text(page) -> str:
@@ -1017,6 +1036,22 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = 
     # Сборщик сообщений капчи ставим СРАЗУ и на все будущие документы: VK
     # перезагружает страницу, и слушатель, поставленный по факту капчи, пропадал.
     _watch_captcha_messages(page, context)
+    # Быстрый путь по кукам: сессионные куки уже в профиле (remixsid в контексте) →
+    # открываем СРАЗУ ленту vk.ru/feed и проверяем вход. Валидная кука пускает на сам
+    # сайт (профиль остаётся на /feed, где его и ждёт человек, а не на панели VK ID).
+    # Кука протухла → VK уводит на вход: /feed пропадает из URL или всплывает поле
+    # логина — тогда молча откатываемся на обычный поток VK ID ниже.
+    if _has_auth_cookie(context):
+        try:
+            _goto_home(page, VK_FEED_URL)
+            _pause(page, 1500, 2500)
+        except Exception:
+            pass
+        if _on_feed(page) and _has_auth_cookie(context) and not _login_field_visible(page):
+            shot("already_logged_in")
+            return VkLoginResult.ALREADY
+        shot("00_feed_miss")   # куки не прошли — дальше обычный поток VK ID
+
     # Прямой вход: id.vk.ru/auth сразу отдаёт форму логина, минуя лендинг и клик
     # «Войти». Если выключен (VK_AUTH_URL="") — сразу идём на лендинг.
     entry = _auth_entry_url()
