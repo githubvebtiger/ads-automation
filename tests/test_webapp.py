@@ -1824,6 +1824,24 @@ def test_cookies_load_duplicate_login_resolved_by_password(client):
     assert r["saved"] == ["1.1.4 Илья Б"] and not r["errors"]
 
 
+def test_cookies_load_same_login_password_writes_to_all_copies(client):
+    """Один VK-аккаунт заведён в двух пачках (одинаковые логин+пароль) → куки
+    пишутся в ОБЕ копии, без ошибки и без переименования файла."""
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+        db.request_replacement(c, "4.4.3 Никита Е")
+        db.request_replacement(c, "4.8.3 Никита А")
+        c.execute("UPDATE accounts SET vk_login=?, vk_password=? WHERE name=?",
+                  ("+601116592660", "BJ$_356c#nD2pR4", "4.4.3 Никита Е"))
+        c.execute("UPDATE accounts SET vk_login=?, vk_password=? WHERE name=?",
+                  ("+601116592660", "BJ$_356c#nD2pR4", "4.8.3 Никита А"))
+    files = [("files", ("601116592660_BJ$_356c#nD2pR4_netscape.txt",
+                        _NETSCAPE_OK.encode(), "text/plain"))]
+    r = client.post("/api/cookies/load", files=files, headers=_hdr({"id": 555})).json()
+    assert sorted(r["saved"]) == ["4.4.3 Никита Е", "4.8.3 Никита А"]
+    assert not r["errors"]
+
+
 def test_cookies_load_duplicate_login_ambiguous_reported(client):
     """Логин у двух, пароль не различил → честная ошибка, а не «не нашёл»."""
     with db.connect() as c:

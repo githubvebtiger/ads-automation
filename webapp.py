@@ -799,17 +799,23 @@ async def api_cookies_load(files: list[UploadFile] = File(...),
                 (a["name"], a.get("profile_id"), (a.get("vk_password") or "").strip()))
 
         def resolve(login_key, password):
-            """(name, pid) | None если аккаунт не найден | 'AMBIG' если логин у
-            нескольких и пароль не различил."""
+            """Список [(name, pid), ...] кому писать куки | None если аккаунт не найден
+            | 'AMBIG' если логин у нескольких и пароль не совпал ни с кем.
+
+            Один VK-логин бывает заведён в НЕСКОЛЬКИХ пачках (одинаковые логин+пароль,
+            разные имена) — это один и тот же VK-аккаунт, и куки валидны для всех копий.
+            Поэтому при неуникальном логине пишем во ВСЕ копии, чей пароль совпал с
+            паролем из файла (а не требуем переименовывать файл). Если пароль не совпал
+            ни с одной копией — это реальный конфликт, оставляем 'AMBIG'."""
             cand = by_login.get(login_key)
             if not cand:
                 return None
             if len(cand) == 1:
-                return cand[0][0], cand[0][1]
-            if password:                              # логин не уникален → различаем паролем
+                return [(cand[0][0], cand[0][1])]
+            if password:                              # логин не уникален → берём всех по паролю
                 pw = [c for c in cand if c[2] == password.strip()]
-                if len(pw) == 1:
-                    return pw[0][0], pw[0][1]
+                if pw:
+                    return [(c[0], c[1]) for c in pw]
             return "AMBIG"
 
         def store(name, pid, cookies, note):
@@ -839,16 +845,17 @@ async def api_cookies_load(files: list[UploadFile] = File(...),
                         unmatched.append(r["login"]); continue
                     if hit == "AMBIG":
                         errors.append(f"{r['login']}: логин у нескольких аккаунтов, пароль не совпал — пропущен"); continue
-                    store(hit[0], hit[1], r["cookies"], "импорт куков")
+                    for nm, pid in hit:                # один VK-логин в нескольких пачках — пишем во все
+                        store(nm, pid, r["cookies"], "импорт куков")
             else:                                    # Netscape cookies.txt → по имени файла
                 seen += 1
                 stem = os.path.splitext(fname)[0].strip()
                 acc = db.get_account(conn, stem) if stem else None
                 # имя файла = «<логин>_<пароль>_netscape» у экспортёров: берём логин
                 # из начала и пароль из середины, различаем дубли логина паролем.
-                name = pid = None
+                targets = None
                 if acc:
-                    name, pid = acc["name"], acc.get("profile_id")
+                    targets = [(acc["name"], acc.get("profile_id"))]
                 elif stem:
                     login_key = cookie_convert._login_key(stem.split("_", 1)[0])
                     password = _password_from_stem(stem)
@@ -857,14 +864,15 @@ async def api_cookies_load(files: list[UploadFile] = File(...),
                         errors.append(f"{stem}: аккаунт не найден (ни по имени, ни по логину)"); continue
                     if hit == "AMBIG":
                         errors.append(f"{stem}: логин у нескольких аккаунтов, пароль не совпал — переименуйте файл в имя аккаунта"); continue
-                    name, pid = hit
-                if not name:
+                    targets = hit                     # один VK-логин в нескольких пачках — все копии
+                if not targets:
                     errors.append(f"{stem or fname}: аккаунт не найден"); continue
                 try:
                     cookies = cookie_convert.parse(text)
                 except cookie_convert.CookieConvertError as exc:
                     errors.append(f"{stem}: {exc}"); continue
-                store(name, pid, cookies, "загружены куки")
+                for nm, pid in targets:
+                    store(nm, pid, cookies, "загружены куки")
     return {"ok": True, "seen": seen, "saved": saved, "unmatched": unmatched,
             "no_auth": no_auth, "errors": errors}
 

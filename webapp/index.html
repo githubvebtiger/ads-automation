@@ -1281,7 +1281,7 @@ async function loadCookies(o, files){
     d=await r.json();
   }catch(e){ res.innerHTML='<span style="color:#c23b3b">'+esc(e.message)+'</span>'; return; }
   const okN=d.saved.length-(d.no_auth||[]).length;
-  res.innerHTML='<div style="font-weight:600;color:'+(d.saved.length?"#2f7d4d":"var(--muted)")+'">Загружено куки: '+d.saved.length+' из '+d.seen+'</div>'+
+  res.innerHTML='<div style="font-weight:600;color:'+(d.saved.length?"#2f7d4d":"var(--muted)")+'">Загружено куки · аккаунтов: '+d.saved.length+', файлов: '+d.seen+'</div>'+
     '<div style="font-size:12px;color:var(--muted);margin-top:2px">Куки применятся к профилю при следующем входе (он запустится автоматически).</div>'+
     (okN>0?'<div style="margin-top:6px;color:#2f7d4d">✓ Войдут по кукам (без пароля): '+okN+'</div>':"")+
     ((d.no_auth||[]).length?'<div style="margin-top:6px;color:#b7671a">⚠ Нет куки сессии (remixsid) — эти НЕ войдут по кукам, пойдут на вход по паролю (возможна капча): '+d.no_auth.length+'<br><span style="color:var(--muted)">'+d.no_auth.slice(0,20).map(esc).join(", ")+(d.no_auth.length>20?" …":"")+'</span></div>':"")+
