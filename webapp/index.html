@@ -82,6 +82,7 @@ const tg = window.Telegram && window.Telegram.WebApp;
 let ME=null, SECTION="employees", ACC=[], PERSON=null;
 const PXCACHE={};   // имя аккаунта → прокси с профиля (чтобы не мигало «проверяю…» при перерисовке)
 let EMPQ="", ITAB="all", IQ="", SELTICKET="";          // выбранная заявка (тикет)
+let _detScroll=0;   // позиция скролла списка аккаунтов — чтобы не прыгало наверх при перерисовке
 let ACCTAB="all", ACCQ="", ASEL=new Set();
 let CACHE={accounts:null, at:0}, ROSTER=null, POLL=null;
 const ROLE_NAME={admin:"Админ", issuer:"Выдающий", user:"Сотрудник"};
@@ -343,7 +344,7 @@ function openEmpPicker(list, anchor){
         (open?'<span style="min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:#fdf3e3;color:#a86a12;font-size:11px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;flex:none">'+open+'</span>'
             :'<span style="width:7px;height:7px;border-radius:50%;background:#cfe9d8;flex:none"></span>')+'</div>'; }).join("")
       :'<div class="empty" style="padding:20px 14px">Никого не найдено.</div>';
-    pop.querySelectorAll("[data-emp]").forEach(e=>e.onclick=()=>{ PERSON=e.dataset.emp; ITAB="all"; IQ=""; SELTICKET=""; close(); drawEmpScreen(list); });
+    pop.querySelectorAll("[data-emp]").forEach(e=>e.onclick=()=>{ PERSON=e.dataset.emp; ITAB="all"; IQ=""; SELTICKET=""; _detScroll=0; close(); drawEmpScreen(list); });
   };
   pop.innerHTML='<div style="flex:none;padding:9px 10px;border-bottom:1px solid var(--line2)">'+searchField("empq",EMPQ,"поиск сотрудника","","width:100%;padding:8px 12px 8px 31px")+'</div>'+
     '<div id="eplist" style="flex:1;overflow-y:auto;padding:4px"></div>';
@@ -430,9 +431,9 @@ function drawDetBody(p,tickets){
   // причина замены — на уровне ЗАЯВКИ (одна на пачку), а не в каждой строке
   const rlab=(items.find(a=>a.reason_label)||{}).reason_label||"";
   const rbanner=rlab?'<div style="flex:none;display:flex;align-items:center;gap:10px;padding:9px 24px;border-bottom:1px solid var(--line);background:var(--soft);font-size:12px;color:var(--muted)">'+reasonChip(rlab)+'<span>причина замены · вся заявка</span></div>':'';
-  box.innerHTML=chips+toolbar+rbanner+'<div style="flex:1;overflow-y:auto">'+headRow+(vis.length?body:'<div class="empty">Нет аккаунтов по этому фильтру.</div>')+'</div>';
-  box.querySelectorAll("[data-tk]").forEach(e=>e.onclick=()=>{ SELTICKET=e.dataset.tk; ITAB="all"; IQ=""; drawDetBody(p,tickets); });
-  box.querySelectorAll("[data-itab]").forEach(e=>e.onclick=()=>{ ITAB=e.dataset.itab; drawDetBody(p,tickets); });
+  box.innerHTML=chips+toolbar+rbanner+'<div id="detscroll" style="flex:1;overflow-y:auto">'+headRow+(vis.length?body:'<div class="empty">Нет аккаунтов по этому фильтру.</div>')+'</div>';
+  box.querySelectorAll("[data-tk]").forEach(e=>e.onclick=()=>{ SELTICKET=e.dataset.tk; ITAB="all"; IQ=""; _detScroll=0; drawDetBody(p,tickets); });
+  box.querySelectorAll("[data-itab]").forEach(e=>e.onclick=()=>{ ITAB=e.dataset.itab; _detScroll=0; drawDetBody(p,tickets); });
   const iqi=box.querySelector("#iq"); iqi.oninput=()=>{ IQ=iqi.value; const s=iqi.selectionStart; drawDetBody(p,tickets); const ni=document.getElementById("iq"); if(ni){ ni.focus(); ni.setSelectionRange(s,s); } };
   box.querySelector("#giveAll").onclick=()=>{ const sel=selectedNames(box);
     const its=gatherCreds(box, sel.size?sel:null);
@@ -486,6 +487,10 @@ function drawDetBody(p,tickets){
   wireDetRows(box);
   wireDrafts(box);
   restoreDet(box, snap);              // вернули набранное/отмеченное после перерисовки
+  // вернули позицию скролла (иначе действие в строке перематывало список наверх) и
+  // держим её свежей: запоминаем прокрутку, чтобы следующая перерисовка не прыгала
+  const sc=box.querySelector("#detscroll");
+  if(sc){ sc.scrollTop=_detScroll; sc.addEventListener("scroll",()=>{ _detScroll=sc.scrollTop; }); }
   updateGiveBtn(box, waitN); syncSelAll();
   loadDetStatus(vis, box);
 }
