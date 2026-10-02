@@ -338,6 +338,41 @@ def test_delete_by_name_confirm_deletes(monkeypatch):
     assert called == ["A"]
 
 
+def test_delete_profile_unlocks_and_retries_when_locked(monkeypatch):
+    """Залоченный профиль: delete падает 'Profile is locked' → гасим браузер,
+    снимаем облачный замок и повторяем удаление."""
+    calls = []
+    state = {"n": 0}
+
+    def fake_get(path, params=None):
+        if path.startswith("/profile/delete/"):
+            state["n"] += 1
+            calls.append("delete")
+            if state["n"] == 1:
+                raise u.UndetectableError(
+                    "Undetectable вернул ошибку на /profile/delete/X: Profile is locked")
+            return {"status": "success", "data": {}}
+        return {"status": "success", "data": {}}
+
+    monkeypatch.setattr(u, "_get", fake_get)
+    monkeypatch.setattr(u, "stop_profile", lambda pid: calls.append("stop"))
+    monkeypatch.setattr(u, "unlock_profile", lambda pid: calls.append("unlock"))
+    monkeypatch.setattr(u.time, "sleep", lambda s: None)
+    u.delete_profile("X")
+    assert calls == ["delete", "stop", "unlock", "delete"]
+
+
+def test_delete_profile_reraises_non_lock_error(monkeypatch):
+    """Не-замок (напр. 'not found') не ретраим — пробрасываем как есть."""
+    monkeypatch.setattr(u, "_get",
+                        lambda path, params=None: (_ for _ in ()).throw(
+                            u.UndetectableError("profile not found")))
+    monkeypatch.setattr(u, "stop_profile", lambda pid: None)
+    monkeypatch.setattr(u, "unlock_profile", lambda pid: None)
+    with pytest.raises(u.UndetectableError):
+        u.delete_profile("X")
+
+
 # --- cdp_endpoint --------------------------------------------------------------
 
 def test_cdp_endpoint_prefers_debug_port():

@@ -11,6 +11,7 @@
 
 import os
 import re
+import time
 
 import requests
 
@@ -368,8 +369,28 @@ def to_local(profile_ids: list[str]) -> dict:
 
 
 def delete_profile(profile_id: str) -> None:
-    """Удаляет профиль безвозвратно по его ID."""
-    _get(f"/profile/delete/{profile_id}")
+    """Удаляет профиль безвозвратно по его ID.
+
+    Профиль может быть «залочен» (открыт или висит красный облачный замок) — тогда
+    антик отвечает 'Profile is locked' и удаление падает. В этом случае гасим браузер
+    и снимаем блокировку, затем повторяем удаление (несколько попыток, замок порой
+    снимается не сразу). Так ручная/фоновая чистка не спотыкается на открытых профилях."""
+    for attempt in range(3):
+        try:
+            _get(f"/profile/delete/{profile_id}")
+            return
+        except UndetectableError as exc:
+            if "is locked" not in str(exc).lower() or attempt == 2:
+                raise
+        try:                                   # залочен — погасить браузер…
+            stop_profile(profile_id)
+        except Exception:
+            pass
+        try:                                   # …и снять облачный замок, потом повторить
+            unlock_profile(profile_id)
+        except Exception:
+            pass
+        time.sleep(2)
 
 
 def delete_profile_by_name(name: str, confirm: bool = False) -> str:
