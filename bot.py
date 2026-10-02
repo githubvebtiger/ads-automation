@@ -13,6 +13,7 @@
 """
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -119,6 +120,7 @@ LOGIN_TICK = int(os.environ.get("VK_LOGIN_TICK", "10"))
 RETRY_INTERVAL = int(os.environ.get("VK_RETRY_INTERVAL", "600"))         # авто-ретрай failed/flood
 SWEEP_INTERVAL = int(os.environ.get("VK_SWEEP_INTERVAL", "600"))         # метёлка зависших профилей (0=выкл)
 NOTIFY_INTERVAL = int(os.environ.get("VK_NOTIFY_INTERVAL", "20"))        # разгребание очереди уведомлений
+ORPHAN_INTERVAL = int(os.environ.get("VK_ORPHAN_INTERVAL", "21600"))     # сверка осколков (профиль удалён в антике), 6ч (0=выкл)
 NOTIFY_KEEP_DAYS = int(os.environ.get("VK_NOTIFY_KEEP_DAYS", "14"))      # сколько дней держим отправленные
 # Публичный HTTPS-адрес Mini App (из Cloudflare Tunnel). Пусто = веб-интерфейс выключен.
 WEBAPP_URL = os.environ.get("VK_WEBAPP_URL", "").strip()
@@ -1981,6 +1983,65 @@ async def _job_sweep(context):
         log.exception("job sweep (purge notifications) error")
 
 
+# Доля осколков, выше которой вердикт считаем подозрительным: вероятно, /list отдал
+# неполный список (а не полмира разом осиротело) — тогда НЕ метим и не пингуем.
+ORPHAN_SUSPICIOUS_FRACTION = float(os.environ.get("VK_ORPHAN_SUSPICIOUS_FRACTION", "0.25"))
+
+ORPHAN_SETTING_KEY = "orphan_names"      # последний список осколков (JSON), чтобы не пинговать повторно
+
+
+def _orphan_scan():
+    """Сверяет БД с антиком и находит осколки (профиль удалён, строка осталась).
+    Возвращает (все_осколки, новые_осколки) или None, если сверку делать нельзя
+    (антик пуст/недоступен или подозрительно много осколков — вероятно неполный /list).
+
+    Сеть (/list) ДО транзакции БД — внутри `with db.connect()` только чтение и одна
+    запись настройки, без сетевых вызовов (иначе держали бы единственный слот
+    писателя SQLite во время сети и роняли панель)."""
+    import undetectable
+    try:
+        profiles = undetectable.list_profiles()
+    except Exception:
+        log.warning("сверка осколков: /list недоступен — пропускаю")
+        return None
+    if not profiles:
+        return None
+    with db.connect() as conn:
+        accounts = db.list_accounts(conn)
+        orphans = set(worker.find_orphans(accounts, profiles))
+        if accounts and len(orphans) > len(accounts) * ORPHAN_SUSPICIOUS_FRACTION:
+            log.warning("сверка осколков: подозрительно много (%d из %d) — /list, видимо, "
+                        "неполный, не метим", len(orphans), len(accounts))
+            return None
+        prev = set(json.loads(db.get_setting(conn, ORPHAN_SETTING_KEY, "[]") or "[]"))
+        db.set_setting(conn, ORPHAN_SETTING_KEY,
+                       json.dumps(sorted(orphans), ensure_ascii=False), by="orphan-scan")
+    return orphans, (orphans - prev)
+
+
+async def _job_orphan(context):
+    """Периодическая сверка: профиль удалён в антике, а строка в БД осталась.
+    Не удаляем ничего автоматически — помечаем (список в настройках) и пингуем
+    админа о НОВЫХ осколках, чтобы он решил и убрал их через панель/cleanup."""
+    try:
+        res = await asyncio.to_thread(_orphan_scan)
+    except Exception:
+        log.exception("job orphan scan error")
+        return
+    if not res:
+        return
+    orphans, new = res
+    if orphans:
+        log.info("сверка осколков: всего %d, новых %d", len(orphans), len(new))
+    if new:
+        names = sorted(new)
+        await _notify(context, _admin_all(),
+                      "⚠ Профиль удалён в антике, но строка осталась в базе (осколки): "
+                      + ", ".join(names[:30]) + (" …" if len(names) > 30 else "")
+                      + "\nВходить по ним нельзя. Проверь и убери через панель или "
+                      "cleanup_accounts.py.")
+
+
 _LOCK_SOCKET = None
 
 
@@ -2058,6 +2119,8 @@ def main() -> None:
         app.job_queue.run_repeating(_job_notify, interval=NOTIFY_INTERVAL, first=15)
         if SWEEP_INTERVAL > 0:
             app.job_queue.run_repeating(_job_sweep, interval=SWEEP_INTERVAL, first=SWEEP_INTERVAL)
+        if ORPHAN_INTERVAL > 0:
+            app.job_queue.run_repeating(_job_orphan, interval=ORPHAN_INTERVAL, first=120)
         try:
             with db.connect() as conn:
                 sched = login_schedule.load(conn)
@@ -2066,8 +2129,8 @@ def main() -> None:
                 plan += ", окно %s-%s МСК" % (sched["window_from"], sched["window_to"])
         except Exception:
             plan = "логин: настройки не прочитались, умолчания"
-        log.info("Воркер: пересоздание %ss, %s, авто-ретрай %ss, метёлка %ss",
-                 RECREATE_INTERVAL, plan, RETRY_INTERVAL, SWEEP_INTERVAL or 0)
+        log.info("Воркер: пересоздание %ss, %s, авто-ретрай %ss, метёлка %ss, сверка осколков %ss",
+                 RECREATE_INTERVAL, plan, RETRY_INTERVAL, SWEEP_INTERVAL or 0, ORPHAN_INTERVAL or 0)
     else:
         log.warning("job_queue недоступен — поставь python-telegram-bot[job-queue]. "
                     "Фоновый воркер НЕ запущен.")

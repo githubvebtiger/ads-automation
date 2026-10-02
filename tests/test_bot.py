@@ -810,3 +810,49 @@ def test_password_locked_is_a_problem():
 def test_auth_forbidden_is_a_problem():
     assert bot._status_class("auth_forbidden") == "problem"
     assert bot.status_label("auth_forbidden") != "auth_forbidden"
+
+
+# --- сверка осколков (профиль удалён в антике, строка в БД осталась) ------------
+
+def _mk_acc(c, name, pid):
+    db.upsert_account(c, {"name": name, "vk_login": "+" + name, "vk_password": "p",
+                          "proxy": "", "action": "", "sheet": "s"})
+    c.execute("UPDATE accounts SET profile_id=? WHERE name=?", (pid, name))
+
+
+def test_orphan_scan_flags_new_then_dedups(monkeypatch, tmp_path):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db")
+    import undetectable
+    with db.connect() as c:
+        for i in range(8):
+            _mk_acc(c, f"live{i}", f"p{i}")
+        _mk_acc(c, "gone", "p-missing")
+        c.commit()
+    live = [{"id": f"p{i}", "name": f"live{i}"} for i in range(8)]
+    monkeypatch.setattr(undetectable, "list_profiles", lambda: live)
+    orphans, new = bot._orphan_scan()
+    assert orphans == {"gone"} and new == {"gone"}
+    orphans2, new2 = bot._orphan_scan()                 # второй прогон — уже не "новый"
+    assert orphans2 == {"gone"} and new2 == set()
+
+
+def test_orphan_scan_skips_suspiciously_small_list(monkeypatch, tmp_path):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db")
+    import undetectable
+    with db.connect() as c:
+        for i in range(4):
+            _mk_acc(c, f"a{i}", f"p{i}")
+        c.commit()
+    # /list вернул один профиль из четырёх → 3 "осколка" (75%) — подозрительно, пропускаем
+    monkeypatch.setattr(undetectable, "list_profiles", lambda: [{"id": "p0", "name": "a0"}])
+    assert bot._orphan_scan() is None
+
+
+def test_orphan_scan_none_when_list_empty(monkeypatch, tmp_path):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db")
+    import undetectable
+    with db.connect() as c:
+        _mk_acc(c, "x", "p1")
+        c.commit()
+    monkeypatch.setattr(undetectable, "list_profiles", lambda: [])
+    assert bot._orphan_scan() is None

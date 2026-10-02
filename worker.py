@@ -57,6 +57,51 @@ def recreate_pending(conn, **kw):
     return sync_profiles.process_actions(conn, apply=True, **kw)
 
 
+def find_orphans(accounts, profiles) -> list[str]:
+    """Имена аккаунтов, чей профиль отсутствует в Undetectable (осколки).
+
+    Профиль удаляют в антике вручную — строка в нашей БД при этом остаётся
+    (обратной синхронизации нет). Такой аккаунт не войдёт (нет профиля) и зря висит
+    на доске. Сверяем так же терпимо, как resolve_profile_id: по id, cloud_id, точному
+    имени и базовому имени. Аккаунт — осколок, только если НЕ совпал ни по одному.
+
+    accounts — db.list_accounts(); profiles — undetectable.list_profiles().
+    Если список профилей пуст (антик недоступен/пусто) — возвращаем [] и НЕ метим
+    вслепую: иначе один сбой /list пометил бы все аккаунты осколками."""
+    from undetectable import norm_name, base_name
+    live_ids, live_names, live_bases = set(), set(), set()
+    for p in profiles:
+        if not isinstance(p, dict):
+            continue
+        for key in ("id", "cloud_id"):
+            v = p.get(key)
+            if v:
+                live_ids.add(str(v))
+        nm = p.get("name")
+        if nm:
+            live_names.add(norm_name(nm))
+            live_bases.add(base_name(nm))
+    if not live_ids and not live_names:
+        return []                               # нечего сверять — не метим
+    orphans = []
+    for a in accounts:
+        pid = str(a.get("profile_id") or "")
+        cid = str(a.get("cloud_id") or "")
+        nm = a.get("name") or ""
+        if not pid and not cid:
+            continue                            # профиль ещё не создавали — это не осколок
+        if (a.get("action") or "").strip():
+            continue                            # в очереди на create/replace/delete — в процессе
+        if pid and pid in live_ids:
+            continue
+        if cid and cid in live_ids:
+            continue
+        if norm_name(nm) in live_names or base_name(nm) in live_bases:
+            continue
+        orphans.append(nm)
+    return sorted(orphans)
+
+
 # Ошибки браузера, ОДНОЗНАЧНО означающие отказ прокси-туннеля. Их помечаем
 # bad_proxy сразу, без доп. пинга: прокси может отвечать на health-check, но не
 # пропускать реальный CONNECT браузера (заблокирован/лимит/битые креды).

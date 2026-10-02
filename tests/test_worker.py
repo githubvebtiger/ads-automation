@@ -360,6 +360,47 @@ def test_expire_exhausted_skips_rows_with_pending_action(conn):
     assert db.get_account(conn, "act")["status"] == "failed"
 
 
+# --- осколки: профиль удалён в антике, строка в БД осталась --------------------
+
+def test_find_orphans_detects_missing_profile():
+    accounts = [
+        {"name": "A", "profile_id": "p1", "cloud_id": None},
+        {"name": "B", "profile_id": "gone", "cloud_id": "also-gone"},
+    ]
+    profiles = [{"id": "p1", "name": "A"}]
+    assert worker.find_orphans(accounts, profiles) == ["B"]
+
+
+def test_find_orphans_matches_by_cloud_id_and_name():
+    accounts = [
+        {"name": "by-cloud", "profile_id": "stale", "cloud_id": "C1"},
+        {"name": "ByName", "profile_id": "stale2", "cloud_id": None},
+    ]
+    profiles = [
+        {"id": "x", "cloud_id": "C1", "name": "whatever"},
+        {"id": "y", "name": "byname"},                       # регистр не важен (norm_name)
+    ]
+    assert worker.find_orphans(accounts, profiles) == []
+
+
+def test_find_orphans_empty_profiles_marks_nothing():
+    """Антик пуст/недоступен → не метим вслепую, иначе всё станет осколком."""
+    accounts = [{"name": "A", "profile_id": "p1", "cloud_id": None}]
+    assert worker.find_orphans(accounts, []) == []
+
+
+def test_find_orphans_ignores_uncreated_and_pending():
+    """Аккаунт без профиля (ещё не создан) и аккаунт в очереди на create/replace/delete
+    — НЕ осколки: профиль либо не заводили, либо он сейчас в работе."""
+    accounts = [
+        {"name": "new", "profile_id": None, "cloud_id": None},            # не создавали
+        {"name": "queued", "profile_id": "stale", "cloud_id": None, "action": "replace"},
+        {"name": "real-orphan", "profile_id": "gone", "cloud_id": None, "action": ""},
+    ]
+    profiles = [{"id": "other", "name": "other"}]
+    assert worker.find_orphans(accounts, profiles) == ["real-orphan"]
+
+
 def test_expired_account_is_not_requeued_afterwards(conn):
     """Связка как в джобе бота: сначала гасим, потом поднимаем — погашенный не всплывает."""
     from datetime import datetime, timedelta, timezone
