@@ -187,7 +187,6 @@ def process_actions(conn, *, apply: bool = False, now=None,
                     stop_profile=undetectable.stop_profile,
                     get_info=undetectable.get_profile_info,
                     delete_by_id=undetectable.delete_profile,
-                    save_password=undetectable.set_saved_password,
                     proxy_type=PROXY_TYPE, cloud_group=CLOUD_GROUP) -> list[dict]:
     """Обрабатывает очередь action из БД. apply=False — только показать (dry-run).
 
@@ -239,34 +238,28 @@ def process_actions(conn, *, apply: bool = False, now=None,
                 db.reset_attempts(conn, name, now)   # новые креды → бюджет ретраев заново
                 db.clear_action(conn, name, now)
             elif action == "create":
-                # ВАЖНО: если профиль с таким именем уже есть — НЕ плодим дубль,
-                # переиспользуем существующий (повторное добавление безопасно).
-                existing = find_by_name(name)
+                # Нужен ЧИСТЫЙ профиль под выданные креды: если профиль с таким именем
+                # уже есть — удаляем и создаём заново (НЕ переиспользуем). Иначе остались
+                # бы старая сессия/куки и старый прокси — а аккаунт теперь другой.
+                # delete+create — тот же приём и те же предосторожности, что у replace:
+                # папку и прокси старого профиля сохраняем, ТОЛЬКО если в БД их нет
+                # (иначе профиль уехал бы без прокси — на реальном IP сервера).
+                matches = find_by_name(name)
                 group = (acc.get("folder") or "").strip() or cloud_group
-                if existing:
-                    pid = str(existing[0].get("id"))
-                    cid = existing[0].get("cloud_id") or (get_profile(pid) or {}).get("cloud_id")
-                    if not cid and group:   # локальный, но задана группа → в облако
-                        try:
-                            to_cloud([pid], group=group)
-                        except Exception:
-                            pass
-                        cid = (get_profile(pid) or {}).get("cloud_id")
-                    # переиспользуем профиль → допишем креды в него (best-effort)
-                    _l = (acc.get("vk_login") or "").strip()
-                    _p = (acc.get("vk_password") or "").strip()
-                    if _l and _p:
-                        try:
-                            save_password(pid, _l, _p, website=SAVED_SITE)
-                        except Exception:
-                            pass
-                else:
-                    pid, cid = _do_create(
-                        acc, create_profile, to_cloud, get_profile, proxy_type,
-                        cloud_group=group,
-                        on_created=lambda p: _save_pid(conn, name, p, now))
-                if pid:
-                    db.set_profile_id(conn, name, str(pid), now)
+                proxy_override = None
+                has_db_proxy = bool((acc.get("proxy") or "").strip())
+                if matches:
+                    info = get_info(str(matches[0].get("id"))) or {}
+                    group = ((acc.get("folder") or "").strip()
+                             or info.get("cloud_group") or cloud_group)
+                    if not has_db_proxy:
+                        proxy_override = info.get("proxy") or None
+                _do_delete(acc, find_by_name, stop_profile, delete_by_name,
+                           ignore_missing=True, delete_by_id=delete_by_id)
+                pid, cid = _do_create(
+                    acc, create_profile, to_cloud, get_profile, proxy_type,
+                    proxy_override=proxy_override, cloud_group=group,
+                    on_created=lambda p: _save_pid(conn, name, p, now))  # _save_pid пишет profile_id
                 res = "created" + ("" if cid else "_no_cloud_id")
                 if cid:
                     db.set_cloud_id(conn, name, cid, now)

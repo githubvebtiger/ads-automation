@@ -111,16 +111,20 @@ def test_create_persists_profile_id(conn):
     assert db.get_account(conn, "vk-1")["profile_id"] == "PID-123"   # id сохранён (crash-safe)
 
 
-def test_create_reuse_persists_existing_profile_id(conn):
+def test_create_with_existing_persists_new_profile_id(conn):
+    """create с существующим профилем пересоздаёт: записываем id НОВОГО профиля."""
     db.upsert_account(conn, acc("vk-1", action="create"), now="T1")
     sp.process_actions(
         conn, apply=True, now="T2",
-        find_by_name=lambda name: [{"id": "OLD", "cloud_id": "CID-OLD"}],
+        find_by_name=lambda name: [{"id": "OLD", "cloud_id": "CID-OLD", "status": "Available"}],
+        get_info=lambda pid: {},
+        delete_by_name=lambda name, confirm=False: None,
+        stop_profile=lambda pid: None,
         create_profile=lambda cfg: "NEW",
         to_cloud=lambda ids, group=None: None,
-        get_profile=lambda pid: {"cloud_id": "CID-OLD"},
+        get_profile=lambda pid: {"cloud_id": "CID-NEW"},
     )
-    assert db.get_account(conn, "vk-1")["profile_id"] == "OLD"       # переиспользованный id записан
+    assert db.get_account(conn, "vk-1")["profile_id"] == "NEW"       # записан id нового профиля
 
 
 def test_replace_persists_new_profile_id(conn):
@@ -137,44 +141,66 @@ def test_replace_persists_new_profile_id(conn):
     assert db.get_account(conn, "vk-1")["profile_id"] == "PID-NEW"
 
 
-def test_create_skips_duplicate_when_profile_exists(conn):
+def test_create_recreates_when_profile_exists(conn):
+    """create с уже существующим профилем: старый УДАЛЯЕМ и создаём ЧИСТЫЙ под новые
+    креды (не переиспользуем — иначе осталась бы старая сессия/куки/прокси)."""
     db.upsert_account(conn, acc("vk-1", action="create"), now="T1")
+    seq = []
     created = []
-    saved = []
+
+    def mk(cfg):
+        seq.append("create"); created.append(cfg); return "NEW"
+
     res = sp.process_actions(
         conn, apply=True, now="T2",
-        find_by_name=lambda name: [{"id": "OLD", "cloud_id": "CID-OLD"}],   # уже есть
-        create_profile=lambda cfg: created.append(cfg) or "NEW",
+        find_by_name=lambda name: [{"id": "OLD", "cloud_id": "CID-OLD", "status": "Available"}],
+        get_info=lambda pid: {},
+        delete_by_name=lambda name, confirm=False: seq.append("del"),
+        create_profile=mk,
         to_cloud=lambda ids, group=None: None,
-        get_profile=lambda pid: {"cloud_id": "CID-OLD"},
-        save_password=lambda pid, l, p, website=None: saved.append((pid, l, p)),
+        get_profile=lambda pid: {"cloud_id": "CID-NEW"},
+        stop_profile=lambda pid: None,
     )
     assert res[0]["result"] == "created"
-    assert created == []                                      # дубль НЕ создавали
-    assert db.get_account(conn, "vk-1")["cloud_id"] == "CID-OLD"  # переиспользован
-    assert saved == [("OLD", "+1", "p")]                     # креды дописаны в профиль
+    assert seq == ["del", "create"]                          # сначала удалили, потом создали
+    assert len(created) == 1                                  # создан новый, чистый профиль
+    assert db.get_account(conn, "vk-1")["cloud_id"] == "CID-NEW"
 
 
-def test_create_reused_local_goes_to_cloud_when_group_set(conn):
+def test_create_recreate_sends_new_profile_to_cloud_group(conn):
     db.upsert_account(conn, acc("vk-1", action="create"), now="T1")
     cloud_calls = []
-    state = {"clouded": False}
-
-    def to_cloud(ids, group=None):
-        cloud_calls.append((ids, group))
-        state["clouded"] = True
-
     res = sp.process_actions(
         conn, apply=True, now="T2", cloud_group="Default Group",
-        find_by_name=lambda name: [{"id": "OLD"}],          # существует, локальный (нет cloud_id)
-        create_profile=lambda cfg: "NEW",                   # не должен вызываться
-        to_cloud=to_cloud,
-        get_profile=lambda pid: {"cloud_id": "CID-NEW"} if state["clouded"] else {},
-        save_password=lambda *a, **k: None,
+        find_by_name=lambda name: [{"id": "OLD", "status": "Available"}],
+        get_info=lambda pid: {},
+        delete_by_name=lambda name, confirm=False: None,
+        create_profile=lambda cfg: "NEW",
+        to_cloud=lambda ids, group=None: cloud_calls.append((ids, group)),
+        get_profile=lambda pid: {"cloud_id": "CID-NEW"},
+        stop_profile=lambda pid: None,
     )
     assert res[0]["result"] == "created"
-    assert cloud_calls == [(["OLD"], "Default Group")]      # переиспользуемый ушёл в облако
+    assert cloud_calls == [(["NEW"], "Default Group")]       # в облако ушёл НОВЫЙ профиль
     assert db.get_account(conn, "vk-1")["cloud_id"] == "CID-NEW"
+
+
+def test_create_recreate_keeps_old_proxy_when_db_empty(conn):
+    """Прокси в БД пуст → при пересоздании берём прокси СТАРОГО профиля, иначе новый
+    профиль уехал бы вообще без прокси (на реальном IP сервера)."""
+    db.upsert_account(conn, acc("vk-1", action="create", proxy=""), now="T1")
+    created = {}
+    sp.process_actions(
+        conn, apply=True, now="T2",
+        find_by_name=lambda name: [{"id": "OLD", "status": "Available"}],
+        get_info=lambda pid: {"proxy": "http://5.5.5.5:1:u:p"},
+        delete_by_name=lambda name, confirm=False: None,
+        create_profile=lambda cfg: created.update(cfg) or "NEW",
+        to_cloud=lambda ids, group=None: None,
+        get_profile=lambda pid: {"cloud_id": "CID"},
+        stop_profile=lambda pid: None,
+    )
+    assert created.get("proxy") == "http://5.5.5.5:1:u:p"    # прокси старого профиля сохранён
 
 
 def test_create_uses_chosen_folder_over_default(conn):
