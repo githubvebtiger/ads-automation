@@ -25,6 +25,8 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import cookie_convert   # единая нормализация логина (_login_key); модуль без зависимостей
+
 DB_PATH = Path(os.environ.get("VK_DB_PATH", Path(__file__).parent / "data" / "ads.db"))
 
 # Поля, которые приходят из таблицы (ввод). Системные (cloud_id/profile_id/status)
@@ -766,17 +768,153 @@ def accounts_for_requester(conn, chat_id: str) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+class LoginTakenError(Exception):
+    """Логин уже выдан ДРУГОМУ аккаунту. Один VK-аккаунт в двух строках = два профиля
+    логинятся в него параллельно (VK видит две сессии), а куки по логину ложатся в обе
+    копии. Поэтому повторную выдачу того же логина запрещаем."""
+
+    def __init__(self, login: str, owners: list[str]):
+        self.login = login
+        self.owners = list(owners)
+        super().__init__(f"логин {login} уже выдан: {', '.join(self.owners)}")
+
+
+def _holds_login(status, request) -> bool:
+    """Держит ли строка свой логин «за собой». НЕ держат: удалённые аккаунты (профиль
+    снят) и пендинг-заявки — там в vk_login старый, уже мёртвый логин или черновик
+    выдающего, а не выданный живой аккаунт. Иначе черновик или удалённая строка
+    блокировали бы законную выдачу и давали ложные «дубли» в сверке. «Ждёт выдачи» —
+    как и везде в коде: request='requested' ИЛИ status='requested' (строки из импорта)."""
+    return (status or "") not in ("deleted", "requested") and (request or "") != "requested"
+
+
+class LoginIndex:
+    """Снимок «кто какой логин держит». Строим ОДИН раз на пачку (одно чтение таблицы)
+    и обновляем после каждой записи — без пересканирования таблицы на каждую строку
+    (иначе импорт тысяч строк стоил бы O(N²) под блокировкой записи).
+
+    Нормализация логина — cookie_convert._login_key: одна на весь код (и для дублей, и
+    для сопоставления куков). Имена — ровно как в базе (без обрезки): «A» и «A » —
+    разные строки, и снимок должен совпадать с тем, что реально пишется."""
+
+    def __init__(self, conn):
+        self._row: dict[str, tuple[str, bool]] = {}      # имя -> (ключ логина, держит ли)
+        self._by_key: dict[str, set[str]] = {}           # ключ -> имена держателей
+        for name, login, status, request in conn.execute(
+                "SELECT name, vk_login, status, request FROM accounts"):
+            self._set(name or "", cookie_convert._login_key(login),
+                      _holds_login(status, request))
+
+    def _set(self, name: str, key: str, holds: bool) -> None:
+        old = self._row.get(name)
+        if old and old[1] and old[0]:
+            self._by_key.get(old[0], set()).discard(name)
+        self._row[name] = (key, holds)
+        if holds and key:
+            self._by_key.setdefault(key, set()).add(name)
+
+    def owners(self, vk_login, exclude_name=None) -> list[str]:
+        """Имена ДРУГИХ аккаунтов, которые держат этот логин."""
+        key = cookie_convert._login_key(vk_login)
+        if not key:
+            return []
+        return sorted(self._by_key.get(key, set()) - {exclude_name or ""})
+
+    def new_duplicate_owners(self, name, vk_login) -> list[str]:
+        """Кто уже держит этот логин — если запись его аккаунту name СОЗДАСТ новый
+        дубль. Пусто — писать можно: логин свободен, или name уже держал именно его
+        (старый дубль в данных этим не множим, а править/удалять такую строку не
+        мешаем — иначе её нельзя было бы даже снять через таблицу)."""
+        others = self.owners(vk_login, exclude_name=name)
+        if not others:
+            return []
+        cur = self._row.get(name or "")
+        if cur and cur[1] and cur[0] == cookie_convert._login_key(vk_login):
+            return []
+        return others
+
+    def record(self, name, vk_login) -> None:
+        """Строку записали — обновить снимок. Записанная строка всегда держит логин:
+        выдача снимает заявку, а «добавить»/импорт пишут её с action=create — даже
+        удалённая или ждущая выдачи после этого станет живой."""
+        self._set(name or "", cookie_convert._login_key(vk_login), True)
+
+    def duplicates(self) -> dict[str, list[str]]:
+        return {k: sorted(v) for k, v in self._by_key.items() if len(v) > 1}
+
+
+def lock_writes(conn) -> None:
+    """Взять блокировку записи ДО проверки на дубль (BEGIN IMMEDIATE): второй процесс
+    (бот/панель) подождёт и прочитает уже свежие данные, а не выдаст тот же логин
+    параллельно. Если транзакция уже открыта — блокировка уже наша, повторно не берём.
+    Держится до commit: вызывающий не должен ходить в сеть до коммита."""
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+
+
+def duplicate_logins(conn) -> dict[str, list[str]]:
+    """Логины, которые держат несколько аккаунтов: {логин: [имена]}. Для сверки."""
+    return LoginIndex(conn).duplicates()
+
+
+def _ensure_login_free(conn, name: str, vk_login: str, idx: LoginIndex | None = None) -> None:
+    """LoginTakenError, если запись логина аккаунту name создаст дубль. idx — общий
+    снимок пачки (иначе строим на один раз)."""
+    lock_writes(conn)
+    owners = (idx or LoginIndex(conn)).new_duplicate_owners(name, vk_login)
+    if owners:
+        raise LoginTakenError(vk_login, owners)
+
+
+def upsert_accounts_checked(conn, accounts: list[dict], now: str | None = None,
+                            skipped: list | None = None) -> int:
+    """upsert пачки аккаунтов (бот «добавить», импорт из таблицы) с защитой от дублей
+    логина. Строку, чей логин уже держит ДРУГОЙ аккаунт, не пишем — она уходит в
+    skipped как (имя, [владельцы]); строку, которая уже держала этот логин, обновлять
+    можно. Строки без имени пропускаем. Возвращает число записанных.
+
+    Записанная строка в снимке сразу считается держателем логина: даже удалённая или
+    ждущая выдачи — раз её пишут (обычно с action=create), она станет живой, и вторая
+    строка с тем же логином в той же пачке должна получить отказ."""
+    lock_writes(conn)
+    idx = LoginIndex(conn)
+    n = 0
+    for a in accounts:
+        name = a.get("name") or ""           # как пишет upsert_account — без обрезки
+        if not name.strip():
+            continue
+        owners = idx.new_duplicate_owners(name, a.get("vk_login"))
+        if owners:
+            if skipped is not None:
+                skipped.append((name, owners))
+            continue
+        upsert_account(conn, a, now=now)
+        idx.record(name, a.get("vk_login"))
+        n += 1
+    return n
+
+
 def fulfill_request(conn, name: str, vk_login: str, vk_password: str,
-                    now: str | None = None) -> int:
+                    now: str | None = None, idx: LoginIndex | None = None) -> int:
     """Выдающий вписывает новые креды под заявку: ставит логин/пароль и action='replace',
-    снимает заявку. Возвращает 1, если заявка была (и обновлена), иначе 0."""
+    снимает заявку. Возвращает 1, если заявка была (и обновлена), иначе 0.
+    LoginTakenError — логин уже выдан другому аккаунту (ничего не меняем).
+    Сначала проверяем, что заявка есть: опечатка в имени должна давать «заявка не
+    найдена», а не «логин занят». idx — общий снимок логинов на пачку выдач (строй
+    один раз под lock_writes): без него на каждую строку читается вся таблица."""
     now = now or _now()
+    if not conn.execute("SELECT 1 FROM accounts WHERE name=? AND request='requested'",
+                        (name,)).fetchone():
+        return 0
+    _ensure_login_free(conn, name, vk_login, idx)
     cur = conn.execute(
         "UPDATE accounts SET vk_login=?, vk_password=?, action='replace', "
         "request=NULL, status='fulfilled', updated_at=? WHERE name=? AND request='requested'",
         (vk_login, vk_password, now, name),
     )
     if cur.rowcount:
+        if idx is not None:
+            idx.record(name, vk_login)
         repl_fulfilled(conn, name, now)
         log_event(conn, name, "fulfilled", "креды выданы", now)
         # уведомление «взято в работу» намеренно НЕ шлём (по просьбе — лишний шум)
@@ -784,22 +922,27 @@ def fulfill_request(conn, name: str, vk_login: str, vk_password: str,
 
 
 def queue_replacement(conn, name: str, vk_login: str, vk_password: str,
-                      now: str | None = None) -> bool:
+                      now: str | None = None, idx: LoginIndex | None = None) -> bool:
     """Прямая пакетная замена: вписывает креды и ставит action='replace' СРАЗУ,
     без требования заранее созданной заявки (в отличие от fulfill_request).
     Создаёт строку, если её нет. Существующие requested_by/requested_chat не трогает
     — если заявка была, сотрудник получит уведомление как обычно.
-    Пустое имя игнорируется (возвращает False)."""
+    Пустое имя игнорируется (возвращает False).
+    LoginTakenError — логин уже выдан другому аккаунту (строку не создаём/не меняем).
+    idx — общий снимок логинов на пачку (см. fulfill_request)."""
     name = (name or "").strip()
     if not name:
         return False
     now = now or _now()
+    _ensure_login_free(conn, name, vk_login, idx)
     conn.execute("INSERT OR IGNORE INTO accounts (name, updated_at) VALUES (?, ?)", (name, now))
     conn.execute(
         "UPDATE accounts SET vk_login=?, vk_password=?, action='replace', "
         "request=NULL, status='fulfilled', updated_at=? WHERE name=?",
         (vk_login, vk_password, now, name),
     )
+    if idx is not None:
+        idx.record(name, vk_login)
     repl_fulfilled(conn, name, now)
     log_event(conn, name, "fulfilled", "пакетная замена", now)
     # уведомление «взято в работу» намеренно НЕ шлём (по просьбе — лишний шум)

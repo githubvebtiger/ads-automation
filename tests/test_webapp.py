@@ -761,6 +761,45 @@ def test_replace_skips_incomplete_lines(client):
     assert body["done"] == ["vk-ok"] and "vk-nopass" in body["bad"]
 
 
+def test_replace_refuses_login_already_issued_to_another_account(client):
+    """Логин уже выдан 1.1.1 A — выдать его же 1.7.1 B нельзя; остальные строки
+    пачки выдаются как обычно, отказ виден в ответе (taken)."""
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        db.queue_replacement(c, "1.1.1 A", "+79990000000", "pw")
+    body = client.post("/api/replace", headers=_hdr({"id": 777}), json={"items": [
+        {"name": "1.7.1 B", "login": "79990000000", "password": "x"},
+        {"name": "1.7.2 C", "login": "79991112222", "password": "x"},
+    ]}).json()
+    assert body["done"] == ["1.7.2 C"]
+    assert len(body["taken"]) == 1
+    assert body["taken"][0].startswith("1.7.1 B") and "1.1.1 A" in body["taken"][0]
+    with db.connect() as c:
+        assert db.get_account(c, "1.7.1 B") is None           # дубль не завели
+
+
+def test_replace_refuses_same_login_twice_in_one_batch(client):
+    """Один логин дважды в одной пачке: первая строка выдаётся, вторая — отказ."""
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+    body = client.post("/api/replace", headers=_hdr({"id": 777}), json={"items": [
+        {"name": "1.1.1 A", "login": "79990000000", "password": "x"},
+        {"name": "1.7.1 B", "login": "+79990000000", "password": "x"},
+    ]}).json()
+    assert body["done"] == ["1.1.1 A"] and len(body["taken"]) == 1
+
+
+def test_fulfill_refuses_login_already_issued_to_another_account(client):
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        db.queue_replacement(c, "1.1.1 A", "+79990000000", "pw")
+        db.request_replacement(c, "1.7.1 B")
+    body = client.post("/api/fulfill", headers=_hdr({"id": 777}), json={"items": [
+        {"name": "1.7.1 B", "login": "79990000000", "password": "x"},
+    ]}).json()
+    assert body["done"] == [] and len(body["taken"]) == 1
+
+
 def test_replace_requires_issuer_or_admin(client):
     with db.connect() as c:
         db.set_role(c, "555", "user")
@@ -1840,6 +1879,37 @@ def test_cookies_load_same_login_password_writes_to_all_copies(client):
     r = client.post("/api/cookies/load", files=files, headers=_hdr({"id": 555})).json()
     assert sorted(r["saved"]) == ["4.4.3 Никита Е", "4.8.3 Никита А"]
     assert not r["errors"]
+    # дубль виден в отчёте явно, а не только как «аккаунтов больше, чем файлов»
+    assert len(r["multi"]) == 1 and "4.4.3 Никита Е" in r["multi"][0] and "4.8.3 Никита А" in r["multi"][0]
+
+
+def test_cookies_load_ignores_deleted_row_with_same_login(client):
+    """Удалённая строка со старым логином не считается копией: куки идут живому аккаунту,
+    без «логин у нескольких» и без ложного предупреждения о дубле."""
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+        db.request_replacement(c, "old D")
+        db.request_replacement(c, "new E")
+        c.execute("UPDATE accounts SET vk_login=?, vk_password=? WHERE name IN ('old D','new E')",
+                  ("+601116592660", "pw"))
+        db.set_status(c, "old D", "deleted")
+    files = [("files", ("601116592660_nomatch_netscape.txt", _NETSCAPE_OK.encode(), "text/plain"))]
+    r = client.post("/api/cookies/load", files=files, headers=_hdr({"id": 555})).json()
+    assert r["saved"] == ["new E"] and not r["errors"] and r["multi"] == []
+
+
+def test_cookies_load_falls_back_to_deleted_row_when_no_live_one(client):
+    """Логин есть только у удалённой строки (её вернут через action=create) — куки
+    сохраняем ей, а не теряем в «не найден»."""
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+        db.request_replacement(c, "old D")
+        c.execute("UPDATE accounts SET vk_login=?, vk_password=? WHERE name='old D'",
+                  ("+601116592660", "pw"))
+        db.set_status(c, "old D", "deleted")
+    files = [("files", ("601116592660_pw_netscape.txt", _NETSCAPE_OK.encode(), "text/plain"))]
+    r = client.post("/api/cookies/load", files=files, headers=_hdr({"id": 555})).json()
+    assert r["saved"] == ["old D"] and not r["errors"]
 
 
 def test_cookies_load_duplicate_login_ambiguous_reported(client):

@@ -856,3 +856,71 @@ def test_orphan_scan_none_when_list_empty(monkeypatch, tmp_path):
         c.commit()
     monkeypatch.setattr(undetectable, "list_profiles", lambda: [])
     assert bot._orphan_scan() is None
+
+
+# --- один логин — один аккаунт -------------------------------------------------
+
+def test_save_accounts_skips_login_of_another_account():
+    c = sqlite3.connect(":memory:")
+    c.row_factory = sqlite3.Row
+    db.init(c)
+    db.queue_replacement(c, "1.1.1 A", "+79990000000", "p", now="T0")
+    accs = bot.parse_accounts("79990000000:p\n79991112222:p", sheet="bot:v")
+    skipped = []
+    n = bot.save_accounts(c, accs, now="T1", skipped=skipped)
+    assert n == 1                                              # второй аккаунт сохранён
+    assert skipped == [("vk-79990000000", ["1.1.1 A"])]        # первый — логин уже занят
+    assert db.get_account(c, "vk-79990000000") is None
+    c.close()
+
+
+def test_dup_scan_reports_new_duplicates_once(monkeypatch, tmp_path):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db")
+    with db.connect() as c:
+        _mk_acc(c, "1.1.1 A", "p1")
+        _mk_acc(c, "1.7.1 B", "p2")
+        c.execute("UPDATE accounts SET vk_login='+5519' WHERE name IN ('1.1.1 A','1.7.1 B')")
+        c.commit()
+    dups, new = bot._dup_scan()
+    assert dups == {"5519": ["1.1.1 A", "1.7.1 B"]} and new == dups
+    dups2, new2 = bot._dup_scan()                              # второй прогон — уже не «новый»
+    assert dups2 == dups and new2 == {}
+
+
+def test_dup_scan_alerts_when_third_account_joins_known_duplicate(monkeypatch, tmp_path):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db")
+    with db.connect() as c:
+        for n in ("A", "B", "C"):
+            _mk_acc(c, n, "p-" + n)
+        c.execute("UPDATE accounts SET vk_login='+5519' WHERE name IN ('A','B')")
+        c.commit()
+    bot._dup_scan()                                            # A+B уже известны
+    with db.connect() as c:
+        c.execute("UPDATE accounts SET vk_login='+5519' WHERE name='C'")
+        c.commit()
+    _, new = bot._dup_scan()
+    assert new == {"5519": ["A", "B", "C"]}                    # состав поменялся — пингуем
+
+
+def test_cap_list_limits_long_lists():
+    assert bot._cap_list(["a", "b"], limit=5) == "a; b"
+    assert bot._cap_list([str(i) for i in range(20)], limit=3) == "0; 1; 2 … и ещё 17"
+
+
+def test_dup_scan_does_not_alert_when_duplicate_shrinks(monkeypatch, tmp_path):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db")
+    with db.connect() as c:
+        for n in ("A", "B", "C"):
+            _mk_acc(c, n, "p-" + n)
+        c.execute("UPDATE accounts SET vk_login='+5519'")
+        c.commit()
+    bot._dup_scan()                                            # A+B+C известны
+    with db.connect() as c:
+        c.execute("UPDATE accounts SET vk_login='+7777' WHERE name='C'")   # одну копию убрали
+        c.commit()
+    dups, new = bot._dup_scan()
+    assert dups == {"5519": ["A", "B"]} and new == {}          # стало лучше — не пингуем
+
+
+def test_cap_list_custom_separator():
+    assert bot._cap_list(["a", "b", "c"], 2, ", ") == "a, b … и ещё 1"

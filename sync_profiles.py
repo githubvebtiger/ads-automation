@@ -55,14 +55,13 @@ for _s in (sys.stdout, sys.stderr):
         pass
 
 
-def ingest(conn, accounts, now=None) -> int:
-    """Таблица → БД: upsert всех аккаунтов с именем. Возвращает число записанных."""
-    n = 0
-    for a in accounts:
-        if a.get("name"):
-            db.upsert_account(conn, a, now=now)
-            n += 1
-    return n
+def ingest(conn, accounts, now=None, skipped: list | None = None) -> int:
+    """Таблица → БД: upsert всех аккаунтов с именем. Возвращает число записанных.
+    Строку, чей логин уже стоит у ДРУГОГО аккаунта, пропускаем (один VK-аккаунт не
+    должен жить в двух строках) — она уходит в skipped как (имя, [владельцы]).
+    Строку, которая уже держала этот логин (старый дубль), обновлять можно — иначе её
+    нельзя было бы даже снять через action=delete в таблице."""
+    return db.upsert_accounts_checked(conn, accounts, now=now, skipped=skipped)
 
 
 def _save_pid(conn, name: str, pid: str, now) -> None:
@@ -290,8 +289,12 @@ def main() -> None:
     apply = "--apply" in sys.argv[1:]
     with db.connect() as conn:
         accounts = sheets.read_all_accounts()
-        n = ingest(conn, accounts)
+        skipped: list = []
+        n = ingest(conn, accounts, skipped=skipped)
+        conn.commit()   # снять блокировку записи до сетевых вызовов process_actions
         print(f"→ Ингест: {n} аккаунтов из таблицы в БД")
+        for nm, owners in skipped:
+            print(f"   ⛔ пропущен {nm}: логин уже выдан — {', '.join(owners)}")
 
         results = process_actions(conn, apply=apply)
         mode = "ВЫПОЛНЕНО" if apply else "DRY-RUN (изменений нет; добавь --apply для выполнения)"

@@ -145,3 +145,25 @@ def test_parse_vktalker_empty_raises():
 def test_parse_vktalker_bad_line_raises():
     with pytest.raises(cc.CookieConvertError):
         cc.parse_vktalker("нетполейбезапострофа")
+
+
+def test_login_key_normalizes_phone_formatting():
+    """Один телефон в разной записи — один логин (и для куков, и для защиты от дублей)."""
+    k = cc._login_key("79990000000")
+    assert cc._login_key("+7 999 000-00-00") == k
+    assert cc._login_key("+7 (999) 000-00-00") == k
+    assert cc._login_key(" +79990000000 ") == k
+
+
+def test_login_key_keeps_email_dots():
+    assert cc._login_key(" Ivan.Petrov@Mail.ru ") == "ivan.petrov@mail.ru"
+
+
+def test_login_key_keeps_non_phone_logins_intact():
+    assert cc._login_key("ivan.petrov") == "ivan.petrov"         # не телефон — точки не трогаем
+    assert cc._login_key("ivan.petrov") != cc._login_key("ivanpetrov")
+
+
+def test_login_key_strips_nbsp_and_unicode_dashes():
+    """Номер, скопированный из Telegram/таблиц: неразрывные пробелы и длинные тире."""
+    assert cc._login_key("+7 999 000– 00—00") == cc._login_key("79990000000")

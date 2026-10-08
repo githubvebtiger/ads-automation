@@ -121,6 +121,7 @@ RETRY_INTERVAL = int(os.environ.get("VK_RETRY_INTERVAL", "600"))         # ав�
 SWEEP_INTERVAL = int(os.environ.get("VK_SWEEP_INTERVAL", "600"))         # метёлка зависших профилей (0=выкл)
 NOTIFY_INTERVAL = int(os.environ.get("VK_NOTIFY_INTERVAL", "20"))        # разгребание очереди уведомлений
 ORPHAN_INTERVAL = int(os.environ.get("VK_ORPHAN_INTERVAL", "21600"))     # сверка осколков (профиль удалён в антике), 6ч (0=выкл)
+DUP_INTERVAL = int(os.environ.get("VK_DUP_INTERVAL", "21600"))           # сверка дублей логинов, 6ч (0=выкл)
 NOTIFY_KEEP_DAYS = int(os.environ.get("VK_NOTIFY_KEEP_DAYS", "14"))      # сколько дней держим отправленные
 # Публичный HTTPS-адрес Mini App (из Cloudflare Tunnel). Пусто = веб-интерфейс выключен.
 WEBAPP_URL = os.environ.get("VK_WEBAPP_URL", "").strip()
@@ -543,11 +544,20 @@ def parse_accounts(text: str, sheet: str | None = None) -> list[dict]:
     return accounts
 
 
-def save_accounts(conn, accounts: list[dict], now=None) -> int:
-    """Сохраняет аккаунты в БД (upsert, у каждого action=create). Возвращает число."""
-    for a in accounts:
-        db.upsert_account(conn, a, now=now)
-    return len(accounts)
+def _cap_list(items: list[str], limit: int = 15, sep: str = "; ") -> str:
+    """Список для сообщения в Telegram: не больше limit пунктов, остальное — «… и ещё N».
+    Сообщение в TG ограничено 4096 символами: длинный список ронял бы весь ответ, и
+    человек не узнал бы даже о том, что выдалось."""
+    shown = sep.join(items[:limit])
+    return shown + (f" … и ещё {len(items) - limit}" if len(items) > limit else "")
+
+
+def save_accounts(conn, accounts: list[dict], now=None, skipped: list | None = None) -> int:
+    """Сохраняет аккаунты в БД (upsert, у каждого action=create). Возвращает число
+    сохранённых. Аккаунт, чей логин уже стоит у ДРУГОГО аккаунта, не сохраняем (один
+    VK-аккаунт не должен жить в двух строках) — он уходит в skipped как (имя, [владельцы]).
+    Строку, которая уже держала этот логин, обновлять можно (новый дубль не создаётся)."""
+    return db.upsert_accounts_checked(conn, accounts, now=now, skipped=skipped)
 
 
 def parse_request_names(text: str) -> list[str]:
@@ -1068,14 +1078,18 @@ async def on_callback(update, context):
             await q.message.reply_text("Список устарел — повторите.")
             return
 
+        skipped: list = []
+
         def _save():
             with db.connect() as conn:
-                return save_accounts(conn, accounts)
+                return save_accounts(conn, accounts, skipped=skipped)
 
         n = await asyncio.to_thread(_save)
-        await q.message.reply_text(
-            f"Добавлено: {n}. Профили создадутся и залогинятся фоном.",
-            reply_markup=_menu_markup("admin"))
+        msg = f"Добавлено: {n}. Профили создадутся и залогинятся фоном."
+        if skipped:
+            msg += ("\n⛔ Не добавлены — логин уже выдан другому аккаунту: "
+                    + _cap_list([f"{nm} (уже у {', '.join(ow)})" for nm, ow in skipped]))
+        await q.message.reply_text(msg, reply_markup=_menu_markup("admin"))
         return
 
     # --- подтверждение запроса замены ---
@@ -1703,11 +1717,20 @@ async def on_text(update, context):
 
         def _save():
             with db.connect() as conn:
-                n = db.fulfill_request(conn, name, cred["vk_login"], cred["vk_password"])
+                try:
+                    n = db.fulfill_request(conn, name, cred["vk_login"], cred["vk_password"])
+                except db.LoginTakenError as exc:   # логин уже у другого аккаунта
+                    return 0, None, exc
                 acc = db.get_account(conn, name) if n else None
-                return n, (acc.get("requested_chat") if acc else None)
+                return n, (acc.get("requested_chat") if acc else None), None
 
-        n, req_chat = await asyncio.to_thread(_save)
+        n, req_chat, taken = await asyncio.to_thread(_save)
+        if taken:
+            await update.message.reply_text(
+                f"⛔ Не выдано для {name}: логин {taken.login} уже выдан — "
+                f"{', '.join(taken.owners)}. Один VK-аккаунт нельзя выдать в два профиля.",
+                reply_markup=_menu_markup(role))
+            return
         if n:
             await update.message.reply_text(
                 f"✅ Выдано для {name}. Профиль пересоздастся и залогинится фоном.",
@@ -1732,10 +1755,18 @@ async def on_text(update, context):
             return
 
         def _save():
-            done, missing, chats = [], [], set()
+            done, missing, taken, chats = [], [], [], set()
             with db.connect() as conn:
+                db.lock_writes(conn)
+                idx = db.LoginIndex(conn)          # один снимок логинов на всю пачку
                 for it in items:
-                    n = db.fulfill_request(conn, it["name"], it["vk_login"], it["vk_password"])
+                    try:
+                        n = db.fulfill_request(conn, it["name"], it["vk_login"],
+                                               it["vk_password"], idx=idx)
+                    except db.LoginTakenError as exc:   # логин уже у другого аккаунта
+                        taken.append(f"{it['name']} (логин {exc.login} уже у "
+                                     f"{', '.join(exc.owners)})")
+                        continue
                     if n:
                         done.append(it["name"])
                         acc = db.get_account(conn, it["name"])
@@ -1743,15 +1774,18 @@ async def on_text(update, context):
                             chats.add(acc["requested_chat"])
                     else:
                         missing.append(it["name"])
-            return done, missing, chats
+            return done, missing, taken, chats
 
-        done, missing, chats = await asyncio.to_thread(_save)
+        done, missing, taken, chats = await asyncio.to_thread(_save)
         lines_in = len([ln for ln in text.splitlines() if ln.strip()])
         # Проверка совпадения имён: показываем, что совпало с заявками, а что НЕТ.
-        msg = f"✅ Выдано ({len(done)}): " + (", ".join(done) or "—")
+        msg = f"✅ Выдано ({len(done)}): " + (_cap_list(done, 30, ", ") or "—")
         if missing:
             msg += ("\n⚠️ НЕ найдено заявок (проверьте имя профиля): "
-                    + ", ".join(missing))
+                    + _cap_list(missing, 30, ", "))
+        if taken:
+            msg += ("\n⛔ НЕ выдано — логин уже выдан другому аккаунту: "
+                    + _cap_list(taken))
         if len(items) < lines_in:
             msg += f"\nНе разобрано строк: {lines_in - len(items)} (формат `имя логин:пароль`)"
         await update.message.reply_text(msg, reply_markup=_menu_markup(role))
@@ -2019,10 +2053,35 @@ def _orphan_scan():
     return orphans, (orphans - prev)
 
 
+DUP_SETTING_KEY = "dup_logins"           # последний набор логинов-дублей (JSON), чтобы не пинговать повторно
+
+
+def _dup_scan():
+    """Логины, выданные нескольким аккаунтам: два профиля входят в один VK-аккаунт
+    (VK видит параллельные сессии), куки по логину ложатся в обе копии. Только БД, без
+    сети — работает, даже когда антик недоступен. Возвращает (все, новые) как
+    {логин: [имена]}; «новые» — логины, у которых появился аккаунт, которого в прошлый
+    прогон не было (новый дубль или третий аккаунт на известном). Уменьшение дубля
+    (кто-то убрал лишнюю копию) — не повод пинговать. Настройку пишем, только если
+    набор изменился: без лишней записи (и блокировки) на каждом прогоне."""
+    with db.connect() as conn:
+        dups = db.duplicate_logins(conn)
+        try:
+            prev = json.loads(db.get_setting(conn, DUP_SETTING_KEY, "{}") or "{}")
+        except ValueError:
+            prev = {}
+        if not isinstance(prev, dict):
+            prev = {}
+        if dups != prev:
+            db.set_setting(conn, DUP_SETTING_KEY, json.dumps(dups, ensure_ascii=False),
+                           by="dup-scan")
+    return dups, {k: v for k, v in dups.items() if set(v) - set(prev.get(k) or [])}
+
+
 async def _job_orphan(context):
-    """Периодическая сверка: профиль удалён в антике, а строка в БД осталась.
-    Не удаляем ничего автоматически — помечаем (список в настройках) и пингуем
-    админа о НОВЫХ осколках, чтобы он решил и убрал их через панель/cleanup."""
+    """Периодическая сверка осколков: профиль удалён в антике, а строка в БД осталась.
+    Ничего не удаляем автоматически: помечаем (список в настройках) и пингуем админа
+    только о НОВЫХ находках."""
     try:
         res = await asyncio.to_thread(_orphan_scan)
     except Exception:
@@ -2037,9 +2096,29 @@ async def _job_orphan(context):
         names = sorted(new)
         await _notify(context, _admin_all(),
                       "⚠ Профиль удалён в антике, но строка осталась в базе (осколки): "
-                      + ", ".join(names[:30]) + (" …" if len(names) > 30 else "")
+                      + _cap_list(names, 30, ", ")
                       + "\nВходить по ним нельзя. Проверь и убери через панель или "
                       "cleanup_accounts.py.")
+
+
+async def _job_dups(context):
+    """Периодическая сверка дублей логинов (один логин у нескольких аккаунтов).
+    Отдельная задача: работает только по БД, не зависит ни от антика, ни от того,
+    включена ли сверка осколков."""
+    try:
+        dups, new = await asyncio.to_thread(_dup_scan)
+    except Exception:
+        log.exception("job dup-login scan error")
+        return
+    if dups:
+        log.info("сверка дублей логинов: всего %d, новых %d", len(dups), len(new))
+    if new:
+        lines = [f"{', '.join(v)} (логин {k})" for k, v in sorted(new.items())]
+        await _notify(context, _admin_all(),
+                      "⚠ Один логин выдан нескольким аккаунтам: "
+                      + _cap_list(lines, 20)
+                      + "\nДва профиля входят в один VK-аккаунт — уберите лишнюю копию.")
+
 
 
 _LOCK_SOCKET = None
@@ -2121,6 +2200,8 @@ def main() -> None:
             app.job_queue.run_repeating(_job_sweep, interval=SWEEP_INTERVAL, first=SWEEP_INTERVAL)
         if ORPHAN_INTERVAL > 0:
             app.job_queue.run_repeating(_job_orphan, interval=ORPHAN_INTERVAL, first=120)
+        if DUP_INTERVAL > 0:
+            app.job_queue.run_repeating(_job_dups, interval=DUP_INTERVAL, first=150)
         try:
             with db.connect() as conn:
                 sched = login_schedule.load(conn)
@@ -2129,8 +2210,10 @@ def main() -> None:
                 plan += ", окно %s-%s МСК" % (sched["window_from"], sched["window_to"])
         except Exception:
             plan = "логин: настройки не прочитались, умолчания"
-        log.info("Воркер: пересоздание %ss, %s, авто-ретрай %ss, метёлка %ss, сверка осколков %ss",
-                 RECREATE_INTERVAL, plan, RETRY_INTERVAL, SWEEP_INTERVAL or 0, ORPHAN_INTERVAL or 0)
+        log.info("Воркер: пересоздание %ss, %s, авто-ретрай %ss, метёлка %ss, сверка осколков %ss, "
+                 "сверка дублей логинов %ss",
+                 RECREATE_INTERVAL, plan, RETRY_INTERVAL, SWEEP_INTERVAL or 0, ORPHAN_INTERVAL or 0,
+                 DUP_INTERVAL or 0)
     else:
         log.warning("job_queue недоступен — поставь python-telegram-bot[job-queue]. "
                     "Фоновый воркер НЕ запущен.")

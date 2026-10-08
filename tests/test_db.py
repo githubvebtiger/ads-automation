@@ -273,3 +273,132 @@ def test_migration_adds_ticket_to_old_replacements(tmp_path):
         tk = db.new_ticket()
         db.request_replacement(c, "vk-1", requested_chat="1", now="T1", ticket=tk)
         assert db.latest_requests(c)["vk-1"]["ticket"] == tk
+
+
+# --- один логин — один аккаунт (защита от дублей при выдаче) -------------------
+
+def test_login_index_owners_ignores_plus_case_and_self(conn):
+    db.upsert_account(conn, acc("A", vk_login="+5519"), now="T1")
+    db.upsert_account(conn, acc("B", vk_login="Mail@X.ru"), now="T1")
+    idx = db.LoginIndex(conn)
+    assert idx.owners("5519") == ["A"]                         # без «+» — тот же логин
+    assert idx.owners("+5519", exclude_name="A") == []         # сам себе не конфликт
+    assert idx.owners("mail@x.RU") == ["B"]                    # регистр почты не важен
+    assert idx.owners("") == []
+
+
+def test_queue_replacement_refuses_login_of_another_account(conn):
+    db.queue_replacement(conn, "1.1.1 A", "+5519", "p", now="T1")
+    with pytest.raises(db.LoginTakenError) as e:
+        db.queue_replacement(conn, "1.7.1 B", "5519", "p", now="T2")
+    assert e.value.owners == ["1.1.1 A"]
+    assert db.get_account(conn, "1.7.1 B") is None             # строку не создали
+
+
+def test_fulfill_refuses_login_of_another_account(conn):
+    db.queue_replacement(conn, "A", "+5519", "p", now="T1")
+    db.upsert_account(conn, acc("B", vk_login="+old"), now="T1")
+    db.request_replacement(conn, "B", now="T1")
+    with pytest.raises(db.LoginTakenError):
+        db.fulfill_request(conn, "B", "+5519", "p", now="T2")
+    got = db.get_account(conn, "B")
+    assert got["vk_login"] == "+old" and got["request"] == "requested"   # ничего не поменяли
+
+
+def test_reissue_same_login_to_same_account_is_allowed(conn):
+    db.queue_replacement(conn, "A", "+5519", "p", now="T1")
+    assert db.queue_replacement(conn, "A", "+5519", "p2", now="T2") is True
+
+
+def test_freed_login_can_be_issued_again(conn):
+    """После замены у старого аккаунта креды перезаписаны — его прежний логин свободен."""
+    db.queue_replacement(conn, "A", "+5519", "p", now="T1")
+    db.queue_replacement(conn, "A", "+7777", "p", now="T2")   # A получил новый аккаунт
+    assert db.queue_replacement(conn, "B", "+5519", "p", now="T3") is True
+
+
+def test_duplicate_logins_lists_shared(conn):
+    db.upsert_account(conn, acc("A", vk_login="+5519"), now="T1")
+    db.upsert_account(conn, acc("B", vk_login="5519"), now="T1")   # старый дубль в данных
+    db.upsert_account(conn, acc("C", vk_login="+7777"), now="T1")
+    assert db.duplicate_logins(conn) == {"5519": ["A", "B"]}
+
+
+def test_draft_on_pending_request_does_not_block_issue(conn):
+    """Черновик выдающего в пендинг-заявке — не выданный аккаунт: выдаче не мешает."""
+    db.upsert_account(conn, acc("B", vk_login="+old"), now="T1")
+    db.request_replacement(conn, "B")
+    db.save_draft(conn, "B", "+5519", "p")                   # ошибочно вписали не в ту строку
+    assert db.queue_replacement(conn, "A", "+5519", "p", now="T2") is True
+    assert db.duplicate_logins(conn) == {}                    # и сверка не считает это дублем
+
+
+def test_deleted_account_does_not_hold_login(conn):
+    db.queue_replacement(conn, "A", "+5519", "p", now="T1")
+    db.set_status(conn, "A", "deleted", "T2")                 # профиль снят, строка осталась
+    assert db.queue_replacement(conn, "B", "+5519", "p", now="T3") is True
+
+
+def test_existing_duplicate_row_can_still_be_updated(conn):
+    """Старый дубль в данных (A и B держат один логин) не должен «замораживать» строки:
+    перевыдать тот же логин A можно — новый дубль от этого не появляется."""
+    db.upsert_account(conn, acc("A", vk_login="+5519"), now="T1")
+    db.upsert_account(conn, acc("B", vk_login="+5519"), now="T1")
+    assert db.LoginIndex(conn).new_duplicate_owners("A", "5519") == []
+    assert db.queue_replacement(conn, "A", "+5519", "p2", now="T2") is True
+    assert db.LoginIndex(conn).new_duplicate_owners("C", "+5519") == ["A", "B"]   # а новому — нельзя
+
+
+def test_fulfill_typo_name_reports_not_found_not_taken(conn):
+    db.queue_replacement(conn, "A", "+5519", "p", now="T1")
+    assert db.fulfill_request(conn, "нет-такой-заявки", "+5519", "p", now="T2") == 0
+
+
+def test_same_phone_in_other_format_is_a_duplicate(conn):
+    db.queue_replacement(conn, "A", "+79990000000", "p", now="T1")
+    with pytest.raises(db.LoginTakenError):
+        db.queue_replacement(conn, "B", "+7 999 000-00-00", "p", now="T2")
+
+
+def test_login_index_batch_blocks_second_new_row_with_same_login(conn):
+    idx = db.LoginIndex(conn)
+    assert idx.new_duplicate_owners("A", "+5519") == []
+    idx.record("A", "+5519")                                    # первую записали
+    assert idx.new_duplicate_owners("B", "5519") == ["A"]       # вторая в той же пачке — дубль
+
+
+def test_names_are_compared_exactly_as_stored(conn):
+    """«A » и «A» — разные строки в базе: запись под другим написанием имени создала бы
+    вторую строку с тем же логином, поэтому это дубль. А под тем же именем — нет."""
+    db.upsert_account(conn, acc("1.1.1 A ", vk_login="+5519"), now="T1")   # старое имя с пробелом
+    idx = db.LoginIndex(conn)
+    assert idx.new_duplicate_owners("1.1.1 A ", "+5519") == []
+    assert idx.new_duplicate_owners("1.1.1 A", "+5519") == ["1.1.1 A "]
+
+
+def test_batch_recreating_deleted_row_blocks_second_row_with_same_login(conn):
+    """Удалённую строку заводят заново (action=create) — в снимке она сразу держит логин,
+    и вторая строка с тем же логином в той же пачке получает отказ."""
+    db.upsert_account(conn, acc("A", vk_login="+5519"), now="T1")
+    db.set_status(conn, "A", "deleted", "T1")
+    skipped = []
+    n = db.upsert_accounts_checked(conn, [acc("A", vk_login="+5519", action="create"),
+                                          acc("C", vk_login="5519", action="create")],
+                                   now="T2", skipped=skipped)
+    assert n == 1 and skipped == [("C", ["A"])]
+
+
+def test_batch_issue_with_shared_index_blocks_repeat(conn):
+    db.lock_writes(conn)
+    idx = db.LoginIndex(conn)
+    db.queue_replacement(conn, "A", "+5519", "p", now="T1", idx=idx)
+    with pytest.raises(db.LoginTakenError):
+        db.queue_replacement(conn, "B", "5519", "p", now="T1", idx=idx)
+
+
+def test_status_requested_row_without_request_column_does_not_hold(conn):
+    """Строка из импорта со status='requested' (без колонки request) — тоже «ждёт
+    выдачи», как и в остальном коде: выдачу её старого логина не блокирует."""
+    db.upsert_account(conn, acc("A", vk_login="+5519"), now="T1")
+    db.set_status(conn, "A", "requested", "T1")
+    assert db.queue_replacement(conn, "B", "+5519", "p", now="T2") is True

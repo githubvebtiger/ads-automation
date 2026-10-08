@@ -723,11 +723,11 @@ function confirmModal(opt){ return new Promise(resolve=>{
   o.innerHTML='<div class="modal" style="width:420px"><div style="padding:22px 24px">'+
     '<div style="display:flex;align-items:center;gap:11px;margin-bottom:8px"><span style="width:34px;height:34px;border-radius:9px;background:'+(opt.danger?"#fdecec":"var(--accent-bg)")+';display:flex;align-items:center;justify-content:center;font-size:18px;flex:none">'+(opt.icon||(opt.danger?"⏹":"▶"))+'</span><div style="font-size:16.5px;font-weight:700">'+esc(opt.title||"Подтверждение")+'</div></div>'+
     '<div style="font-size:13.5px;color:var(--muted);line-height:1.55;padding-left:45px">'+(opt.message||"")+'</div></div>'+
-    '<div style="padding:14px 24px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:8px"><button class="btn" id="cmNo">'+esc(opt.cancelText||"Отмена")+'</button><button class="btn" id="cmYes" style="background:'+acc+';border-color:transparent;color:#fff">'+esc(opt.okText||"Подтвердить")+'</button></div></div>';
+    '<div style="padding:14px 24px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:8px">'+(opt.noCancel?'':'<button class="btn" id="cmNo">'+esc(opt.cancelText||"Отмена")+'</button>')+'<button class="btn" id="cmYes" style="background:'+acc+';border-color:transparent;color:#fff">'+esc(opt.okText||"Подтвердить")+'</button></div></div>';
   const done=v=>{ document.removeEventListener("keydown",onKey); o.remove(); resolve(v); };
   const onKey=e=>{ if(e.key==="Escape") done(false); if(e.key==="Enter") done(true); };
   o.onclick=e=>{ if(e.target===o) done(false); };
-  o.querySelector("#cmNo").onclick=()=>done(false);
+  const no=o.querySelector("#cmNo"); if(no) no.onclick=()=>done(false);
   o.querySelector("#cmYes").onclick=()=>done(true);
   document.addEventListener("keydown",onKey);
   document.body.appendChild(o); o.querySelector("#cmYes").focus();
@@ -770,7 +770,13 @@ async function issueItems(items){
   // профиля нет и прокси не задан — создавать не из чего, говорим прямо
   const np=(res.need_proxy)||[];
   if(np.length) setTimeout(()=>toast("⚠️ нет профиля в антике: "+np.join(", ")+" — впишите прокси в строке и повторите"), 2200);
+  showTaken(res.taken);
   refresh(); }catch(e){ toast(e.message); } }
+// Логин уже выдан другому аккаунту — сервер такие строки не выдал. Показываем окном,
+// а не тостом: это ошибка в кредах, её надо заметить и исправить.
+function showTaken(list){ if(!list||!list.length) return;
+  confirmModal({noCancel:true, danger:true, icon:"⚠", title:"Не выдано: логин уже занят", okText:"Понятно",
+    message:"Эти логины уже стоят у других аккаунтов — один VK-аккаунт нельзя выдать в два профиля. Проверьте креды:<br><br>"+list.slice(0,30).map(esc).join("<br>")+(list.length>30?"<br>… и ещё "+(list.length-30):"")}); }
 function cssq(s){ return String(s).replace(/["\\]/g,"\\$&"); }
 async function doRetry(name){ try{ const r=await api("/api/retry",{method:"POST",body:JSON.stringify({names:[name]})}); toast(r.retried.length?"Повтор запущен":((r.no_profile||[]).length?"Нет профиля — впишите прокси и нажмите «Заменить»":"Нечего повторять")); refresh(); }catch(e){ toast(e.message); } }
 async function doStop(name){ if(!await confirmModal({danger:true,title:"Остановить вход?",okText:"Остановить",message:"Попытки входа и авто-повтор для «"+esc(name)+"» будут остановлены. Вернуть — «Продолжить»."})) return;
@@ -1290,6 +1296,7 @@ async function loadCookies(o, files){
     '<div style="font-size:12px;color:var(--muted);margin-top:2px">Куки применятся к профилю при следующем входе (он запустится автоматически).</div>'+
     (okN>0?'<div style="margin-top:6px;color:#2f7d4d">✓ Войдут по кукам (без пароля): '+okN+'</div>':"")+
     ((d.no_auth||[]).length?'<div style="margin-top:6px;color:#b7671a">⚠ Нет куки сессии (remixsid) — эти НЕ войдут по кукам, пойдут на вход по паролю (возможна капча): '+d.no_auth.length+'<br><span style="color:var(--muted)">'+d.no_auth.slice(0,20).map(esc).join(", ")+(d.no_auth.length>20?" …":"")+'</span></div>':"")+
+    ((d.multi||[]).length?'<div style="margin-top:6px;color:#b7671a">⚠ Один логин стоит у нескольких аккаунтов — куки легли во все копии (это дубль в данных, его стоит убрать): '+d.multi.length+'<br><span style="color:var(--muted)">'+d.multi.slice(0,20).map(esc).join("<br>")+(d.multi.length>20?" …":"")+'</span></div>':"")+
     ((d.unmatched||[]).length?'<div style="margin-top:6px;color:#c23b3b">✕ Не найден аккаунт по логину (пропущены): '+d.unmatched.length+'<br><span style="color:var(--muted)">'+d.unmatched.slice(0,20).map(esc).join(", ")+(d.unmatched.length>20?" …":"")+'</span></div>':"")+
     ((d.errors||[]).length?'<div style="margin-top:6px;color:#c23b3b">✕ Пропущено с ошибкой: '+d.errors.length+'<br>'+d.errors.slice(0,20).map(esc).join("<br>")+'</div>':"");
   toast(d.saved.length?("Загружено: "+d.saved.length):"Ничего не загружено");
@@ -1414,7 +1421,7 @@ function openBulkReplace(){
   o.onclick=e=>{ if(e.target===o) o.remove(); };
   o.querySelector("#bcancel").onclick=()=>o.remove();
   o.querySelector("#bapply").onclick=async ev=>{ const items=parseBulk(o.querySelector("#bta").value); if(!items.length) return toast("Формат: имя логин:пароль"); ev.target.disabled=true;
-    try{ const r=await api("/api/replace",{method:"POST",body:JSON.stringify({items})}); toast("В очередь: "+r.done.length+(r.bad.length?", пропущено: "+r.bad.length:"")); o.remove(); refresh(); }catch(e){ toast(e.message); ev.target.disabled=false; } };
+    try{ const r=await api("/api/replace",{method:"POST",body:JSON.stringify({items})}); toast("В очередь: "+r.done.length+(r.bad.length?", пропущено: "+r.bad.length:"")); o.remove(); showTaken(r.taken); refresh(); }catch(e){ toast(e.message); ev.target.disabled=false; } };
   document.body.appendChild(o); o.querySelector("#bta").focus();
 }
 function parseBulk(text){ const out=[]; (text||"").split(/\r?\n/).forEach(line=>{ line=line.trim(); const ci=line.indexOf(":"); if(ci<0) return;

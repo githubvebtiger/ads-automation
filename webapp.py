@@ -494,9 +494,11 @@ def _need_proxy(conn, names) -> set:
 @app.post("/api/fulfill")
 def api_fulfill(body: FulfillBody, u: dict = Depends(require("admin", "issuer"))):
     """Выдать креды под заявки (ставит action=replace, воркер пересоздаст и войдёт)."""
-    done, missing, need_proxy = [], [], []
+    done, missing, need_proxy, taken = [], [], [], []
     with db.connect() as conn:
-        blocked = _need_proxy(conn, [(it.name or "").strip() for it in body.items])
+        blocked = _need_proxy(conn, [(it.name or "").strip() for it in body.items])  # сеть — до блокировки
+        db.lock_writes(conn)
+        idx = db.LoginIndex(conn)          # один снимок логинов на всю пачку
         for it in body.items:
             name = (it.name or "").strip()
             pwd = (it.password or "").strip()
@@ -507,20 +509,24 @@ def api_fulfill(body: FulfillBody, u: dict = Depends(require("admin", "issuer"))
             if name in blocked:                  # профиля нет и прокси не задан
                 need_proxy.append(name)
                 continue
-            if db.fulfill_request(conn, name, login, pwd):
-                done.append(name)
-            else:
-                missing.append(name)
-    return {"done": done, "missing": missing, "need_proxy": need_proxy}
+            try:
+                ok = db.fulfill_request(conn, name, login, pwd, idx=idx)
+            except db.LoginTakenError as exc:    # логин уже у другого аккаунта — не выдаём
+                taken.append(_taken_line(name, exc))
+                continue
+            (done if ok else missing).append(name)
+    return {"done": done, "missing": missing, "need_proxy": need_proxy, "taken": taken}
 
 
 @app.post("/api/replace")
 def api_replace(body: FulfillBody, u: dict = Depends(require("admin", "issuer"))):
     """Пакетная замена: вставили список `имя логин:пароль` — все встают в очередь
     на пересоздание+вход СРАЗУ, даже без предварительной заявки от сотрудника."""
-    done, bad, need_proxy = [], [], []
+    done, bad, need_proxy, taken = [], [], [], []
     with db.connect() as conn:
-        blocked = _need_proxy(conn, [(it.name or "").strip() for it in body.items])
+        blocked = _need_proxy(conn, [(it.name or "").strip() for it in body.items])  # сеть — до блокировки
+        db.lock_writes(conn)
+        idx = db.LoginIndex(conn)          # один снимок логинов на всю пачку
         for it in body.items:
             name = (it.name or "").strip()
             pwd = (it.password or "").strip()
@@ -530,9 +536,18 @@ def api_replace(body: FulfillBody, u: dict = Depends(require("admin", "issuer"))
             elif name in blocked:                # профиля нет и прокси не задан
                 need_proxy.append(name)
             else:
-                db.queue_replacement(conn, name, login, pwd)
+                try:
+                    db.queue_replacement(conn, name, login, pwd, idx=idx)
+                except db.LoginTakenError as exc:  # логин уже у другого аккаунта — не выдаём
+                    taken.append(_taken_line(name, exc))
+                    continue
                 done.append(name)
-    return {"done": done, "bad": bad, "need_proxy": need_proxy}
+    return {"done": done, "bad": bad, "need_proxy": need_proxy, "taken": taken}
+
+
+def _taken_line(name: str, exc) -> str:
+    """Строка отчёта: кому не выдали и у кого этот логин уже стоит."""
+    return f"{name}: логин {exc.login} уже выдан — {', '.join(exc.owners)}"
 
 
 @app.post("/api/draft")
@@ -785,17 +800,26 @@ async def api_cookies_load(files: list[UploadFile] = File(...),
     вешали панель. Отчёт: сохранено, не найдено по логину, без remixsid."""
     import cookie_convert
     saved, unmatched, no_auth, errors = [], [], [], []
+    multi = []        # один логин стоял у нескольких аккаунтов → куки легли во все (дубль данных)
     seen = 0
     who = u.get("username") or u["chat_id"]
     with db.connect() as conn:
         # логин → список кандидатов [(имя, profile_id, пароль)]: один логин бывает
         # у нескольких аккаунтов (дубли в данных), тогда выбираем по паролю.
+        # Удалённые аккаунты кладём отдельно и берём ТОЛЬКО если логин не нашёлся среди
+        # живых: иначе старая удалённая строка с тем же логином давала бы ложный «дубль»
+        # и отказ живому, а куки для аккаунта, который вернут через action=create, не
+        # терялись бы. Строки, ждущие выдачи, НАМЕРЕННО среди живых (в отличие от
+        # db._holds_login): куки как раз грузят под такие аккаунты до входа, и совпадение
+        # их логина с живым — реальный конфликт данных, его показывает отчёт «multi».
         by_login: dict[str, list] = {}
+        deleted_by_login: dict[str, list] = {}
         for a in db.list_accounts(conn):
             k = cookie_convert._login_key(a.get("vk_login") or "")
             if not k:
                 continue
-            by_login.setdefault(k, []).append(
+            bucket = deleted_by_login if (a.get("status") or "") == "deleted" else by_login
+            bucket.setdefault(k, []).append(
                 (a["name"], a.get("profile_id"), (a.get("vk_password") or "").strip()))
 
         def resolve(login_key, password):
@@ -807,7 +831,7 @@ async def api_cookies_load(files: list[UploadFile] = File(...),
             Поэтому при неуникальном логине пишем во ВСЕ копии, чей пароль совпал с
             паролем из файла (а не требуем переименовывать файл). Если пароль не совпал
             ни с одной копией — это реальный конфликт, оставляем 'AMBIG'."""
-            cand = by_login.get(login_key)
+            cand = by_login.get(login_key) or deleted_by_login.get(login_key)
             if not cand:
                 return None
             if len(cand) == 1:
@@ -847,6 +871,8 @@ async def api_cookies_load(files: list[UploadFile] = File(...),
                         errors.append(f"{r['login']}: логин у нескольких аккаунтов, пароль не совпал — пропущен"); continue
                     for nm, pid in hit:                # один VK-логин в нескольких пачках — пишем во все
                         store(nm, pid, r["cookies"], "импорт куков")
+                    if len(hit) > 1:                   # показываем дубль явно, а не просто «N из M»
+                        multi.append(f"{r['login']} → {', '.join(nm for nm, _ in hit)}")
             else:                                    # Netscape cookies.txt → по имени файла
                 seen += 1
                 stem = os.path.splitext(fname)[0].strip()
@@ -873,8 +899,10 @@ async def api_cookies_load(files: list[UploadFile] = File(...),
                     errors.append(f"{stem}: {exc}"); continue
                 for nm, pid in targets:
                     store(nm, pid, cookies, "загружены куки")
+                if len(targets) > 1:
+                    multi.append(f"{stem.split('_', 1)[0]} → {', '.join(nm for nm, _ in targets)}")
     return {"ok": True, "seen": seen, "saved": saved, "unmatched": unmatched,
-            "no_auth": no_auth, "errors": errors}
+            "no_auth": no_auth, "errors": errors, "multi": multi}
 
 
 class CookiesSetBody(BaseModel):

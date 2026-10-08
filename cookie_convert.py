@@ -20,6 +20,7 @@ expirationDate (число), hostOnly, session, sameSite.
 from __future__ import annotations
 
 import json
+import re
 
 HTTPONLY_PREFIX = "#HttpOnly_"
 
@@ -142,8 +143,23 @@ def from_kv_string(kv: str, domain: str = ".vk.ru", now=None) -> list[dict]:
 
 
 def _login_key(login: str) -> str:
-    """Нормализованный логин для сопоставления: без ведущего +, в нижнем регистре."""
-    return (login or "").strip().lstrip("+").lower()
+    """Нормализованный логин для сопоставления: без ведущего +, в нижнем регистре.
+    У телефона ещё убираем пробелы, дефисы, скобки и точки — «+7 999 000-00-00» и
+    «79990000000» один и тот же аккаунт. Телефоном считаем то, что после чистки — одни
+    цифры; прочие логины (почта, «ivan.petrov») не трогаем. Префикс 8→7 НЕ сводим: в
+    базе есть номера других стран на 8 (84… — Вьетнам), их нельзя склеить с +7.
+    Одна функция на весь код: и для куков, и для защиты от дублей (db.LoginIndex)."""
+    s = (login or "").strip().lower()
+    if "@" not in s:
+        digits = _PHONE_SEPARATORS.sub("", s)
+        if digits.lstrip("+").isdigit():
+            s = digits
+    return s.lstrip("+")
+
+
+# Разделители в записи телефона: любые пробелы (вкл. неразрывный из Telegram/таблиц),
+# дефис и юникод-тире, скобки, точки.
+_PHONE_SEPARATORS = re.compile(r"[\s\-‐-―−().]")
 
 
 def parse_vktalker(text: str) -> list[dict]:

@@ -17,18 +17,30 @@ def conn():
     c.close()
 
 
-def acc(name, action="", proxy="1.2.3.4:11223:u:pw", sheet="emp1"):
-    return {"name": name, "vk_login": "+1", "vk_password": "p",
+def acc(name, action="", proxy="1.2.3.4:11223:u:pw", sheet="emp1", login="+1"):
+    return {"name": name, "vk_login": login, "vk_password": "p",
             "proxy": proxy, "action": action, "sheet": sheet, "_row": 2}
 
 
 # --- ingest -------------------------------------------------------------------
 
 def test_ingest_upserts(conn):
-    n = sp.ingest(conn, [acc("vk-1"), acc("vk-2", action="create")], now="T1")
+    n = sp.ingest(conn, [acc("vk-1"), acc("vk-2", action="create", login="+2")], now="T1")
     assert n == 2
     assert {a["name"] for a in db.list_accounts(conn)} == {"vk-1", "vk-2"}
     assert {a["name"] for a in db.pending_actions(conn)} == {"vk-2"}
+
+
+def test_ingest_skips_login_already_used_by_another_account(conn):
+    """Строка таблицы с логином, который уже стоит у другого аккаунта, не пишется —
+    иначе один VK-аккаунт окажется в двух строках (два профиля в одном аккаунте)."""
+    sp.ingest(conn, [acc("1.1.1 A", login="+5519")], now="T1")
+    skipped = []
+    n = sp.ingest(conn, [acc("1.7.1 B", login="5519"), acc("1.1.1 A", login="+5519")],
+                  now="T2", skipped=skipped)
+    assert n == 1                                             # сам 1.1.1 A обновился (свой логин)
+    assert skipped == [("1.7.1 B", ["1.1.1 A"])]              # дубль отсеян, «+» не мешает
+    assert db.get_account(conn, "1.7.1 B") is None
 
 
 def test_ingest_skips_nameless(conn):
@@ -482,3 +494,14 @@ def test_create_survives_broken_cookies_json(conn):
         get_profile=lambda pid: {},
     )
     assert "cookies" not in created and created.get("name") == "vk-bad"
+
+
+def test_ingest_still_updates_rows_of_existing_duplicate(conn):
+    """Если дубль уже есть в базе, строки всё равно обновляются из таблицы — иначе
+    лишнюю копию нельзя было бы даже снять через action=delete."""
+    db.upsert_account(conn, acc("1.1.1 A", login="+5519"), now="T1")
+    db.upsert_account(conn, acc("1.7.1 B", login="+5519"), now="T1")
+    skipped = []
+    n = sp.ingest(conn, [acc("1.7.1 B", action="delete", login="+5519")], now="T2", skipped=skipped)
+    assert n == 1 and skipped == []
+    assert db.get_account(conn, "1.7.1 B")["action"] == "delete"
