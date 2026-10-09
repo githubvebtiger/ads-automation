@@ -471,3 +471,81 @@ def test_antik_snapshot_not_ok_when_antik_unreachable(monkeypatch, tmp_path):
     snap = worker.antik_snapshot()
     assert snap.ok is False and snap.profiles is None
     assert snap.is_orphan({"name": "a", "profile_id": "p"}) is False
+
+# --- мёртвые куки из базы снимаются после входа --------------------------------
+
+def _with_cookies(conn, name, cookies='[{"name": "remixsid", "value": "x"}]'):
+    db.set_cookies(conn, name, cookies, now="T1")
+
+
+def _dead_login(result="logged_in"):
+    def login(acc):
+        acc["cookies_dead"] = True       # так помечает main.login_account
+        return result
+    return login
+
+
+def test_login_batch_clears_dead_cookies(conn):
+    _ready(conn, "vk-1")
+    _with_cookies(conn, "vk-1")
+    worker.login_batch(conn, login_fn=_dead_login(), now="T2")
+    assert db.get_account(conn, "vk-1")["cookies"] is None
+    kinds = [r["kind"] for r in conn.execute("SELECT kind FROM account_log WHERE name='vk-1'")]
+    assert "cookies" in kinds
+
+
+def test_login_batch_clears_dead_cookies_after_vk_id_login(conn):
+    """После промаха по ленте вошли по живой сессии VK ID («уже залогинен») — мёртвые
+    куки из базы тоже снимаем, иначе они снова затрут сессию при следующем входе."""
+    _ready(conn, "vk-1")
+    _with_cookies(conn, "vk-1")
+    worker.login_batch(conn, login_fn=_dead_login("already_logged_in"), now="T2")
+    assert db.get_account(conn, "vk-1")["cookies"] is None
+
+
+def test_login_batch_keeps_dead_cookies_when_login_failed(conn):
+    """Вход по паролю не прошёл (капча/лимит) — куки оставляем: свежей сессии нет."""
+    _ready(conn, "vk-1")
+    _with_cookies(conn, "vk-1")
+    worker.login_batch(conn, login_fn=_dead_login("captcha"), now="T2")
+    assert db.get_account(conn, "vk-1")["cookies"]
+
+
+def test_login_batch_keeps_cookies_uploaded_during_login(conn):
+    """Пока шёл вход, оператор загрузил новые куки — их не трогаем."""
+    _ready(conn, "vk-1")
+    _with_cookies(conn, "vk-1", '[{"name": "remixsid", "value": "fresh"}]')
+
+    def login(acc):
+        # вход шёл со старыми куками (снимок до загрузки), в базе уже новые
+        acc["cookies"] = '[{"name": "remixsid", "value": "x"}]'
+        return _dead_login()(acc)
+    worker.login_batch(conn, login_fn=login, now="T2")
+    assert "fresh" in db.get_account(conn, "vk-1")["cookies"]
+
+
+def test_login_batch_keeps_working_cookies(conn):
+    _ready(conn, "vk-1")
+    _with_cookies(conn, "vk-1")
+    worker.login_batch(conn, login_fn=lambda a: "already_logged_in", now="T2")
+    assert db.get_account(conn, "vk-1")["cookies"]
+
+
+def test_login_batch_paused_keeps_dead_cookies(conn):
+    """Оператор нажал «Стоп» во время входа — результат входа не применяем, куки тоже."""
+    _ready(conn, "vk-1")
+    _with_cookies(conn, "vk-1")
+
+    def login(acc):
+        return _dead_login()(acc)
+    orig = db.get_account
+
+    def paused(c, name):
+        row = orig(c, name)
+        if row:
+            row["status"] = "paused"
+        return row
+    import unittest.mock as um
+    with um.patch.object(db, "get_account", paused):
+        worker.login_batch(conn, login_fn=login, now="T2")
+    assert orig(conn, "vk-1")["cookies"]

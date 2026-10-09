@@ -168,6 +168,7 @@ def main() -> None:
 
             def on_result(account, result):
                 db.set_status(conn, account["name"], result)
+                db.drop_dead_cookies(conn, account, result)   # как в воркере
                 conn.commit()
 
             results = run_batch(accounts, on_result=on_result)

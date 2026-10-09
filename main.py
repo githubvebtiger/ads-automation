@@ -26,6 +26,7 @@ for _stream in (sys.stdout, sys.stderr):
 
 from playwright.sync_api import sync_playwright
 
+import cookie_convert
 import undetectable
 from vk_login import VkLoginResult, ensure_logged_in
 
@@ -152,12 +153,14 @@ def login_account(account: dict, verbose: bool = False, profile_id: str | None =
     # откроется уже залогиненным. Раньше их досылали пачкой при загрузке на сайте,
     # и 30+ файлов вешали панель; здесь досылка распределяется по очереди входа.
     _cookies = (account.get("cookies") or "").strip()
+    injected_sids: set[str] = set()     # remixsid, которые подложили из базы
     if _cookies:
         try:
             import json as _json
             parsed = _json.loads(_cookies)
             if parsed:
                 undetectable.set_cookies(profile_id, parsed)
+                injected_sids = cookie_convert.session_ids(parsed)
                 log("→ Куки загружены в профиль (вход без пароля).")
         except Exception as exc:
             log(f"→ Не удалось положить куки в профиль: {exc}")
@@ -177,11 +180,22 @@ def login_account(account: dict, verbose: bool = False, profile_id: str | None =
             log("→ Захожу в VK...")
             t1 = time.perf_counter()
             tag = account.get("name") or str(profile_id)
+
+            def _dead_session(sids):
+                # VK не пустил по кукам сессии. Если среди них подложенная нами из базы —
+                # помечаем аккаунт: после входа воркер снимет куки из базы, иначе каждый
+                # следующий вход снова затирал бы свежую сессию профиля мёртвой кукой.
+                # Протухла собственная кука профиля — куки в базе ни при чём.
+                if set(sids) & injected_sids:
+                    account["cookies_dead"] = True
+                    log("→ Куки сессии из базы протухли — вход по паролю.")
+
             result = ensure_logged_in(context, page, account["vk_login"],
                                       account["vk_password"], tag=tag,
                                       proxy=account.get("proxy"),
                                       proxy_type=account.get("proxy_type")
-                                      or DEFAULT_PROXY_TYPE)
+                                      or DEFAULT_PROXY_TYPE,
+                                      on_dead_session=_dead_session)
             t_login = time.perf_counter() - t1
             log(f"→ Вход в VK занял {t_login:.1f}s (старт профиля {t_start:.1f}s), итог: {result}")
             return result

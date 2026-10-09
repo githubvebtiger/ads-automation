@@ -109,6 +109,14 @@ def test_has_auth_cookie():
         _line(".vk.com", "TRUE", "/", "TRUE", "0", "remixsid", ""))) is False  # пустое значение
 
 
+def test_session_ids_skip_deleted_and_any_case():
+    # «DELETED» — так VK затирает куку при выходе; имя бывает в другом регистре
+    cookies = [{"name": "remixsid", "value": "DELETED"}, {"name": "REMIXSID", "value": "a"},
+               {"name": "remixsid", "value": "b"}, {"name": "tmr", "value": "c"}]
+    assert cc.session_ids(cookies) == {"a", "b"}
+    assert cc.has_auth_cookie([{"name": "remixsid", "value": "deleted"}]) is False
+
+
 # --- выгрузка VKTalker (kv-строка, аккаунт на строку) --------------------------
 
 VKT_LINE = ("77757639638:PaSs`https:1.2.3.4:11223:u:p`Mozilla/5.0 (Win) Chrome"

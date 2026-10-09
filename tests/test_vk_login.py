@@ -495,7 +495,10 @@ def test_goto_home_reraises_after_all_attempts(monkeypatch):
 
 
 def test_ensure_already_logged_in():
-    assert v.ensure_logged_in(ctx_logged_in(), FakePage(), LOGIN, PWD) == v.VkLoginResult.ALREADY
+    # живая кука пускает на ленту (одной куки без ленты мало — см. протухшие куки ниже)
+    page = FakePage()
+    page.url = "https://vk.ru/feed"
+    assert v.ensure_logged_in(ctx_logged_in(), page, LOGIN, PWD) == v.VkLoginResult.ALREADY
 
 
 def test_ensure_failed_no_login_field():
@@ -1014,3 +1017,177 @@ def test_continue_as_clicks_primary_vkui_button():
 def test_continue_as_selectors_avoid_secondary_accent():
     """Не берём appearanceAccent: он есть и у «Войти в другой аккаунт»."""
     assert not any("appearanceAccent" in s for s in v.CONTINUE_AS_SELECTORS)
+
+# --- протухшая кука сессии: ей больше не верим, входим паролем -------------------
+
+class BouncePage(FakePage):
+    """Открываем ленту — VK уводит на адрес `bounce` (сессия мёртвая или проверка)."""
+    def __init__(self, bounce, **kw):
+        super().__init__(**kw)
+        self.url = "about:blank"
+        self._bounce = bounce
+
+    def goto(self, url, **k):
+        self.url = self._bounce if "feed" in url else url
+
+
+def test_has_auth_cookie_deleted_value_false():
+    # так VK затирает куку при выходе — это не сессия
+    assert v._has_auth_cookie(FakeContext([{"name": "remixsid", "value": "DELETED"}])) is False
+
+
+def test_bounced_to_login_urls():
+    assert v._bounced_to_login(UrlPage("https://id.vk.ru/auth?app_id=1")) is True
+    assert v._bounced_to_login(UrlPage("https://login.vk.com/?act=login")) is False  # SSO-переход
+    assert v._bounced_to_login(UrlPage("https://id.vk.ru/not_robot_captcha")) is False  # капча
+    assert v._bounced_to_login(UrlPage("https://vk.ru/login?u=2")) is True
+    assert v._bounced_to_login(UrlPage("https://m.vk.ru/")) is True         # лендинг
+    assert v._bounced_to_login(UrlPage("https://vk.ru/feed")) is False
+    assert v._bounced_to_login(UrlPage("https://id.vk.ru/account/#/main")) is False   # успех
+    assert v._bounced_to_login(UrlPage("about:blank")) is False             # сбой загрузки
+    # проверка/капча на сайте — сессия может быть живой; адрес входа в query не считается
+    assert v._bounced_to_login(
+        UrlPage("https://vk.ru/challenge.html?back=https://id.vk.ru/auth")) is False
+
+
+def _password_flow(monkeypatch):
+    monkeypatch.setattr(v, "_wait_for_next_step", lambda p, c: "password")
+    monkeypatch.setattr(v, "_wait_for_auth", lambda p, c: "logged_in")
+    return {'input[name="password"]', 'button[type="submit"]'}
+
+
+def _typed(page, sel='input[name="password"]'):
+    el = page._els[sel]
+    return el.filled or el.typed
+
+
+def test_dead_session_cookie_not_trusted_password_entered(monkeypatch):
+    """Кука протухла: VK увёл с ленты на вход. Раньше бот верил оставшейся куке и
+    отдавал «уже залогинен» (аккаунт «готов», а по факту разлогинен). Теперь ей не
+    верим и входим паролем; вызывающему сообщаем, какая кука мёртвая."""
+    ctx = FakeContext([{"name": "remixsid", "value": "dead"}])
+    page = BouncePage("https://id.vk.ru/auth?app_id=1", visible=_password_flow(monkeypatch))
+    dead = []
+    res = v.ensure_logged_in(ctx, page, LOGIN, PWD, on_dead_session=dead.append)
+    assert res == v.VkLoginResult.LOGGED_IN               # не ALREADY
+    assert dead == [{"dead"}]
+    assert _typed(page) == PWD
+    assert ctx.cookies() == [{"name": "remixsid", "value": "dead"}]   # из профиля не удаляем
+    assert v._DEAD_SIDS == {}                             # недоверие — только в пределах входа
+
+
+def test_unclear_feed_miss_distrusts_cookie_but_keeps_db(monkeypatch):
+    """Ушли не на вход (сбой загрузки/проверка): кука тоже не засчитывает вход, но о
+    мёртвых куках не сообщаем — базу трогать не за что."""
+    ctx = FakeContext([{"name": "remixsid", "value": "maybe"}])
+    page = BouncePage("https://vk.ru/challenge.html?x=1", visible=_password_flow(monkeypatch))
+    dead = []
+    res = v.ensure_logged_in(ctx, page, LOGIN, PWD, on_dead_session=dead.append)
+    assert res == v.VkLoginResult.LOGGED_IN               # не ALREADY по старой куке
+    assert dead == []
+
+
+def test_new_session_cookie_counts_after_dead_one():
+    """После промаха недоверие только к мёртвому значению: новая кука = вход."""
+    ctx = FakeContext([{"name": "remixsid", "value": "dead"}])
+    v._DEAD_SIDS[id(ctx)] = {"dead"}
+    try:
+        assert v._has_auth_cookie(ctx) is False
+        ctx._cookies = [{"name": "remixsid", "value": "fresh"}]
+        assert v._has_auth_cookie(ctx) is True
+    finally:
+        v._DEAD_SIDS.pop(id(ctx), None)
+
+
+def test_all_dead_session_cookies_distrusted(monkeypatch):
+    """remixsid бывает несколько (.vk.ru и .vk.com) — не верим ни одному из мёртвых."""
+    ctx = FakeContext([{"name": "remixsid", "value": "DELETED", "domain": ".vk.com"},
+                       {"name": "remixsid", "value": "a", "domain": ".vk.ru"},
+                       {"name": "remixsid", "value": "b", "domain": ".vk.com"}])
+    page = BouncePage("https://vk.ru/", visible=_password_flow(monkeypatch))
+    dead = []
+    res = v.ensure_logged_in(ctx, page, LOGIN, PWD, on_dead_session=dead.append)
+    assert res == v.VkLoginResult.LOGGED_IN
+    assert dead == [{"a", "b"}]
+
+
+def test_feed_with_login_form_is_bounce():
+    # VK оставил адрес ленты, но показал форму входа поверх — сессия мёртвая
+    page = UrlPage("https://vk.ru/feed", visible={'input[name="login"]'})
+    assert v._bounced_to_login(page) is True
+    assert v._bounced_to_login(UrlPage("https://vk.ru/feed")) is False
+
+
+def test_live_session_on_feed_still_already():
+    ctx = FakeContext([{"name": "remixsid", "value": "live"}])
+    page = BouncePage("https://vk.ru/feed")
+    dead = []
+    assert v.ensure_logged_in(ctx, page, LOGIN, PWD,
+                              on_dead_session=dead.append) == v.VkLoginResult.ALREADY
+    assert dead == []
+
+
+def test_on_feed_ignores_feed_in_query():
+    # адрес входа несёт ленту в redirect_uri — это не лента
+    assert v._on_feed(UrlPage("https://id.vk.ru/auth?redirect_uri=https://vk.ru/feed")) is False
+    assert v._on_feed(UrlPage("https://vk.ru/login?to=https://vk.ru/feed")) is False
+
+
+def test_feed_goto_failure_is_not_reported_as_dead(monkeypatch):
+    """Лента не загрузилась (сбой прокси), а вкладка стоит на старом адресе входа —
+    это не отказ VK: о мёртвых куках не сообщаем, базу не трогаем."""
+    class FailFeed(UrlPage):
+        def goto(self, url, **k):
+            if "feed" in url:
+                raise RuntimeError("net::ERR_TUNNEL_CONNECTION_FAILED")
+    ctx = FakeContext([{"name": "remixsid", "value": "x"}])
+    page = FailFeed("https://id.vk.ru/auth?app_id=1", visible=_password_flow(monkeypatch))
+    dead = []
+    v.ensure_logged_in(ctx, page, LOGIN, PWD, on_dead_session=dead.append)
+    assert dead == []
+
+
+def test_login_form_drawn_late_over_feed_is_not_already(monkeypatch):
+    """VK оставил адрес ленты и дорисовал форму входа через секунду. Одна проверка
+    засчитала бы «уже залогинен» — нужна устойчивость."""
+    class LateForm(UrlPage):
+        checks = 0
+
+        def query_selector(self, sel):
+            if sel == 'input[name="login"]':
+                LateForm.checks += 1
+                return FakeElement() if LateForm.checks > 1 else None
+            return super().query_selector(sel)
+    ctx = FakeContext([{"name": "remixsid", "value": "dead"}])
+    page = LateForm("https://vk.ru/feed", visible=_password_flow(monkeypatch))
+    res = v.ensure_logged_in(ctx, page, LOGIN, PWD)
+    assert res != v.VkLoginResult.ALREADY
+
+
+def test_sid_reissued_during_bounce_also_distrusted(monkeypatch):
+    """VK по ходу редиректа на вход перевыдал remixsid — новое значение тоже мёртвое."""
+    ctx = FakeContext([{"name": "remixsid", "value": "old"}])
+
+    class Reissue(BouncePage):
+        def goto(self, url, **k):
+            super().goto(url, **k)
+            if "feed" in url:
+                ctx._cookies = [{"name": "remixsid", "value": "reissued"}]
+    page = Reissue("https://id.vk.ru/auth?app_id=1", visible=_password_flow(monkeypatch))
+    dead = []
+    res = v.ensure_logged_in(ctx, page, LOGIN, PWD, on_dead_session=dead.append)
+    assert res == v.VkLoginResult.LOGGED_IN               # не ALREADY по перевыданной куке
+    assert dead == [{"old", "reissued"}]
+
+
+def test_live_feed_counts_even_for_distrusted_value():
+    """Открылась сама лента без формы входа — VK пустил, даже если значение куки
+    совпало с тем, что раньше считали мёртвым."""
+    ctx = FakeContext([{"name": "remixsid", "value": "x"}])
+    v._DEAD_SIDS[id(ctx)] = {"x"}
+    try:
+        assert v._logged_in(UrlPage("https://vk.ru/feed"), ctx) is True
+        assert v._logged_in(UrlPage("https://vk.ru/feed", visible={'input[name="login"]'}),
+                            ctx) is False
+    finally:
+        v._DEAD_SIDS.pop(id(ctx), None)

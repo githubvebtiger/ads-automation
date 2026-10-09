@@ -491,6 +491,24 @@ def set_cookies(conn, name: str, cookies_json: str | None, now: str | None = Non
                  ((cookies_json or None), now or _now(), name))
 
 
+def drop_dead_cookies(conn, acc: dict, result: str, now: str | None = None) -> bool:
+    """Снимает куки аккаунта после входа, если они доказанно мёртвые: VK по их куке
+    сессии увёл с ленты на вход (main.login_account ставит acc["cookies_dead"]), а
+    затем вход прошёл (паролем или по сессии VK ID) — в профиле свежая сессия. Иначе
+    каждый следующий вход снова подкладывал бы мёртвую куку поверх неё. При неудачном
+    входе куки не трогаем (по ним ещё может разбираться оператор), загруженные за время
+    входа — тоже."""
+    if not acc.get("cookies_dead") or result not in ("logged_in", "already_logged_in"):
+        return False
+    cur = get_account(conn, acc["name"])
+    if not cur or (cur.get("cookies") or "") != (acc.get("cookies") or ""):
+        return False
+    set_cookies(conn, acc["name"], None, now)
+    log_event(conn, acc["name"], "cookies",
+              "куки протухли (VK не пустил по ним), вход прошёл заново — куки сняты", now)
+    return True
+
+
 def clear_action(conn, name: str, now: str | None = None) -> None:
     _set_field(conn, name, "action", None, now)
 

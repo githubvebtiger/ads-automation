@@ -215,3 +215,44 @@ def test_login_no_cookies_no_set(monkeypatch):
     main.login_account({"name": "vk-1", "vk_login": "+1", "vk_password": "p"},
                        profile_id="PID", close_after=True)
     assert ev == []
+
+def _dead_session_login(sid):
+    def login(*a, **k):
+        k["on_dead_session"]({sid})     # VK не пустил по куке сессии sid
+        return "logged_in"
+    return login
+
+
+def _cookies_acc():
+    import json as _json
+    return {"name": "vk-1", "vk_login": "+1", "vk_password": "p",
+            "cookies": _json.dumps([{"name": "remixsid", "value": "x"},
+                                    {"name": "other", "value": "y"}])}
+
+
+def test_login_marks_injected_cookies_dead(monkeypatch):
+    """VK не пустил по куке, которую подложили из базы — помечаем аккаунт."""
+    _patch_login(monkeypatch, [])
+    monkeypatch.setattr(main.undetectable, "set_cookies", lambda pid, cookies: None)
+    monkeypatch.setattr(main, "ensure_logged_in", _dead_session_login("x"))
+    acc = _cookies_acc()
+    main.login_account(acc, profile_id="PID", close_after=True)
+    assert acc.get("cookies_dead") is True
+
+
+def test_login_no_mark_when_profile_own_cookie_died(monkeypatch):
+    # протухла собственная кука профиля, а не подложенная из базы — базу не трогаем
+    _patch_login(monkeypatch, [])
+    monkeypatch.setattr(main.undetectable, "set_cookies", lambda pid, cookies: None)
+    monkeypatch.setattr(main, "ensure_logged_in", _dead_session_login("other-sid"))
+    acc = _cookies_acc()
+    main.login_account(acc, profile_id="PID", close_after=True)
+    assert "cookies_dead" not in acc
+
+
+def test_login_no_mark_without_injected_cookies(monkeypatch):
+    _patch_login(monkeypatch, [])
+    monkeypatch.setattr(main, "ensure_logged_in", _dead_session_login("x"))
+    acc = {"name": "vk-1", "vk_login": "+1", "vk_password": "p"}
+    main.login_account(acc, profile_id="PID", close_after=True)
+    assert "cookies_dead" not in acc

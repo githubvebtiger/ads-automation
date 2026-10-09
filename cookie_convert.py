@@ -193,8 +193,17 @@ def parse_vktalker(text: str) -> list[dict]:
     return rows
 
 
+def session_ids(cookies: list[dict], names=("remixsid",)) -> set[str]:
+    """Значения кук сессии VK (remixsid) — по ним VK пускает на сайт. «DELETED» — так
+    VK затирает куку при выходе, это не сессия. Одно правило для загрузки куков
+    (webapp), подкладывания их в профиль (main) и проверки входа (vk_login)."""
+    want = {n.lower() for n in names}
+    return {str(c.get("value")) for c in cookies
+            if (c.get("name") or "").lower() in want and c.get("value")
+            and str(c.get("value")).upper() != "DELETED"}
+
+
 def has_auth_cookie(cookies: list[dict], names=("remixsid",)) -> bool:
     """Есть ли среди кук та, что означает залогиненную сессию VK (remixsid).
     Без неё профиль откроется гостем — предупреждаем до создания, а не после."""
-    want = {n.lower() for n in names}
-    return any((c.get("name") or "").lower() in want and c.get("value") for c in cookies)
+    return bool(session_ids(cookies, names))

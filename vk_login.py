@@ -25,7 +25,9 @@ import random
 import re
 import uuid
 from pathlib import Path
+from urllib.parse import urlparse
 
+import cookie_convert
 from captcha_solver import CaptchaSolverError, get_api_key, solve_vk_captcha
 
 LOGS_DIR = Path(__file__).parent / "logs"
@@ -54,6 +56,13 @@ CONTINUE_WAIT_ATTEMPTS = int(os.environ.get("VK_CONTINUE_WAIT_ATTEMPTS", "20"))
 # ему верить (× interval_ms). Защита от преждевременного закрытия профиля во время
 # загрузки, когда экран мелькает частичным текстом. По умолчанию 3 (~1.5с при 500мс).
 STABLE_CHECKS = int(os.environ.get("VK_STABLE_CHECKS", "3"))
+
+# Быстрый путь по кукам: сколько раз (раз в секунду) смотреть, куда VK увёл с ленты,
+# и сколько проверок подряд увода на вход считать отказом (мёртвая сессия).
+# Тот же счётчик «подряд» и для успеха: форма входа поверх ленты может дорисоваться.
+FEED_SETTLE_CHECKS = max(1, int(os.environ.get("VK_FEED_SETTLE_CHECKS", "6")))
+FEED_BOUNCE_CHECKS = min(FEED_SETTLE_CHECKS,
+                         max(1, int(os.environ.get("VK_FEED_BOUNCE_CHECKS", "2"))))
 
 # Сколько ждать перехода на вход по паролю с экрана MAX-подтверждения. На экране
 # «Enter code from MAX» пункт выбора способа появляется только после отсчёта
@@ -388,12 +397,24 @@ def _dump_page(page, name: str) -> None:
         pass
 
 
+# Значения remixsid, с которыми VK уже НЕ пустил на ленту в этом входе (ключ —
+# id(context)). Мёртвая кука остаётся в профиле, и без этого каждая проверка «вошли?»
+# верила бы ей: пароль не вводился, аккаунт получал «готов», оставаясь разлогиненным.
+# Из профиля её не удаляем (ошибиться и снести живую сессию хуже) — просто не верим
+# ЭТИМ значениям (всем: их бывает несколько, на .vk.ru и .vk.com); после настоящего
+# входа VK выдаёт новое.
+_DEAD_SIDS: dict[int, set[str]] = {}
+
+
+def _session_ids(context) -> set[str]:
+    """Значения кук сессии в профиле, которым ещё верим в этом входе."""
+    return cookie_convert.session_ids(context.cookies()) - _DEAD_SIDS.get(id(context), set())
+
+
 def _has_auth_cookie(context) -> bool:
-    """remixsid выставляется VK только для авторизованной сессии."""
-    for c in context.cookies():
-        if c.get("name") == "remixsid" and c.get("value"):
-            return True
-    return False
+    """remixsid выставляется VK только для авторизованной сессии (без «DELETED» и без
+    значений, с которыми VK уже не пустил на ленту в этом входе)."""
+    return bool(_session_ids(context))
 
 
 # Личный кабинет VK ID: при прямом входе профиль после авторизации уходит СЮДА
@@ -411,21 +432,62 @@ def _on_account_page(page) -> bool:
 
 
 def _logged_in(page, context) -> bool:
-    """Признак успешного входа: кука remixsid ИЛИ мы уже в кабинете VK ID."""
-    return _has_auth_cookie(context) or _on_account_page(page)
+    """Признак успешного входа: кука remixsid, которой верим, ИЛИ мы в кабинете VK ID,
+    ИЛИ VK открыл саму ленту (туда пускают только живую сессию — даже если её значение
+    совпало с тем, что раньше не пустило)."""
+    return (_has_auth_cookie(context) or _on_account_page(page)
+            or _on_live_feed(page, context))
+
+
+def _url_parts(page) -> tuple[str, str]:
+    """(хост, путь) текущей страницы — без query: адрес входа часто несёт ленту в
+    redirect_uri, и подстрока «vk.ru/feed» там ложно означала бы ленту."""
+    try:
+        parts = urlparse((page.url or "").lower())
+    except Exception:
+        return "", ""
+    return parts.hostname or "", parts.path or "/"
+
+
+_SITE_HOSTS = ("vk.ru", "www.vk.ru", "vk.com", "www.vk.com", "m.vk.ru", "m.vk.com")
+_ID_HOSTS = ("id.vk.ru", "id.vk.com")
 
 
 # Адрес ленты VK (vk.ru/feed): сюда попадаем ТОЛЬКО залогиненными. Если кука протухла,
 # VK уводит на вход и /feed из URL пропадает — значит быстрый путь не сработал.
-FEED_URL_MARKERS = ("vk.ru/feed", "vk.com/feed")
-
-
 def _on_feed(page) -> bool:
+    host, path = _url_parts(page)
+    return host in _SITE_HOSTS and path.startswith("/feed")
+
+
+def _on_live_feed(page, context) -> bool:
+    """Открыта лента, есть кука сессии и нет формы входа поверх — VK пустил.
+    Сначала дешёвая проверка адреса: _poll зовёт это каждые полсекунды."""
+    if not _on_feed(page):
+        return False
     try:
-        url = (page.url or "").lower()
+        has_sid = bool(cookie_convert.session_ids(context.cookies()))
     except Exception:
         return False
-    return any(m in url for m in FEED_URL_MARKERS)
+    return has_sid and not _login_field_visible(page)
+
+
+# Куда VK уводит с /feed, когда сессия мёртвая: форма входа VK ID, /login или лендинг.
+# Сравниваем разобранные хост и путь, а не подстроку: кабинет id.vk.ru/account (это
+# успех) и проверка/капча (challenge — сессия может быть живой) сюда НЕ входят.
+def _bounced_to_login(page) -> bool:
+    """Открыли ленту, а VK явно показал вход — значит, сессия в профиле мёртвая.
+    Строгая проверка: по ней снимаются куки из базы, поэтому сомнительное (сбой
+    загрузки, капча, SSO-переход через login.vk.*) — НЕ отказ."""
+    host, path = _url_parts(page)
+    if host in _ID_HOSTS:                      # форма входа VK ID (не кабинет, не капча)
+        return path.startswith("/auth") or path.startswith("/login")
+    if host in _SITE_HOSTS:
+        if path in ("/", "/index.php") or path.startswith("/login"):
+            return True
+        # VK оставил адрес ленты, но показал форму входа поверх
+        return path.startswith("/feed") and _login_field_visible(page)
+    return False
 
 
 def _body_text(page) -> str:
@@ -1008,7 +1070,19 @@ def _focus_window(context, page) -> None:
 
 
 def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = "",
-                     proxy: str | None = None, proxy_type: str = "http") -> str:
+                     proxy: str | None = None, proxy_type: str = "http",
+                     on_dead_session=None) -> str:
+    try:
+        return _ensure_logged_in(context, page, vk_login, vk_password, tag=tag,
+                                 proxy=proxy, proxy_type=proxy_type,
+                                 on_dead_session=on_dead_session)
+    finally:
+        _DEAD_SIDS.pop(id(context), None)   # недоверие живёт только в пределах входа
+
+
+def _ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = "",
+                      proxy: str | None = None, proxy_type: str = "http",
+                      on_dead_session=None) -> str:
     """Гарантирует вход в VK. Возвращает один из VkLoginResult.*
 
     tag — префикс для скриншотов (имя профиля), чтобы при параллельных входах
@@ -1016,7 +1090,11 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = 
 
     proxy / proxy_type — прокси аккаунта (из БД или accounts.json). Нужны только
     для авто-решения капчи: Rucaptcha должен открыть её с того же IP, что и
-    профиль. Без прокси или без RUCAPTCHA_API_KEY капча → CAPTCHA (ручной режим)."""
+    профиль. Без прокси или без RUCAPTCHA_API_KEY капча → CAPTCHA (ручной режим).
+
+    on_dead_session(sids) — вызывается, если VK устойчиво увёл с ленты на вход, то есть
+    куки сессии remixsid со значениями sids мёртвые: вызывающий может снять их у себя,
+    чтобы не подкладывать в профиль снова."""
     vk_login = vk_login or ""        # None-safe: без кредов не падаем на "@" in None
     vk_password = vk_password or ""
 
@@ -1041,16 +1119,46 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = 
     # сайт (профиль остаётся на /feed, где его и ждёт человек, а не на панели VK ID).
     # Кука протухла → VK уводит на вход: /feed пропадает из URL или всплывает поле
     # логина — тогда молча откатываемся на обычный поток VK ID ниже.
-    if _has_auth_cookie(context):
+    sids = _session_ids(context)
+    if sids:
+        loaded = True
         try:
             _goto_home(page, VK_FEED_URL)
             _pause(page, 1500, 2500)
         except Exception:
-            pass
-        if _on_feed(page) and _has_auth_cookie(context) and not _login_field_visible(page):
-            shot("already_logged_in")
-            return VkLoginResult.ALREADY
+            loaded = False      # лента не загрузилась — это сбой сети, а не отказ VK
+        # Редирект доезжает не сразу: даём адресу устояться. И успех (лента без формы
+        # входа), и отказ (увод на вход) засчитываем, только увидев их
+        # FEED_BOUNCE_CHECKS проверок подряд — форма поверх ленты дорисовывается позже.
+        on_feed = bounced = 0
+        for i in range(FEED_SETTLE_CHECKS):
+            on_feed = on_feed + 1 if _on_live_feed(page, context) else 0
+            if on_feed >= FEED_BOUNCE_CHECKS:
+                shot("already_logged_in")
+                return VkLoginResult.ALREADY
+            bounced = bounced + 1 if loaded and _bounced_to_login(page) else 0
+            if bounced >= FEED_BOUNCE_CHECKS or i == FEED_SETTLE_CHECKS - 1:
+                break
+            try:
+                page.wait_for_timeout(1000)
+            except Exception:
+                break
         shot("00_feed_miss")   # куки не прошли — дальше обычный поток VK ID
+        # С этими куками на ленту не пустили — дальше им не верим (см. _DEAD_SIDS),
+        # иначе вход «завершался» по ним же, без пароля. Так и при неясном промахе
+        # (сбой загрузки, капча): живую сессию поток ниже всё равно узнает по кабинету
+        # VK ID, «Продолжить как» или открытой ленте, а мёртвая кука больше не даст
+        # ложное «готов». Добираем и значения, выданные VK по ходу редиректа.
+        try:
+            sids = sids | cookie_convert.session_ids(context.cookies())
+        except Exception:
+            pass
+        _DEAD_SIDS[id(context)] = sids
+        if bounced >= FEED_BOUNCE_CHECKS and on_dead_session:
+            try:
+                on_dead_session(sids)
+            except Exception:
+                pass
 
     # Прямой вход: id.vk.ru/auth сразу отдаёт форму логина, минуя лендинг и клик
     # «Войти». Если выключен (VK_AUTH_URL="") — сразу идём на лендинг.
