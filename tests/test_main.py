@@ -256,3 +256,21 @@ def test_login_no_mark_without_injected_cookies(monkeypatch):
     acc = {"name": "vk-1", "vk_login": "+1", "vk_password": "p"}
     main.login_account(acc, profile_id="PID", close_after=True)
     assert "cookies_dead" not in acc
+
+
+
+def test_login_skips_cookies_of_other_login(monkeypatch):
+    """Строка из базы, куки от прежнего логина (выдали новые креды) — в профиль их не
+    кладём, иначе он открылся бы в старом аккаунте."""
+    import json as _json
+    ev = []
+    _patch_login(monkeypatch, [])
+    monkeypatch.setattr(main.undetectable, "set_cookies", lambda pid, cookies: ev.append("set"))
+    acc = {"name": "vk-1", "vk_login": "+7000", "vk_password": "p",
+           "cookies": _json.dumps([{"name": "remixsid", "value": "x"}]),
+           "cookies_login": "+5519", "old_login": "+5519", "request": None, "status": "replaced"}
+    main.login_account(acc, profile_id="PID", close_after=True)
+    assert ev == []
+    acc["cookies_login"] = "7000"                       # куки нового логина — кладём
+    main.login_account(acc, profile_id="PID", close_after=True)
+    assert ev == ["set"]

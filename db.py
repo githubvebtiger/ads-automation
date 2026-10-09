@@ -18,6 +18,7 @@
 для детерминированных тестов.
 """
 
+import json
 import os
 import sqlite3
 import uuid
@@ -54,6 +55,8 @@ CREATE TABLE IF NOT EXISTS accounts (
     attempts     INTEGER DEFAULT 0,  -- число попыток входа (для авто-ретрая с бэк-оффом)
     proxy_guess  INTEGER DEFAULT 0,  -- 1 = прокси взят из пачки (догадка), надо перепроверить
     cookies      TEXT,   -- JSON-массив куков (из Netscape): профиль поднимается залогиненным
+    cookies_login TEXT,  -- логин, ЧЬИ это куки (сессия конкретного VK-аккаунта)
+    old_login    TEXT,   -- логин заменяемого аккаунта на момент заявки
     updated_at   TEXT
 );
 CREATE TABLE IF NOT EXISTS boards (
@@ -163,6 +166,10 @@ _LATER_COLUMNS = (
     ("vk_id", "TEXT"),
     ("new_profile", "INTEGER DEFAULT 0"),   # 1 = профиля в антике ещё нет, создаём с нуля
     ("cookies", "TEXT"),                    # JSON-массив куков для входа без пароля
+    ("vk_login", "TEXT"),                   # были всегда; на совсем древних схемах — нет
+    ("vk_password", "TEXT"),
+    ("cookies_login", "TEXT"),              # чей логин у загруженных куков
+    ("old_login", "TEXT"),                  # логин заменяемого аккаунта на момент заявки
 )
 
 # Колонки, добавленные позже в таблицу replacements (для миграции старых БД).
@@ -222,6 +229,15 @@ def init(conn) -> None:
     for col, coltype in _LATER_COLUMNS:
         if col not in cols:
             conn.execute(f"ALTER TABLE accounts ADD COLUMN {col} {coltype}")
+    # Разметка владельцев куков, загруженных до появления cookies_login, — один раз
+    # (флаг в settings, а не скан таблицы на каждом подключении). Коммитим сразу вместе
+    # с флагом: откат первой транзакции после деплоя не должен её терять.
+    if not conn.execute("SELECT 1 FROM settings WHERE key=?",
+                        (_COOKIES_OWNER_MIGRATION,)).fetchone():
+        _backfill_cookies_login(conn)
+        conn.execute("INSERT OR REPLACE INTO settings(key, value, updated_at, updated_by) "
+                     "VALUES(?, '1', ?, 'migration')", (_COOKIES_OWNER_MIGRATION, _now()))
+        conn.commit()
     rcols = {r[1] for r in conn.execute("PRAGMA table_info(replacements)").fetchall()}
     for col, coltype in _LATER_COLUMNS_REPL:
         if col not in rcols:
@@ -484,11 +500,117 @@ def set_vk_id(conn, name: str, vk_id: str, now: str | None = None) -> None:
                  ((vk_id or "").strip(), now or _now(), name))
 
 
-def set_cookies(conn, name: str, cookies_json: str | None, now: str | None = None) -> None:
+# Владелец куков неизвестен: в профиль такие не подкладываем (см. cookies_usable).
+UNKNOWN_COOKIES_LOGIN = "?"
+_COOKIES_OWNER_MIGRATION = "migration_cookies_owner"
+
+
+def _backfill_cookies_login(conn) -> None:
+    """Миграция: чьи куки, загруженные до появления cookies_login. Доверяем (куки
+    текущего логина), только если куки загружены ПОСЛЕ любого события замены — заявки,
+    выдачи, отмены, снятия с доски: в промежутке строке мог смениться логин (черновик
+    остаётся и после отмены). Загруженные раньше, без записи в журнале, у строки без
+    логина и у заявок, ждущих выдачи, — владелец «неизвестен»: иначе после выдачи они
+    открыли бы новый профиль в старом аккаунте. Смену логина через таблицу/«добавить»
+    журнал не пишет — её миграция не видит (только данные до этого обновления)."""
+    rows = conn.execute("SELECT * FROM accounts WHERE cookies IS NOT NULL AND cookies != '' "
+                        "AND cookies_login IS NULL").fetchall()
+    for row in rows:
+        name = row["name"] if hasattr(row, "keys") else row[0]
+        r = dict(row) if hasattr(row, "keys") else {"name": name}
+        last_ck = conn.execute(
+            "SELECT MAX(ts) FROM account_log WHERE name=? AND kind='cookies' "
+            "AND detail NOT LIKE 'куки сняты%' AND detail NOT LIKE 'куки протухли%'",
+            (name,)).fetchone()[0]
+        last_change = conn.execute(
+            "SELECT MAX(ts) FROM account_log WHERE name=? AND kind IN "
+            "('request', 'fulfilled', 'cancelled', 'unlinked')", (name,)).fetchone()[0]
+        trusted = (bool(last_ck) and (not last_change or last_ck > last_change)
+                   and not is_pending(r)
+                   and bool(cookie_convert._login_key(r.get("vk_login") or "")))
+        if trusted:
+            conn.execute("UPDATE accounts SET cookies_login=vk_login WHERE name=?", (name,))
+        else:
+            conn.execute("UPDATE accounts SET cookies_login=? WHERE name=?",
+                         (UNKNOWN_COOKIES_LOGIN, name))
+
+
+def set_cookies(conn, name: str, cookies_json: str | None, now: str | None = None,
+                login: str | None = None) -> None:
     """Куки аккаунта (JSON-строка из cookie_convert). При создании профиля они
-    кладутся в него, и он открывается уже залогиненным. Пусто/None — сброс."""
-    conn.execute("UPDATE accounts SET cookies=?, updated_at=? WHERE name=?",
-                 ((cookies_json or None), now or _now(), name))
+    кладутся в него, и он открывается уже залогиненным. Пусто/None — сброс.
+
+    login — ЧЕЙ это логин (из имени файла/строки выгрузки). Запоминаем его: куки —
+    сессия конкретного VK-аккаунта, и после выдачи строке нового логина старые куки
+    открыли бы профиль в СТАРОМ аккаунте (см. cookies_usable). Не передан (файл по
+    имени аккаунта, ручная вставка) — куки текущего логина строки. У заявки без
+    нового логина это логин заменяемого аккаунта: пока заявка ждёт, такие куки не
+    используются, после выдачи — тоже (логин сменился), а после отмены — снова в деле.
+    Логина в строке нет или заявка подана до появления old_login — владелец
+    «неизвестен». Ничего не удаляем."""
+    if not cookies_json:
+        conn.execute("UPDATE accounts SET cookies=NULL, cookies_login=NULL, updated_at=? "
+                     "WHERE name=?", (now or _now(), name))
+        return
+    owner = (login or "").strip() or None
+    if owner is None:
+        row = get_account(conn, name) or {}
+        cur = (row.get("vk_login") or "").strip()
+        if not cookie_convert._login_key(cur) or (is_pending(row)
+                                                  and row.get("old_login") is None):
+            owner = UNKNOWN_COOKIES_LOGIN
+        else:
+            owner = cur
+    conn.execute("UPDATE accounts SET cookies=?, cookies_login=?, updated_at=? WHERE name=?",
+                 (cookies_json, owner, now or _now(), name))
+
+
+def is_pending(row: dict) -> bool:
+    """Ждёт выдачи: request='requested' ИЛИ status='requested' (строки из импорта)."""
+    return (row.get("request") or "") == "requested" or (row.get("status") or "") == "requested"
+
+
+def cookies_usable(row: dict) -> bool:
+    """Можно ли подкладывать куки строки в профиль: это куки ЕЁ текущего логина.
+      * куки чужого логина (строке выдали новые креды) — нет: профиль открылся бы в
+        старом, часто забаненном аккаунте, и бот поставил бы «готов»;
+      * заявка, ждущая выдачи, — только куки, загруженные под НОВЫЙ логин (не под
+        логин заменяемого аккаунта, old_login; '' — старого логина не было). У заявки,
+        поданной до появления old_login (NULL), старого логина не знаем — пока она ждёт,
+        куки не считаем (после выдачи решит совпадение логина).
+    Владелец неизвестен (NULL или «?») — тоже нет. Куки при этом не удаляются:
+    отменили заявку без черновика — они снова в деле."""
+    if not (row.get("cookies") or "").strip():
+        return False
+    key = cookie_convert._login_key
+    owner = row.get("cookies_login")
+    if owner is None or owner == UNKNOWN_COOKIES_LOGIN:
+        return False
+    owner_key = key(owner)
+    if not owner_key or owner_key != key(row.get("vk_login") or ""):
+        return False
+    if is_pending(row):
+        if row.get("old_login") is None:
+            return False
+        old = key(row.get("old_login"))
+        return not old or owner_key != old
+    return True
+
+
+def cookies_to_inject(acc: dict) -> list | None:
+    """Куки, которые можно положить в профиль аккаунта, или None. Строка из базы
+    (есть cookies_login) — только куки её текущего логина (cookies_usable); словарь
+    из accounts.json (без колонок базы) — как есть. Битый JSON — None."""
+    raw = (acc.get("cookies") or "").strip()
+    if not raw:
+        return None
+    if "cookies_login" in acc and not cookies_usable(acc):
+        return None
+    try:
+        parsed = json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+    return parsed or None
 
 
 def drop_dead_cookies(conn, acc: dict, result: str, now: str | None = None) -> bool:
@@ -556,10 +678,15 @@ def request_replacement(conn, name: str, requested_by: str | None = None,
     reason = (reason or "").strip() or None
     conn.execute("INSERT OR IGNORE INTO accounts (name, updated_at) VALUES (?, ?)", (name, now))
     # action=NULL: заявка только ставит в очередь на выдачу; незавершённая команда
-    # (напр. replace от прошлого раза) не должна молча пересоздать живой профиль
+    # (напр. replace от прошлого раза) не должна молча пересоздать живой профиль.
+    # old_login — логин заменяемого аккаунта: его куки к заявке не относятся (см.
+    # cookies_usable). Повторная заявка на ждущую строку его не трогает — там может
+    # быть уже вписанный черновик нового логина.
     conn.execute(
         "UPDATE accounts SET request='requested', requested_by=?, requested_chat=?, "
-        "reason=?, status='requested', action=NULL, updated_at=? WHERE name=?",
+        "reason=?, status='requested', action=NULL, "
+        "old_login=CASE WHEN request='requested' OR status='requested' "
+        "THEN old_login ELSE COALESCE(vk_login, '') END, updated_at=? WHERE name=?",
         (requested_by, requested_chat, reason, now, name),
     )
     repl_start(conn, name, requested_by, requested_chat, now, reason, ticket)

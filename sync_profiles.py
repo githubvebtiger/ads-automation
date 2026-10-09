@@ -13,7 +13,6 @@
     python sync_profiles.py --apply    # выполнить
 """
 
-import json
 import os
 import random
 import sys
@@ -112,14 +111,10 @@ def _do_create(acc, create_profile, to_cloud, get_profile, proxy_type,
     # Куки (если загружены): кладём в профиль при создании — он откроется уже
     # залогиненным, и шаг входа по паролю пропускается (пароль остаётся в запасе,
     # если куки протухли). Битый JSON не должен сорвать создание профиля.
-    _cookies = (acc.get("cookies") or "").strip()
-    if _cookies:
-        try:
-            parsed = json.loads(_cookies)
-            if parsed:
-                config["cookies"] = parsed
-        except (ValueError, TypeError):
-            pass
+    # Только куки текущего логина: куки прежнего аккаунта открыли бы профиль в нём.
+    parsed = db.cookies_to_inject(acc)
+    if parsed:
+        config["cookies"] = parsed
     pid = create_profile(config)
     if pid and on_created:
         try:

@@ -610,7 +610,8 @@ function detRow(a, actw){
   const doneIc=iconAct(nm,"done","✓","Отметить готовым — вход сделан вручную");
   // куки: вход без пароля. Зелёная, если уже загружены. Не показываем у выданных
   // (там уже вошли) — только пока аккаунт ждёт/в проблеме/в работе.
-  const ckIc=(b==="ready")?"":'<button class="btn sm'+(a.has_cookies?" ok":"")+'" data-ck="'+nm+'" title="'+(a.has_cookies?"Куки загружены — заменить/снять":"Загрузить куки (вход без пароля)")+'" style="width:30px;height:30px;flex:none;padding:0;display:inline-flex;align-items:center;justify-content:center;font-size:14px;line-height:1;color:'+(a.has_cookies?"#2f7d4d":"var(--faint)")+'">🍪</button>';
+  const ckStale=a.cookies_stored&&!a.has_cookies;   // хранятся, но не от текущего логина
+  const ckIc=(b==="ready")?"":'<button class="btn sm'+(a.has_cookies?" ok":"")+'" data-ck="'+nm+'" title="'+(a.has_cookies?"Куки загружены — заменить/снять":(ckStale?"Куки сохранены, но не от текущего логина — в профиль не пойдут. Заменить/снять":"Загрузить куки (вход без пароля)"))+'" style="width:30px;height:30px;flex:none;padding:0;display:inline-flex;align-items:center;justify-content:center;font-size:14px;line-height:1;color:'+(a.has_cookies?"#2f7d4d":(ckStale?"#a86a12":"var(--faint)"))+'">🍪</button>';
   let act="";
   if(paused) act='<button class="btn sm pri" data-give="'+nm+'" title="Пересоздать профиль" style="padding:7px 11px">Заменить</button> <button class="btn sm" data-resume="'+nm+'" title="Вернуть в очередь на вход">Продолжить</button> '+ckIc+delIc;
   else if(b==="waiting") act='<button class="btn sm pri" data-give="'+nm+'" style="padding:7px 16px">Выдать</button> '+ckIc+delIc;
@@ -1234,7 +1235,7 @@ function openSched(){
 // по логину; отдельные cookies.txt → по имени файла). Один вход вместо трёх.
 // куки одного аккаунта: вставить текст cookies.txt или бросить файл (имя не важно)
 function openCookieFor(name){
-  const has=(ACC.find(a=>a.name===name)||{}).has_cookies;
+  const has=(ACC.find(a=>a.name===name)||{}).cookies_stored;
   const o=document.createElement("div"); o.className="over";
   o.innerHTML='<div class="modal" style="width:460px">'+
     '<div style="flex:none;padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:700">Куки — '+esc(name)+'</div>'+
@@ -1258,10 +1259,11 @@ function openCookieFor(name){
   const save=o.querySelector("#cksave"); save.onclick=async()=>{
     save.disabled=true; msg.style.display="none";
     try{ const r=await api("/api/cookies/set",{method:"POST",body:JSON.stringify({name,text:ta.value})});
-      if(r.count&&!r.has_auth){ msg.style.display="block"; msg.style.color="#b7671a";
-        msg.textContent="Загружено "+r.count+", но нет куки сессии (remixsid) — по кукам не войдёт, пойдёт на пароль. Всё равно сохранено."; }
+      const warn=r.count&&!r.has_auth?"Загружено "+r.count+", но нет куки сессии (remixsid) — по кукам не войдёт, пойдёт на пароль. Всё равно сохранено."
+        :(r.count&&r.usable===false?"Сохранено, но в профиль не пойдёт: в заявке ещё не вписан новый логин (или логина нет). Впишите новый логин и загрузите куки снова.":"");
+      if(warn){ msg.style.display="block"; msg.style.color="#b7671a"; msg.textContent=warn; }
       toast(r.count?("Куки загружены: "+r.count):"Куки сняты");
-      if(!(r.count&&!r.has_auth)){ o.remove(); }
+      if(!warn){ o.remove(); }
       refresh();
     }catch(e){ msg.style.display="block"; msg.style.color="#c23b3b"; msg.textContent=e.message; save.disabled=false; } };
   const clr=o.querySelector("#ckclear"); if(clr) clr.onclick=async()=>{
@@ -1339,9 +1341,10 @@ async function loadCookies(o, files){
 // и профили; выводы — только то, что следует из статусов, без догадок.
 function cookieReport(d){
   const saved=d.saved.length, noAuth=d.no_auth||[], multi=d.multi_detail||[], noProf=d.no_profile||[],
-        unm=d.unmatched||[], errs=d.errors||[], lost=unm.length+errs.length;
-  // «войдут без пароля» — только профили с сессией в куках И с живым профилем в антике
-  const notOk=new Set([...noAuth,...noProf]), okN=d.saved.filter(n=>!notOk.has(n)).length;
+        oldAcc=d.old_account||[], unm=d.unmatched||[], errs=d.errors||[], lost=unm.length+errs.length;
+  // «войдут без пароля» — только профили с сессией в куках, с живым профилем в антике
+  // и с куками СВОЕГО логина (не заменяемого аккаунта)
+  const notOk=new Set([...noAuth,...noProf,...oldAcc]), okN=d.saved.filter(n=>!notOk.has(n)).length;
   const stat=(n,label,col)=>'<div class="ck-stat"><b style="color:'+(col||"var(--text)")+'">'+n+'</b><span>'+label+'</span></div>';
   let h='<div class="ck-stats">'+
     stat(d.seen,"записей в файлах")+
@@ -1375,6 +1378,8 @@ function cookieReport(d){
   }
   if(noProf.length)
     banners.push(["warn",noProf.length+" "+plural(noProf.length,"аккаунт","аккаунта","аккаунтов")+" без профиля в антике — куки сохранены, но войти по ним нельзя, пока профиль не пересоздан."]);
+  if(oldAcc.length)
+    banners.push(["warn",oldAcc.length+" "+plural(oldAcc.length,"аккаунт получил","аккаунта получили","аккаунтов получили")+" куки не от своего текущего логина — в профиль они не пойдут."]);
   if(!lost && !multi.length && noAuth.length)
     banners.push(["warn","У "+noAuth.length+" "+plural(noAuth.length,"профиля","профилей","профилей")+" нет куки сессии — они пойдут на вход по паролю."]);
   if(!banners.length && !d.seen)
@@ -1398,6 +1403,9 @@ function cookieReport(d){
   if(noProf.length) h+=ckCard("warn","Профиля в антике нет",noProf.length,
     "Логин нашёлся только у строки, чей профиль удалён в антике. Куки сохранены в неё, но войти по ним можно будет только после пересоздания профиля.",
     noProf.map(n=>'<b style="font-weight:600">'+esc(n)+'</b>'));
+  if(oldAcc.length) h+=ckCard("warn","Куки не от текущего логина",oldAcc.length,
+    "Куки пришли под логин заменяемого аккаунта (в заявке ещё не вписан новый) или у аккаунта нет логина. Сохранены, но в профиль не пойдут. Впишите новый логин и загрузите куки, названные по нему.",
+    oldAcc.map(n=>'<b style="font-weight:600">'+esc(n)+'</b>'));
   if(noAuth.length) h+=ckCard("warn","Нет куки сессии (remixsid)",noAuth.length,
     "Эти профили пойдут на вход по паролю — возможна капча. Выгрузите куки из уже залогиненного браузера.",
     noAuth.map(n=>'<b style="font-weight:600">'+esc(n)+'</b>'));

@@ -153,16 +153,21 @@ def login_account(account: dict, verbose: bool = False, profile_id: str | None =
     # Куки (если загружены на аккаунт) кладём в профиль ПЕРЕД стартом — тогда он
     # откроется уже залогиненным. Раньше их досылали пачкой при загрузке на сайте,
     # и 30+ файлов вешали панель; здесь досылка распределяется по очереди входа.
-    _cookies = (account.get("cookies") or "").strip()
+    # Только куки ТЕКУЩЕГО логина аккаунта: куки прежнего (аккаунту выдали новые
+    # креды) открыли бы профиль в старом, часто забаненном аккаунте (db.cookies_usable).
+    import db
+    parsed = db.cookies_to_inject(account)
     injected_sids: set[str] = set()     # remixsid, которые подложили из базы
-    if _cookies:
+    if parsed is None and (account.get("cookies") or "").strip():
+        if "cookies_login" in account and not db.cookies_usable(account):
+            log("→ Куки в базе не от текущего логина — не кладу, вход по паролю.")
+        else:
+            log("→ Куки в базе не читаются (битый JSON/пусто) — вход по паролю.")
+    if parsed:
         try:
-            import json as _json
-            parsed = _json.loads(_cookies)
-            if parsed:
-                undetectable.set_cookies(profile_id, parsed)
-                injected_sids = cookie_convert.session_ids(parsed)
-                log("→ Куки загружены в профиль (вход без пароля).")
+            undetectable.set_cookies(profile_id, parsed)
+            injected_sids = cookie_convert.session_ids(parsed)
+            log("→ Куки загружены в профиль (вход без пароля).")
         except Exception as exc:
             log(f"→ Не удалось положить куки в профиль: {exc}")
     log("→ Запускаю профиль в Undetectable...")

@@ -457,3 +457,168 @@ def test_sheet_delete_row_releases_its_old_login_in_batch(conn):
                                           acc("Y", vk_login="+1111", action="create")],
                                    now="T2", skipped=skipped)
     assert n == 2 and skipped == []
+
+
+
+# --- куки принадлежат логину (cookies_login) -----------------------------------
+
+_CK = '[{"name": "remixsid", "value": "s"}]'
+
+
+def _with_ck(conn, name, login="+5519", ck_login=None):
+    db.upsert_account(conn, acc(name, vk_login=login), now="T1")
+    db.set_cookies(conn, name, _CK, now="T1", login=ck_login)
+
+
+def test_cookies_remember_whose_login():
+    import sqlite3
+    c = sqlite3.connect(":memory:"); c.row_factory = sqlite3.Row; db.init(c)
+    _with_ck(c, "A")                                    # логин не указан — логин строки
+    assert db.get_account(c, "A")["cookies_login"] == "+5519"
+    db.set_cookies(c, "A", _CK, login="+7 000")         # из файла куков
+    assert db.get_account(c, "A")["cookies_login"] == "+7 000"
+    db.set_cookies(c, "A", None)
+    a = db.get_account(c, "A")
+    assert a["cookies"] is None and a["cookies_login"] is None
+
+
+def test_request_hides_old_account_cookies_without_deleting(conn):
+    """Заявка на замену: куки заменяемого аккаунта в новый профиль не идут (значок
+    «вход по кукам» пропадает), но не удаляются — отмена заявки их возвращает."""
+    _with_ck(conn, "A")
+    assert db.cookies_usable(db.get_account(conn, "A")) is True
+    db.request_replacement(conn, "A", now="T2")
+    a = db.get_account(conn, "A")
+    assert a["old_login"] == "+5519" and a["cookies"] == _CK
+    assert db.cookies_usable(a) is False
+    db.cancel_request(conn, "A", now="T3")              # ошибочная заявка
+    assert db.cookies_usable(db.get_account(conn, "A")) is True
+
+
+def test_old_cookies_not_used_after_new_login_issued(conn):
+    _with_ck(conn, "A")
+    db.request_replacement(conn, "A", now="T2")
+    assert db.fulfill_request(conn, "A", "+7000", "p", now="T3") == 1
+    assert db.cookies_usable(db.get_account(conn, "A")) is False   # куки от +5519
+
+
+def test_cookies_of_new_login_loaded_before_issue_are_used(conn):
+    """Выдающий вписал новый логин, загрузил под него куки и выдал — куки нового
+    аккаунта идут в профиль (телефон в любом написании)."""
+    _with_ck(conn, "A")
+    db.request_replacement(conn, "A", now="T2")
+    db.save_draft(conn, "A", "+7 000", "p")
+    db.set_cookies(conn, "A", _CK, login="7000")
+    assert db.cookies_usable(db.get_account(conn, "A")) is True     # заявка, но куки нового
+    db.fulfill_request(conn, "A", "+7000", "p", now="T3")
+    assert db.cookies_usable(db.get_account(conn, "A")) is True
+
+
+def test_draft_typo_does_not_lose_cookies(conn):
+    """Опечатка в черновике не стирает куки: исправили логин — куки снова подходят."""
+    _with_ck(conn, "A")
+    db.request_replacement(conn, "A", now="T2")
+    db.save_draft(conn, "A", "+7000", "p")
+    db.set_cookies(conn, "A", _CK, login="+7000")
+    db.save_draft(conn, "A", "+700", "p")
+    assert db.cookies_usable(db.get_account(conn, "A")) is False
+    db.save_draft(conn, "A", "+7000", "p")
+    assert db.cookies_usable(db.get_account(conn, "A")) is True
+
+
+def test_repeat_request_keeps_old_login_and_draft_cookies(conn):
+    _with_ck(conn, "A")
+    db.request_replacement(conn, "A", now="T2")
+    db.save_draft(conn, "A", "+7000", "p")
+    db.set_cookies(conn, "A", _CK, login="+7000")
+    db.request_replacement(conn, "A", now="T3")         # перезапросили ждущую строку
+    a = db.get_account(conn, "A")
+    assert a["old_login"] == "+5519" and db.cookies_usable(a) is True
+
+
+def test_fresh_request_cookies_need_a_login(conn):
+    """Строки не было — старого логина нет. Куки по имени аккаунта (без логина) — чьи,
+    неизвестно (могли выгрузить из старого профиля): не подкладываем. Куки под логин из
+    файла — подходят, когда этот логин выдан."""
+    db.request_replacement(conn, "N", now="T1")
+    assert db.get_account(conn, "N")["old_login"] == ""
+    db.set_cookies(conn, "N", _CK)
+    assert db.cookies_usable(db.get_account(conn, "N")) is False
+    db.set_cookies(conn, "N", _CK, login="+7000")
+    db.fulfill_request(conn, "N", "+7000", "p", now="T2")
+    assert db.cookies_usable(db.get_account(conn, "N")) is True
+
+
+def test_request_from_before_old_login_column(conn):
+    """Заявка подана до обновления (old_login неизвестен): куки по имени — владелец
+    неизвестен; куки под логин — по совпадению, и после выдачи другого логина не идут."""
+    _with_ck(conn, "A")
+    db.request_replacement(conn, "A", now="T2")
+    conn.execute("UPDATE accounts SET old_login=NULL WHERE name='A'")
+    db.set_cookies(conn, "A", _CK)                                    # по имени
+    assert db.get_account(conn, "A")["cookies_login"] == db.UNKNOWN_COOKIES_LOGIN
+    db.set_cookies(conn, "A", _CK, login="+5519")                     # под старый логин
+    db.fulfill_request(conn, "A", "+7000", "p", now="T3")
+    assert db.cookies_usable(db.get_account(conn, "A")) is False
+
+
+def test_migration_trusts_only_cookies_loaded_after_last_request(tmp_path):
+    """Миграция: куки, загруженные ПОСЛЕ последней заявки, — текущего логина; ДО неё
+    (или без записи в журнале) — от заменяемого аккаунта или неизвестно чьи."""
+    import sqlite3
+    p = tmp_path / "old.db"
+    c = sqlite3.connect(str(p))
+    c.execute("CREATE TABLE accounts (name TEXT PRIMARY KEY, vk_login TEXT, cookies TEXT, "
+              "status TEXT, updated_at TEXT)")
+    c.execute("CREATE TABLE account_log (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, "
+              "ts TEXT, kind TEXT, detail TEXT)")
+    for n in ("new", "stale", "cancelled", "nolog"):
+        c.execute("INSERT INTO accounts VALUES (?, '+7000', ?, 'logged_in', 'T')", (n, _CK))
+    c.execute("INSERT INTO accounts VALUES ('pending', '+7000', ?, 'requested', 'T')", (_CK,))
+    c.executemany("INSERT INTO account_log(name, ts, kind, detail) VALUES (?,?,?,?)", [
+        ("new", "2026-10-01T10:00:00+00:00", "fulfilled", "креды выданы"),
+        ("new", "2026-10-01T11:00:00+00:00", "cookies", "импорт куков (5 шт) — x"),
+        ("stale", "2026-09-01T10:00:00+00:00", "cookies", "импорт куков (5 шт) — x"),
+        ("stale", "2026-10-01T10:00:00+00:00", "request", ""),
+        ("stale", "2026-10-01T12:00:00+00:00", "fulfilled", "креды выданы"),
+        ("cancelled", "2026-10-01T10:00:00+00:00", "request", ""),
+        ("cancelled", "2026-10-01T10:05:00+00:00", "cancelled", ""),
+        ("cancelled", "2026-10-01T11:00:00+00:00", "cookies", "загружены куки (5 шт) — x"),
+        ("pending", "2026-10-01T11:00:00+00:00", "cookies", "загружены куки (5 шт) — x"),
+    ])
+    c.commit(); c.close()
+    with db.connect(p) as c:
+        assert db.cookies_usable(db.get_account(c, "new")) is True       # после выдачи
+        assert db.cookies_usable(db.get_account(c, "stale")) is False    # до выдачи нового
+        assert db.cookies_usable(db.get_account(c, "cancelled")) is True # загружены после отмены
+        assert db.cookies_usable(db.get_account(c, "nolog")) is False    # неизвестно чьи
+        assert db.get_account(c, "pending")["cookies_login"] == db.UNKNOWN_COOKIES_LOGIN
+    with db.connect(p) as c:                                              # повторный запуск
+        assert db.cookies_usable(db.get_account(c, "new")) is True
+
+
+
+def test_migration_distrusts_cookies_before_cancel_and_rows_without_login(tmp_path):
+    """Куки по имени в заявку → черновик нового логина → отмена: в строке остался новый
+    логин, а куки — старого аккаунта. Миграция не должна приписать их новому логину.
+    Строка без логина — владелец «неизвестен», и миграция больше не запускается."""
+    import sqlite3
+    p = tmp_path / "old.db"
+    c = sqlite3.connect(str(p))
+    c.execute("CREATE TABLE accounts (name TEXT PRIMARY KEY, vk_login TEXT, cookies TEXT, "
+              "status TEXT, updated_at TEXT)")
+    c.execute("CREATE TABLE account_log (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, "
+              "ts TEXT, kind TEXT, detail TEXT)")
+    c.execute("INSERT INTO accounts VALUES ('A', '+7000', ?, 'cancelled', 'T')", (_CK,))
+    c.execute("INSERT INTO accounts VALUES ('B', NULL, ?, 'cancelled', 'T')", (_CK,))
+    c.executemany("INSERT INTO account_log(name, ts, kind, detail) VALUES (?,?,?,?)", [
+        ("A", "2026-10-01T10:00:00+00:00", "request", ""),
+        ("A", "2026-10-01T10:10:00+00:00", "cookies", "загружены куки (5 шт) — x"),
+        ("A", "2026-10-01T10:20:00+00:00", "cancelled", ""),
+        ("B", "2026-10-01T10:10:00+00:00", "cookies", "загружены куки (5 шт) — x"),
+    ])
+    c.commit(); c.close()
+    with db.connect(p) as c:
+        assert db.cookies_usable(db.get_account(c, "A")) is False
+        assert db.get_account(c, "B")["cookies_login"] == db.UNKNOWN_COOKIES_LOGIN
+        assert db.get_setting(c, "migration_cookies_owner") == "1"

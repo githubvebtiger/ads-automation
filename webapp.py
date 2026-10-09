@@ -240,7 +240,8 @@ def _acc_view(a: dict, names: dict | None = None, req: dict | None = None,
         "ticket": ((req or {}).get(a.get("name")) or {}).get("ticket") or "",
         "reason": a.get("reason") or "",                        # причина замены (код/other:текст)
         "new_profile": bool(a.get("new_profile")),              # профиля ещё нет, создаём с нуля
-        "has_cookies": bool((a.get("cookies") or "").strip()),  # куки загружены → вход без пароля
+        "has_cookies": db.cookies_usable(a),   # куки ЕГО логина загружены → вход без пароля
+        "cookies_stored": bool((a.get("cookies") or "").strip()),   # хранятся (любые) — можно снять
         "has_proxy": bool((a.get("proxy") or "").strip()),
         "has_folder": bool((a.get("folder") or "").strip()),
         "reason_label": bot.reason_label(a.get("reason")),      # человеко-понятная причина
@@ -828,6 +829,7 @@ async def api_cookies_load(files: list[UploadFile] = File(...),
     # если логин больше ни у кого не нашёлся, и тогда отчёт говорит «профиля нет».
     antik = await asyncio.to_thread(worker.antik_snapshot)
     no_profile = []          # куки легли в строку без профиля в антике — войти по ним нельзя
+    old_account = []         # куки легли в заявку, но это куки заменяемого аккаунта
     gone_names: set[str] = set()
     with db.connect() as conn:
         # логин → список кандидатов [(имя, profile_id, пароль)]: один логин бывает
@@ -895,11 +897,19 @@ async def api_cookies_load(files: list[UploadFile] = File(...),
             have = {a["name"] for a in entry["accounts"]}
             entry["accounts"] += [brief(nm) for nm in names if nm not in have]
 
-        def store(name, pid, cookies, note):
-            db.set_cookies(conn, name, json.dumps(cookies, ensure_ascii=False))
+        def store(name, pid, cookies, note, login=None):
+            db.set_cookies(conn, name, json.dumps(cookies, ensure_ascii=False), login=login)
             db.log_event(conn, name, "cookies", f"{note} ({len(cookies)} шт) — {who}")
             if name not in saved:
                 saved.append(name)
+            # куки, которые в профиль не пойдут (db.cookies_usable): логин заменяемого
+            # аккаунта или неизвестно чьи (файл по имени в заявке без нового логина) —
+            # отчёт говорит об этом прямо
+            if not db.cookies_usable(db.get_account(conn, name) or {}):
+                if name not in old_account:
+                    old_account.append(name)
+            elif name in old_account:
+                old_account.remove(name)
             if name in gone_names and name not in no_profile:
                 no_profile.append(name)
             if not cookie_convert.has_auth_cookie(cookies):
@@ -931,7 +941,7 @@ async def api_cookies_load(files: list[UploadFile] = File(...),
                     if hit == "AMBIG":
                         errors.append(f"{r['login']}: логин у нескольких аккаунтов, пароль не совпал — пропущен"); continue
                     for nm, pid in hit:                # один VK-логин в нескольких пачках — пишем во все
-                        store(nm, pid, r["cookies"], "импорт куков")
+                        store(nm, pid, r["cookies"], "импорт куков", login=r["login"])
                     if len(hit) > 1:                   # показываем дубль явно, а не просто «N из M»
                         note_multi(r["login"], hit)
             else:                                    # Netscape cookies.txt → по имени файла
@@ -941,9 +951,11 @@ async def api_cookies_load(files: list[UploadFile] = File(...),
                 # имя файла = «<логин>_<пароль>_netscape» у экспортёров: берём логин
                 # из начала и пароль из середины, различаем дубли логина паролем.
                 targets = None
+                file_login = None
                 if acc:
                     targets = [(acc["name"], acc.get("profile_id"))]
                 elif stem:
+                    file_login = stem.split("_", 1)[0]
                     login_key = cookie_convert._login_key(stem.split("_", 1)[0])
                     password = _password_from_stem(stem)
                     hit = resolve(login_key, password)
@@ -959,12 +971,12 @@ async def api_cookies_load(files: list[UploadFile] = File(...),
                 except cookie_convert.CookieConvertError as exc:
                     errors.append(f"{stem}: {exc}"); continue
                 for nm, pid in targets:
-                    store(nm, pid, cookies, "загружены куки")
+                    store(nm, pid, cookies, "загружены куки", login=file_login)
                 if len(targets) > 1:
                     note_multi(stem.split("_", 1)[0], targets)
     return {"ok": True, "seen": seen, "saved": saved, "unmatched": unmatched,
             "no_auth": no_auth, "errors": errors, "multi_detail": multi_detail,
-            "no_profile": no_profile}
+            "no_profile": no_profile, "old_account": old_account}
 
 
 class CookiesSetBody(BaseModel):
@@ -994,9 +1006,11 @@ def api_cookies_set(body: CookiesSetBody, u: dict = Depends(require("admin", "is
         db.set_cookies(conn, name, json.dumps(cookies, ensure_ascii=False))
         db.log_event(conn, name, "cookies",
                      f"загружены куки ({len(cookies)} шт) — {u.get('username') or u['chat_id']}")
-    # в профиль куки попадут при входе (login_account кладёт их перед стартом)
+        # в профиль куки попадут при входе (login_account кладёт их перед стартом) —
+        # если они от текущего логина аккаунта (db.cookies_usable)
+        usable = db.cookies_usable(db.get_account(conn, name) or {})
     return {"ok": True, "count": len(cookies),
-            "has_auth": cookie_convert.has_auth_cookie(cookies)}
+            "has_auth": cookie_convert.has_auth_cookie(cookies), "usable": usable}
 
 
 def _login_schedule_state(conn) -> dict:

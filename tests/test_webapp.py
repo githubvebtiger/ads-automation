@@ -2041,3 +2041,41 @@ def test_cookies_for_deleted_row_being_restored_count_as_live(client, monkeypatc
     files = [("files", ("601116592660_pw_netscape.txt", _NETSCAPE_OK.encode(), "text/plain"))]
     r = client.post("/api/cookies/load", files=files, headers=_hdr({"id": 555})).json()
     assert r["saved"] == ["old D"] and r["no_profile"] == []
+
+
+
+def test_cookies_load_reports_old_account_cookies_on_request(client):
+    """В заявке ещё логин заменяемого аккаунта, и пришли его куки: сохраняем (ничего не
+    теряем), но отчёт прямо говорит, что в новый профиль они не пойдут."""
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+        db.upsert_account(c, {"name": "1.2.3 Иван", "vk_login": "+998702679942",
+                              "vk_password": "p", "proxy": "", "action": "", "sheet": "s"})
+        db.request_replacement(c, "1.2.3 Иван")
+    files = [("files", ("998702679942_p_netscape.txt", _NETSCAPE_OK.encode(), "text/plain"))]
+    r = client.post("/api/cookies/load", files=files, headers=_hdr({"id": 555})).json()
+    assert r["saved"] == ["1.2.3 Иван"] and r["old_account"] == ["1.2.3 Иван"]
+    with db.connect() as c:
+        db.save_draft(c, "1.2.3 Иван", "+998700000001", "p2")    # вписали новый логин
+    files = [("files", ("998700000001_p2_netscape.txt", _NETSCAPE_OK.encode(), "text/plain"))]
+    r = client.post("/api/cookies/load", files=files, headers=_hdr({"id": 555})).json()
+    assert r["saved"] == ["1.2.3 Иван"] and r["old_account"] == []
+    with db.connect() as c:
+        assert db.cookies_usable(db.get_account(c, "1.2.3 Иван")) is True
+
+
+
+def test_cookies_set_reports_when_cookies_will_not_be_used(client):
+    """Ручная вставка куков в заявку, где ещё логин заменяемого аккаунта: сохраняем,
+    но ответ честно говорит, что в профиль они не пойдут."""
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+        db.upsert_account(c, {"name": "1.2.3 Иван", "vk_login": "+998702679942",
+                              "vk_password": "p", "proxy": "", "action": "", "sheet": "s"})
+        db.request_replacement(c, "1.2.3 Иван")
+    r = client.post("/api/cookies/set", json={"name": "1.2.3 Иван", "text": _NETSCAPE_OK},
+                    headers=_hdr({"id": 555})).json()
+    assert r["count"] == 2 and r["usable"] is False
+    with db.connect() as c:
+        db.cancel_request(c, "1.2.3 Иван")                 # заявку отменили — куки снова в деле
+        assert db.cookies_usable(db.get_account(c, "1.2.3 Иван")) is True

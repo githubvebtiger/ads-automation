@@ -470,6 +470,23 @@ def test_create_injects_cookies_when_present(conn):
     assert created["cookies"] == [{"name": "remixsid", "value": "x"}]
 
 
+def test_create_skips_cookies_of_previous_login(conn):
+    """Строке выдали новые креды, а куки остались от прежнего логина — в новый профиль
+    их не кладём: он открылся бы в старом аккаунте."""
+    import json
+    db.upsert_account(conn, acc("vk-ck", action="create"), now="T1")
+    db.set_cookies(conn, "vk-ck", json.dumps([{"name": "remixsid", "value": "x"}]),
+                   login="+79990000000")
+    created = {}
+    sp.process_actions(
+        conn, apply=True, now="T2",
+        find_by_name=lambda name: [],
+        create_profile=lambda cfg: created.update(cfg) or "PID",
+        get_profile=lambda pid: {},
+    )
+    assert "cookies" not in created
+
+
 def test_create_without_cookies_omits_field(conn):
     db.upsert_account(conn, acc("vk-noc", action="create"), now="T1")
     created = {}
