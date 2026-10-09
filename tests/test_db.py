@@ -572,7 +572,7 @@ def test_migration_trusts_only_cookies_loaded_after_last_request(tmp_path):
               "status TEXT, updated_at TEXT)")
     c.execute("CREATE TABLE account_log (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, "
               "ts TEXT, kind TEXT, detail TEXT)")
-    for n in ("new", "stale", "cancelled", "nolog"):
+    for n in ("new", "stale", "cancelled", "nolog", "issued", "batch_old"):
         c.execute("INSERT INTO accounts VALUES (?, '+7000', ?, 'logged_in', 'T')", (n, _CK))
     c.execute("INSERT INTO accounts VALUES ('pending', '+7000', ?, 'requested', 'T')", (_CK,))
     c.executemany("INSERT INTO account_log(name, ts, kind, detail) VALUES (?,?,?,?)", [
@@ -581,6 +581,13 @@ def test_migration_trusts_only_cookies_loaded_after_last_request(tmp_path):
         ("stale", "2026-09-01T10:00:00+00:00", "cookies", "импорт куков (5 шт) — x"),
         ("stale", "2026-10-01T10:00:00+00:00", "request", ""),
         ("stale", "2026-10-01T12:00:00+00:00", "fulfilled", "креды выданы"),
+        # обычный порядок: заявка → куки нового аккаунта → выдача в ту же минуту
+        ("issued", "2026-10-01T10:00:00+00:00", "request", ""),
+        ("issued", "2026-10-01T12:00:10+00:00", "cookies", "импорт куков (5 шт) — x"),
+        ("issued", "2026-10-01T12:00:40+00:00", "fulfilled", "креды выданы"),
+        # пакетная замена без заявки: куки пролежали неделю — от прежнего аккаунта
+        ("batch_old", "2026-09-20T10:00:00+00:00", "cookies", "импорт куков (5 шт) — x"),
+        ("batch_old", "2026-10-01T12:00:00+00:00", "fulfilled", "пакетная замена"),
         ("cancelled", "2026-10-01T10:00:00+00:00", "request", ""),
         ("cancelled", "2026-10-01T10:05:00+00:00", "cancelled", ""),
         ("cancelled", "2026-10-01T11:00:00+00:00", "cookies", "загружены куки (5 шт) — x"),
@@ -589,7 +596,9 @@ def test_migration_trusts_only_cookies_loaded_after_last_request(tmp_path):
     c.commit(); c.close()
     with db.connect(p) as c:
         assert db.cookies_usable(db.get_account(c, "new")) is True       # после выдачи
-        assert db.cookies_usable(db.get_account(c, "stale")) is False    # до выдачи нового
+        assert db.cookies_usable(db.get_account(c, "stale")) is False    # до заявки
+        assert db.cookies_usable(db.get_account(c, "issued")) is True    # под выдачу
+        assert db.cookies_usable(db.get_account(c, "batch_old")) is False
         assert db.cookies_usable(db.get_account(c, "cancelled")) is True # загружены после отмены
         assert db.cookies_usable(db.get_account(c, "nolog")) is False    # неизвестно чьи
         assert db.get_account(c, "pending")["cookies_login"] == db.UNKNOWN_COOKIES_LOGIN
@@ -621,4 +630,59 @@ def test_migration_distrusts_cookies_before_cancel_and_rows_without_login(tmp_pa
     with db.connect(p) as c:
         assert db.cookies_usable(db.get_account(c, "A")) is False
         assert db.get_account(c, "B")["cookies_login"] == db.UNKNOWN_COOKIES_LOGIN
-        assert db.get_setting(c, "migration_cookies_owner") == "1"
+        assert db.get_setting(c, "migration_cookies_owner_v2") == "1"
+
+
+
+def test_migration_v2_revisits_rows_marked_unknown_by_v1(conn):
+    """Первая версия миграции пометила «неизвестен» и куки, загруженные под выдачу.
+    v2 пересматривает такие строки по новому правилу."""
+    db.upsert_account(conn, acc("A", vk_login="+7000"), now="T1")
+    conn.execute("UPDATE accounts SET cookies=?, cookies_login=?, status='logged_in' "
+                 "WHERE name='A'", (_CK, db.UNKNOWN_COOKIES_LOGIN))
+    conn.executemany("INSERT INTO account_log(name, ts, kind, detail) VALUES (?,?,?,?)", [
+        ("A", "2026-10-01T10:00:00+00:00", "request", ""),
+        ("A", "2026-10-01T12:00:10+00:00", "cookies", "импорт куков (5 шт) — x"),
+        ("A", "2026-10-01T12:00:40+00:00", "fulfilled", "креды выданы"),
+    ])
+    conn.execute("DELETE FROM settings WHERE key='migration_cookies_owner_v2'")
+    db.init(conn)
+    assert db.cookies_usable(db.get_account(conn, "A")) is True
+
+
+
+def _migrate_one(conn, events, login="+7000"):
+    db.upsert_account(conn, acc("M", vk_login=login), now="T1")
+    conn.execute("UPDATE accounts SET cookies=?, cookies_login=NULL, status='logged_in' "
+                 "WHERE name='M'", (_CK,))
+    conn.executemany("INSERT INTO account_log(name, ts, kind, detail) VALUES ('M',?,?,?)", events)
+    conn.execute("DELETE FROM settings WHERE key='migration_cookies_owner_v2'")
+    db.init(conn)
+    return db.get_account(conn, "M")["cookies_login"]
+
+
+def test_migration_distrusts_cookies_when_login_issued_twice_after(conn):
+    owner = _migrate_one(conn, [
+        ("2026-10-01T10:00:00+00:00", "cookies", "импорт куков (5 шт) — x"),
+        ("2026-10-01T10:30:00+00:00", "fulfilled", "креды выданы"),
+        ("2026-10-01T11:00:00+00:00", "fulfilled", "пакетная замена"),
+    ])
+    assert owner == db.UNKNOWN_COOKIES_LOGIN
+
+
+def test_migration_survives_mixed_timestamp_formats(conn):
+    owner = _migrate_one(conn, [
+        ("2026-10-01T10:00:00", "cookies", "импорт куков (5 шт) — x"),          # без зоны
+        ("2026-10-01T10:30:00+00:00", "fulfilled", "креды выданы"),
+    ])
+    assert owner == db.UNKNOWN_COOKIES_LOGIN                  # не падаем, не доверяем
+
+
+def test_migration_unlink_does_not_reset_trust(conn):
+    owner = _migrate_one(conn, [
+        ("2026-10-01T10:00:00+00:00", "request", ""),
+        ("2026-10-01T12:00:00+00:00", "cookies", "импорт куков (5 шт) — x"),
+        ("2026-10-01T12:01:00+00:00", "fulfilled", "креды выданы"),
+        ("2026-10-02T09:00:00+00:00", "unlinked", "снят с доски заявок"),
+    ])
+    assert owner == "+7000"

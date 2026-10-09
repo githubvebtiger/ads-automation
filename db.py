@@ -502,37 +502,58 @@ def set_vk_id(conn, name: str, vk_id: str, now: str | None = None) -> None:
 
 # Владелец куков неизвестен: в профиль такие не подкладываем (см. cookies_usable).
 UNKNOWN_COOKIES_LOGIN = "?"
-_COOKIES_OWNER_MIGRATION = "migration_cookies_owner"
+# v2: первая версия считала чужими и куки, загруженные выдающим за минуты ДО выдачи
+# (обычный порядок работы), — пересматриваем помеченные ею «неизвестен».
+_COOKIES_OWNER_MIGRATION = "migration_cookies_owner_v2"
+# Куки, пролежавшие дольше этого до выдачи логина, — скорее всего от прежнего
+# аккаунта, а не загружены под выдачу (на проде разрыв — минуты, редко час).
+_COOKIES_BEFORE_ISSUE_MAX = timedelta(hours=3)
 
 
 def _backfill_cookies_login(conn) -> None:
-    """Миграция: чьи куки, загруженные до появления cookies_login. Доверяем (куки
-    текущего логина), только если куки загружены ПОСЛЕ любого события замены — заявки,
-    выдачи, отмены, снятия с доски: в промежутке строке мог смениться логин (черновик
-    остаётся и после отмены). Загруженные раньше, без записи в журнале, у строки без
-    логина и у заявок, ждущих выдачи, — владелец «неизвестен»: иначе после выдачи они
-    открыли бы новый профиль в старом аккаунте. Смену логина через таблицу/«добавить»
-    журнал не пишет — её миграция не видит (только данные до этого обновления)."""
-    rows = conn.execute("SELECT * FROM accounts WHERE cookies IS NOT NULL AND cookies != '' "
-                        "AND cookies_login IS NULL").fetchall()
+    """Миграция: чьи куки, загруженные до появления cookies_login. Обычный порядок
+    работы: заявка → выдающий вписывает новый логин и грузит куки НОВОГО аккаунта →
+    выдача (часто в ту же минуту). Поэтому доверяем (куки текущего логина), если куки
+    загружены ПОСЛЕ последней заявки/отмены/снятия с доски и не пролежали до выдачи
+    логина дольше _COOKIES_BEFORE_ISSUE_MAX (и логин после них выдавали не больше
+    одного раза; снятие с доски логин не меняет). Загруженные ДО заявки — от заменяемого
+    аккаунта; без записи в журнале, у строки без логина и у заявок, ждущих выдачи, —
+    владелец «неизвестен»: иначе после выдачи они открыли бы новый профиль в старом
+    аккаунте. Смену логина через таблицу/«добавить» журнал не пишет — её миграция не
+    видит. Пересматривает и «неизвестен» от первой версии миграции."""
+    rows = conn.execute("SELECT name, vk_login, request, status FROM accounts "
+                        "WHERE cookies IS NOT NULL AND cookies != '' "
+                        "AND (cookies_login IS NULL OR cookies_login=?)",
+                        (UNKNOWN_COOKIES_LOGIN,)).fetchall()
     for row in rows:
-        name = row["name"] if hasattr(row, "keys") else row[0]
-        r = dict(row) if hasattr(row, "keys") else {"name": name}
+        r = {"name": row[0], "vk_login": row[1], "request": row[2], "status": row[3]}
+        name = r["name"]
         last_ck = conn.execute(
             "SELECT MAX(ts) FROM account_log WHERE name=? AND kind='cookies' "
             "AND detail NOT LIKE 'куки сняты%' AND detail NOT LIKE 'куки протухли%'",
             (name,)).fetchone()[0]
-        last_change = conn.execute(
+        last_req = conn.execute(
             "SELECT MAX(ts) FROM account_log WHERE name=? AND kind IN "
-            "('request', 'fulfilled', 'cancelled', 'unlinked')", (name,)).fetchone()[0]
-        trusted = (bool(last_ck) and (not last_change or last_ck > last_change)
-                   and not is_pending(r)
+            "('request', 'cancelled')", (name,)).fetchone()[0]
+        issues_after = conn.execute(
+            "SELECT COUNT(*), MAX(ts) FROM account_log WHERE name=? AND kind='fulfilled' "
+            "AND ts > ?", (name, last_ck or "")).fetchone()
+        trusted = (bool(last_ck) and (not last_req or last_ck > last_req)
+                   and not is_pending(r) and issues_after[0] <= 1
                    and bool(cookie_convert._login_key(r.get("vk_login") or "")))
-        if trusted:
-            conn.execute("UPDATE accounts SET cookies_login=vk_login WHERE name=?", (name,))
-        else:
-            conn.execute("UPDATE accounts SET cookies_login=? WHERE name=?",
-                         (UNKNOWN_COOKIES_LOGIN, name))
+        if trusted and issues_after[1]:
+            try:
+                waited = (datetime.fromisoformat(issues_after[1])
+                          - datetime.fromisoformat(last_ck))
+                trusted = waited <= _COOKIES_BEFORE_ISSUE_MAX
+            except (ValueError, TypeError):      # битая/разнородная метка — не доверяем
+                trusted = False
+        # WHERE повторяет условие выборки: владельца, записанного за это время другим
+        # процессом (загрузка куков, выдача), не трогаем
+        conn.execute("UPDATE accounts SET cookies_login=? WHERE name=? AND vk_login IS ? "
+                     "AND (cookies_login IS NULL OR cookies_login=?)",
+                     (r["vk_login"] if trusted else UNKNOWN_COOKIES_LOGIN, name,
+                      r["vk_login"], UNKNOWN_COOKIES_LOGIN))
 
 
 def set_cookies(conn, name: str, cookies_json: str | None, now: str | None = None,
