@@ -1879,8 +1879,13 @@ def test_cookies_load_same_login_password_writes_to_all_copies(client):
     r = client.post("/api/cookies/load", files=files, headers=_hdr({"id": 555})).json()
     assert sorted(r["saved"]) == ["4.4.3 Никита Е", "4.8.3 Никита А"]
     assert not r["errors"]
-    # дубль виден в отчёте явно, а не только как «аккаунтов больше, чем файлов»
-    assert len(r["multi"]) == 1 and "4.4.3 Никита Е" in r["multi"][0] and "4.8.3 Никита А" in r["multi"][0]
+    # дубль виден в отчёте явно (структурой — окно показывает папку/статус каждой копии)
+    md = r["multi_detail"]
+    assert len(md) == 1 and md[0]["login"] == "601116592660"
+    accs = {a["name"]: a for a in md[0]["accounts"]}
+    assert set(accs) == {"4.4.3 Никита Е", "4.8.3 Никита А"}
+    assert all(a["pending"] for a in accs.values())          # обе ждут выдачи
+    assert {"folder", "status", "label"} <= set(accs["4.4.3 Никита Е"])
 
 
 def test_cookies_load_ignores_deleted_row_with_same_login(client):
@@ -1895,7 +1900,7 @@ def test_cookies_load_ignores_deleted_row_with_same_login(client):
         db.set_status(c, "old D", "deleted")
     files = [("files", ("601116592660_nomatch_netscape.txt", _NETSCAPE_OK.encode(), "text/plain"))]
     r = client.post("/api/cookies/load", files=files, headers=_hdr({"id": 555})).json()
-    assert r["saved"] == ["new E"] and not r["errors"] and r["multi"] == []
+    assert r["saved"] == ["new E"] and not r["errors"] and r["multi_detail"] == []
 
 
 def test_cookies_load_falls_back_to_deleted_row_when_no_live_one(client):
@@ -1926,3 +1931,28 @@ def test_cookies_load_duplicate_login_ambiguous_reported(client):
     r = client.post("/api/cookies/load", files=files, headers=_hdr({"id": 555})).json()
     assert r["saved"] == []
     assert any("логин у нескольких" in e for e in r["errors"])
+
+
+def test_cookies_load_same_login_from_two_files_is_one_multi_entry(client):
+    """Один и тот же логин пришёл двумя файлами — в отчёте одна запись о дубле, а не две."""
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+        db.request_replacement(c, "4.4.3 Никита Е")
+        db.request_replacement(c, "4.8.3 Никита А")
+        c.execute("UPDATE accounts SET vk_login=?, vk_password=? WHERE name IN ('4.4.3 Никита Е','4.8.3 Никита А')",
+                  ("+601116592660", "pw"))
+    files = [("files", ("601116592660_pw_netscape.txt", _NETSCAPE_OK.encode(), "text/plain")),
+             ("files", ("601116592660_pw_netscape (1).txt", _NETSCAPE_OK.encode(), "text/plain"))]
+    r = client.post("/api/cookies/load", files=files, headers=_hdr({"id": 555})).json()
+    assert not r["errors"]                                   # «(1)» не ломает разбор имени
+    assert sorted(r["saved"]) == ["4.4.3 Никита Е", "4.8.3 Никита А"]   # каждый профиль один раз
+    assert len(r["multi_detail"]) == 1                       # один логин — одна запись
+    assert len(r["multi_detail"][0]["accounts"]) == 2
+    assert r["seen"] == 2
+
+
+def test_clean_stem_strips_browser_duplicate_suffix():
+    import webapp
+    assert webapp._clean_stem("601116592660_pw_netscape (1).txt") == "601116592660_pw_netscape"
+    assert webapp._clean_stem("1.2.3 Имя.txt") == "1.2.3 Имя"
+    assert webapp._password_from_stem(webapp._clean_stem("79_p@ss_netscape (12).txt")) == "p@ss"

@@ -774,6 +774,16 @@ def api_retry(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
 COOKIES_MAX_BYTES = 2 * 1024 * 1024
 
 
+_DUP_DOWNLOAD = re.compile(r"\s*\(\d+\)$")
+
+
+def _clean_stem(fname: str) -> str:
+    """Имя файла без расширения и без « (1)», который браузер дописывает к повторно
+    скачанному файлу: иначе хвост «_netscape» не срезался бы, пароль читался бы как
+    «pw_netscape (1)», и файл отклонялся."""
+    return _DUP_DOWNLOAD.sub("", os.path.splitext(fname)[0].strip()).strip()
+
+
 def _password_from_stem(stem: str) -> str:
     """Пароль из имени файла вида «<логин>_<пароль>_netscape» (или «..._N_<пароль>...»).
     Берём часть между первым «_» и хвостом «_netscape»; если хвоста нет — всё после
@@ -800,7 +810,12 @@ async def api_cookies_load(files: list[UploadFile] = File(...),
     вешали панель. Отчёт: сохранено, не найдено по логину, без remixsid."""
     import cookie_convert
     saved, unmatched, no_auth, errors = [], [], [], []
-    multi = []        # один логин стоял у нескольких аккаунтов → куки легли во все (дубль данных)
+    # Один логин стоял у нескольких аккаунтов → куки легли во все (дубль данных).
+    # Структурой {login, accounts:[{name, folder, status, label, pending}]} — окно рисует
+    # папку/статус каждой копии. Один логин = одна запись, даже если пришёл из двух файлов.
+    multi_detail = []
+    multi_by_key: dict[str, dict] = {}
+    meta: dict[str, dict] = {}   # имя → строка аккаунта (папка/статус для отчёта)
     seen = 0
     who = u.get("username") or u["chat_id"]
     with db.connect() as conn:
@@ -815,6 +830,7 @@ async def api_cookies_load(files: list[UploadFile] = File(...),
         by_login: dict[str, list] = {}
         deleted_by_login: dict[str, list] = {}
         for a in db.list_accounts(conn):
+            meta[a["name"]] = a
             k = cookie_convert._login_key(a.get("vk_login") or "")
             if not k:
                 continue
@@ -842,18 +858,44 @@ async def api_cookies_load(files: list[UploadFile] = File(...),
                     return [(c[0], c[1]) for c in pw]
             return "AMBIG"
 
+        def brief(nm):
+            """Аккаунт для отчёта: имя, папка, статус и ждёт ли он выдачи — чтобы окно
+            показало «уже работает в Вегас 7 · вошёл», а не просто «дубль»."""
+            a = meta.get(nm) or {}
+            st = a.get("status") or ""
+            return {"name": nm, "folder": a.get("folder") or "",
+                    "folder_guess": bool(a.get("folder_guess")),   # папка угадана, не факт
+                    "status": st, "label": bot.status_label(st) if st else "",
+                    "cls": bot._status_class(st),                  # ok / wait / problem / deleted
+                    "pending": (a.get("request") or "") == "requested" or st == "requested"}
+
+        def note_multi(login, targets):
+            names = [nm for nm, _ in targets]
+            key = cookie_convert._login_key(login) or login
+            entry = multi_by_key.get(key)
+            if entry is None:
+                entry = multi_by_key[key] = {"login": login, "accounts": []}
+                multi_detail.append(entry)
+            have = {a["name"] for a in entry["accounts"]}
+            entry["accounts"] += [brief(nm) for nm in names if nm not in have]
+
         def store(name, pid, cookies, note):
             db.set_cookies(conn, name, json.dumps(cookies, ensure_ascii=False))
             db.log_event(conn, name, "cookies", f"{note} ({len(cookies)} шт) — {who}")
-            saved.append(name)
+            if name not in saved:
+                saved.append(name)
             if not cookie_convert.has_auth_cookie(cookies):
-                no_auth.append(name)
+                if name not in no_auth:
+                    no_auth.append(name)
+            elif name in no_auth:                    # более поздний файл принёс сессию
+                no_auth.remove(name)
 
         for f in files:
             fname = os.path.basename(f.filename or "")
             blob = await f.read()
             if len(blob) > COOKIES_MAX_BYTES:
                 errors.append(f"{fname}: файл слишком большой")
+                seen += 1
                 continue
             text = blob.decode("utf-8-sig", errors="replace")
             if "`" in text:                          # выгрузка «строка на аккаунт» → по логину
@@ -861,6 +903,7 @@ async def api_cookies_load(files: list[UploadFile] = File(...),
                     rows = cookie_convert.parse_vktalker(text)
                 except cookie_convert.CookieConvertError as exc:
                     errors.append(f"{fname}: {exc}")
+                    seen += 1
                     continue
                 for r in rows:
                     seen += 1
@@ -872,10 +915,10 @@ async def api_cookies_load(files: list[UploadFile] = File(...),
                     for nm, pid in hit:                # один VK-логин в нескольких пачках — пишем во все
                         store(nm, pid, r["cookies"], "импорт куков")
                     if len(hit) > 1:                   # показываем дубль явно, а не просто «N из M»
-                        multi.append(f"{r['login']} → {', '.join(nm for nm, _ in hit)}")
+                        note_multi(r["login"], hit)
             else:                                    # Netscape cookies.txt → по имени файла
                 seen += 1
-                stem = os.path.splitext(fname)[0].strip()
+                stem = _clean_stem(fname)
                 acc = db.get_account(conn, stem) if stem else None
                 # имя файла = «<логин>_<пароль>_netscape» у экспортёров: берём логин
                 # из начала и пароль из середины, различаем дубли логина паролем.
@@ -900,9 +943,9 @@ async def api_cookies_load(files: list[UploadFile] = File(...),
                 for nm, pid in targets:
                     store(nm, pid, cookies, "загружены куки")
                 if len(targets) > 1:
-                    multi.append(f"{stem.split('_', 1)[0]} → {', '.join(nm for nm, _ in targets)}")
+                    note_multi(stem.split("_", 1)[0], targets)
     return {"ok": True, "seen": seen, "saved": saved, "unmatched": unmatched,
-            "no_auth": no_auth, "errors": errors, "multi": multi}
+            "no_auth": no_auth, "errors": errors, "multi_detail": multi_detail}
 
 
 class CookiesSetBody(BaseModel):

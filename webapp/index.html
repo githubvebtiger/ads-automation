@@ -61,6 +61,30 @@
   .modal { width:560px; max-width:100%; max-height:86vh; display:flex; flex-direction:column; background:#fff;
            border-radius:var(--r); overflow:hidden; box-shadow:0 24px 60px rgba(0,0,0,.28); }
   .empty { padding:44px; text-align:center; color:var(--muted); font-size:13.5px; }
+  /* окно загрузки куков: сводка цифрами + карточки проблем (вместо сплошного текста) */
+  .ck-stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(112px,1fr)); gap:8px; }
+  .ck-stat { border:1px solid var(--line); border-radius:10px; padding:10px 12px; background:#fff; }
+  .ck-stat b { display:block; font-size:20px; font-weight:700; letter-spacing:-.02em; line-height:1.15; font-variant-numeric:tabular-nums; }
+  .ck-stat span { display:block; font-size:11.5px; color:var(--muted); margin-top:3px; line-height:1.3; }
+  .ck-banner { display:flex; gap:9px; align-items:flex-start; padding:11px 13px; border-radius:10px; font-size:13px; line-height:1.45; margin-top:12px; }
+  .ck-banner.ok { background:#eaf6ee; color:#245f3b; }
+  .ck-banner.warn { background:#fdf3e3; color:#7d5413; }
+  .ck-banner.bad { background:#fdecec; color:#9e2f2f; }
+  .ck-banner.wait { background:var(--soft); color:var(--muted); }
+  .ck-card { border:1px solid var(--line); border-radius:10px; margin-top:10px; overflow:hidden; background:#fff; }
+  .ck-head { display:flex; align-items:center; gap:9px; padding:11px 13px 4px; }
+  .ck-head .t { font-size:13.5px; font-weight:700; flex:1; min-width:0; }
+  .ck-count { min-width:22px; height:20px; padding:0 7px; border-radius:10px; font-size:11.5px; font-weight:700; display:inline-flex; align-items:center; justify-content:center; font-variant-numeric:tabular-nums; }
+  .ck-hint { padding:0 13px 10px 30px; font-size:12px; color:var(--muted); line-height:1.5; }
+  .ck-row { padding:8px 13px 8px 30px; border-top:1px solid var(--line2); font-size:12.5px; line-height:1.4; overflow-wrap:anywhere; }
+  .ck-acc { display:inline-flex; align-items:center; gap:6px; padding:3px 8px; border-radius:6px; background:var(--soft); font-size:12px; margin:4px 6px 0 0; max-width:100%; }
+  .ck-acc .dot { width:6px; height:6px; border-radius:50%; flex:none; }
+  .ck-acc .sub { color:var(--muted); }
+  .ck-list { border-top:1px solid var(--line2); }
+  .ck-list .ck-row:first-child { border-top:none; }
+  .ck-list.open { max-height:340px; overflow-y:auto; overscroll-behavior:contain; }
+  .ck-more { display:block; width:100%; padding:8px; border:none; border-top:1px solid var(--line2); background:var(--soft); color:var(--accent); font-size:12.5px; font-weight:600; cursor:pointer; }
+  .ck-more:hover { background:var(--accent-bg); }
   /* табы-фильтры: лёгкие пиллы (активный — светлая подложка), счётчик приглушён */
   .cpbtn:hover { background:var(--accent-bg) !important; color:var(--accent-ink) !important; }
   .seg { display:inline-flex; gap:2px; }
@@ -1251,20 +1275,26 @@ function openCookiesLoad(){
     '<span style="position:absolute;top:1px;width:0;height:0;border-left:6px solid transparent;border-right:6px solid transparent;border-bottom:7px solid currentColor"></span>'+
     '<span style="position:absolute;top:7px;width:3px;height:7px;border-radius:1px;background:currentColor"></span>'+
     '<span style="width:15px;height:3px;border-radius:2px;background:currentColor"></span></span>';
+  const icon=sz=>'<div style="width:'+sz+'px;height:'+sz+'px;flex:none;border-radius:'+(sz>36?12:9)+'px;background:var(--accent-bg);color:var(--accent);display:flex;align-items:center;justify-content:center">'+arrow+'</div>';
   const o=document.createElement("div"); o.className="over";
-  o.innerHTML='<div class="modal" style="width:480px">'+
+  o.innerHTML='<div class="modal">'+
     '<div style="flex:none;padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:700">Загрузить куки</div>'+
-      '<div style="font-size:12.5px;color:var(--muted);margin-top:3px">Профиль откроется залогиненным, без входа по паролю. Куки сразу применятся и к уже созданным профилям.</div></div>'+
+      '<div style="font-size:12.5px;color:var(--muted);margin-top:3px">Профили откроются уже залогиненными — без пароля и капчи.</div></div>'+
     '<div style="padding:18px 22px;overflow-y:auto;min-height:0">'+
       '<div id="ckdrop" style="border:1.5px dashed var(--line);border-radius:14px;padding:26px 22px;text-align:center;background:var(--soft);cursor:pointer;transition:border-color .12s,background .12s">'+
-        '<div style="width:44px;height:44px;margin:0 auto 12px;border-radius:12px;background:var(--accent-bg);color:var(--accent);display:flex;align-items:center;justify-content:center">'+arrow+'</div>'+
-        '<div style="font-size:14.5px;font-weight:700;letter-spacing:-.01em">Перетащите файлы сюда</div>'+
-        '<div style="font-size:13px;margin-top:5px;color:var(--muted)">или <span style="color:var(--accent);font-weight:600;text-decoration:underline;text-underline-offset:2px">выберите на компьютере</span></div>'+
-        '<div style="height:1px;background:var(--line);max-width:250px;margin:16px auto 12px"></div>'+
-        '<div style="font-size:12px;color:var(--muted);line-height:1.6">Понимаем два формата:<br>• выгрузка одним файлом (строка на аккаунт) — сопоставим по логину<br>• отдельные <span class="mono" style="background:#fff;border:1px solid var(--line);border-radius:5px;padding:1px 5px">1.2.3 Имя.txt</span> — по имени файла</div>'+
+        // большая зона — до первой загрузки
+        '<div id="ckbig">'+'<div style="margin:0 auto 12px;width:44px">'+icon(44)+'</div>'+
+          '<div style="font-size:14.5px;font-weight:700;letter-spacing:-.01em">Перетащите файлы сюда</div>'+
+          '<div style="font-size:13px;margin-top:5px;color:var(--muted)">или <span style="color:var(--accent);font-weight:600;text-decoration:underline;text-underline-offset:2px">выберите на компьютере</span></div>'+
+          '<div style="height:1px;background:var(--line);max-width:250px;margin:16px auto 12px"></div>'+
+          '<div style="font-size:12px;color:var(--muted);line-height:1.7">Выгрузка одним файлом (строка на аккаунт) — сопоставим по логину<br>Отдельные файлы <span class="mono" style="background:#fff;border:1px solid var(--line);border-radius:5px;padding:1px 5px">1.2.3 Имя.txt</span> — по имени файла</div></div>'+
+        // компактная полоска — после загрузки, чтобы место занимал отчёт
+        '<div id="cksmall" style="display:none;align-items:center;gap:12px;text-align:left">'+icon(34)+
+          '<div style="flex:1;min-width:0"><div style="font-size:13.5px;font-weight:700">Загрузить ещё файлы</div>'+
+          '<div style="font-size:12px;color:var(--muted)">перетащите сюда или нажмите</div></div></div>'+
         '<input type="file" id="ckfiles" multiple accept=".txt" style="display:none">'+
       '</div>'+
-      '<div id="ckres" style="margin-top:14px;font-size:12.5px;text-align:left;display:none"></div>'+
+      '<div id="ckres" style="display:none;margin-top:14px"></div>'+
     '</div>'+
     '<div style="flex:none;padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:flex-end"><button class="btn" id="ckclose">Закрыть</button></div></div>';
   o.onclick=e=>{ if(e.target===o) o.remove(); };
@@ -1272,7 +1302,7 @@ function openCookiesLoad(){
   o.querySelector("#ckclose").onclick=()=>o.remove();
   const zone=o.querySelector("#ckdrop"), inp=o.querySelector("#ckfiles");
   zone.onclick=ev=>{ if(ev.target!==inp) inp.click(); };
-  inp.onchange=()=>{ if(inp.files.length) loadCookies(o, inp.files); };
+  inp.onchange=()=>{ if(inp.files.length) loadCookies(o, inp.files); inp.value=""; };
   const hi=on=>{ zone.style.borderColor=on?"var(--accent)":"var(--line)"; zone.style.background=on?"var(--accent-bg)":"var(--soft)"; };
   zone.onmouseenter=()=>{ zone.style.borderColor="var(--accent)"; };
   zone.onmouseleave=()=>hi(false);
@@ -1281,8 +1311,10 @@ function openCookiesLoad(){
   zone.ondrop=ev=>{ ev.preventDefault(); hi(false); if(ev.dataTransfer.files.length) loadCookies(o, ev.dataTransfer.files); };
 }
 async function loadCookies(o, files){
+  // бросили ещё файлы, пока шла прошлая загрузка, — отчёт покажет только последнюю
+  const my=o._ckReq=(o._ckReq||0)+1;
   const res=o.querySelector("#ckres"); res.style.display="block";
-  res.innerHTML='<span style="color:var(--muted)">Загрузка '+files.length+' '+plural(files.length,"файла","файлов","файлов")+'…</span>';
+  res.innerHTML='<div class="ck-banner wait">Загружаем '+files.length+' '+plural(files.length,"файл","файла","файлов")+'…</div>';
   const fd=new FormData();
   for(const f of files) fd.append("files", f, f.name);
   const h={}; if(tg&&tg.initData) h["X-Telegram-Init-Data"]=tg.initData;
@@ -1290,17 +1322,100 @@ async function loadCookies(o, files){
   try{ const r=await fetch("/api/cookies/load",{method:"POST",headers:h,body:fd});
     if(!r.ok){ let m="Ошибка "+r.status; try{ m=(await r.json()).detail||m; }catch(e){} throw new Error(m); }
     d=await r.json();
-  }catch(e){ res.innerHTML='<span style="color:#c23b3b">'+esc(e.message)+'</span>'; return; }
-  const okN=d.saved.length-(d.no_auth||[]).length;
-  res.innerHTML='<div style="font-weight:600;color:'+(d.saved.length?"#2f7d4d":"var(--muted)")+'">Загружено куки · аккаунтов: '+d.saved.length+', файлов: '+d.seen+'</div>'+
-    '<div style="font-size:12px;color:var(--muted);margin-top:2px">Куки применятся к профилю при следующем входе (он запустится автоматически).</div>'+
-    (okN>0?'<div style="margin-top:6px;color:#2f7d4d">✓ Войдут по кукам (без пароля): '+okN+'</div>':"")+
-    ((d.no_auth||[]).length?'<div style="margin-top:6px;color:#b7671a">⚠ Нет куки сессии (remixsid) — эти НЕ войдут по кукам, пойдут на вход по паролю (возможна капча): '+d.no_auth.length+'<br><span style="color:var(--muted)">'+d.no_auth.slice(0,20).map(esc).join(", ")+(d.no_auth.length>20?" …":"")+'</span></div>':"")+
-    ((d.multi||[]).length?'<div style="margin-top:6px;color:#b7671a">⚠ Один логин стоит у нескольких аккаунтов — куки легли во все копии (это дубль в данных, его стоит убрать): '+d.multi.length+'<br><span style="color:var(--muted)">'+d.multi.slice(0,20).map(esc).join("<br>")+(d.multi.length>20?" …":"")+'</span></div>':"")+
-    ((d.unmatched||[]).length?'<div style="margin-top:6px;color:#c23b3b">✕ Не найден аккаунт по логину (пропущены): '+d.unmatched.length+'<br><span style="color:var(--muted)">'+d.unmatched.slice(0,20).map(esc).join(", ")+(d.unmatched.length>20?" …":"")+'</span></div>':"")+
-    ((d.errors||[]).length?'<div style="margin-top:6px;color:#c23b3b">✕ Пропущено с ошибкой: '+d.errors.length+'<br>'+d.errors.slice(0,20).map(esc).join("<br>")+'</div>':"");
+  }catch(e){ if(my===o._ckReq) res.innerHTML='<div class="ck-banner bad">Не загрузилось: '+esc(e.message)+'</div>'; return; }
+  if(my!==o._ckReq){ if(d.saved.length) refresh(); return; }   // отчёт уже от новой загрузки
+  // после загрузки зона сжимается в полоску «загрузить ещё» — место под отчёт
+  const zone=o.querySelector("#ckdrop");
+  o.querySelector("#ckbig").style.display="none"; o.querySelector("#cksmall").style.display="flex";
+  zone.style.padding="12px 14px";
+  res.innerHTML=cookieReport(d);
+  wireCkMore(res);
   toast(d.saved.length?("Загружено: "+d.saved.length):"Ничего не загружено");
   if(d.saved.length) refresh();
+}
+// Отчёт загрузки куков: сводка цифрами, строки-выводы и карточки проблем.
+// Каждая карточка — что случилось, сколько и что с этим делать; длинные списки
+// свёрнуты до первых строк («Показать ещё»). Цифры в одних единицах: записи файлов
+// и профили; выводы — только то, что следует из статусов, без догадок.
+function cookieReport(d){
+  const saved=d.saved.length, noAuth=d.no_auth||[], multi=d.multi_detail||[],
+        unm=d.unmatched||[], errs=d.errors||[], okN=saved-noAuth.length, lost=unm.length+errs.length;
+  const stat=(n,label,col)=>'<div class="ck-stat"><b style="color:'+(col||"var(--text)")+'">'+n+'</b><span>'+label+'</span></div>';
+  let h='<div class="ck-stats">'+
+    stat(d.seen,"записей в файлах")+
+    stat(saved,"профилей получили куки")+
+    stat(okN,"войдут без пароля",okN?"#2f7d4d":"")+
+    stat(lost,"записей не загружено",lost?"#c23b3b":"#2f7d4d")+'</div>';
+  // Профилей больше, чем записей, — когда один логин стоит у нескольких аккаунтов:
+  // куки одного файла легли в каждый. Объясняем прямо под цифрами, иначе «36 → 72»
+  // выглядит как ошибка счёта.
+  if(saved>d.seen && multi.length){
+    const maxN=Math.max(...multi.map(m=>m.accounts.length));
+    h+='<div style="display:flex;gap:8px;align-items:flex-start;margin-top:10px;font-size:12.5px;color:var(--sub);line-height:1.5">'+
+      '<span style="flex:none;width:16px;height:16px;margin-top:1px;border-radius:50%;background:var(--accent-bg);color:var(--accent);font-size:11px;font-weight:700;display:inline-flex;align-items:center;justify-content:center">i</span>'+
+      '<span>Почему профилей '+saved+', а записей '+d.seen+': '+multi.length+' '+plural(multi.length,"логин стоит","логина стоят","логинов стоят")+
+      ' сразу у '+(maxN>2?"нескольких":"двух")+' аккаунтов, и куки одной записи легли в каждый такой профиль.</span></div>';
+  }
+  // Выводы: сначала то, что НЕ загрузилось (красное), потом конфликты логинов (жёлтое).
+  const banners=[];
+  if(lost) banners.push(["bad", lost+" "+plural(lost,"запись не загружена","записи не загружены","записей не загружено")+" — причины ниже."]);
+  if(multi.length){
+    // «уже работают в X» — только если у каждого логина есть копия, ждущая выдачи, и
+    // копия, которая реально вошла в VK; и все такие рабочие копии в одной папке
+    const working=new Set(); let clear=true;
+    // «работает» — серверный класс статуса ok; угаданную папку за факт не выдаём
+    multi.forEach(m=>{ const w=m.accounts.filter(a=>!a.pending && a.cls==="ok");
+      if(!w.length || !m.accounts.some(a=>a.pending) || w.some(a=>a.folder_guess||!a.folder)) clear=false;
+      w.forEach(a=>working.add(a.folder)); });
+    banners.push(["warn",(clear&&working.size===1)
+      ?("Все "+multi.length+" "+plural(multi.length,"логин","логина","логинов")+" уже работают в «"+esc([...working][0])+"» — похоже, взят файл от другой пачки. Не выдавайте эти аккаунты: найдите правильный файл.")
+      :(multi.length+" "+plural(multi.length,"логин стоит","логина стоят","логинов стоят")+" сразу у нескольких аккаунтов — проверьте, тот ли файл загружен.")]);
+  }
+  if(!lost && !multi.length && noAuth.length)
+    banners.push(["warn","У "+noAuth.length+" "+plural(noAuth.length,"профиля","профилей","профилей")+" нет куки сессии — они пойдут на вход по паролю."]);
+  if(!banners.length && !d.seen)
+    banners.push(["warn","В файлах не нашлось ни одной записи — проверьте, те ли файлы выбраны."]);
+  if(!banners.length)
+    banners.push(["ok","Готово: "+okN+" "+plural(okN,"профиль войдёт","профиля войдут","профилей войдут")+" по кукам при следующем входе."]);
+  h+=banners.map(b=>'<div class="ck-banner '+b[0]+'">'+b[1]+'</div>').join("");
+  const accChip=a=>{ let dot="#9b9ba6"; try{ dot=a.pending?STATUS_STYLE.requested.dot:((stStyle({status:a.status, cls:a.cls})||{}).dot||dot); }catch(e){}
+    const sub=[a.folder?(a.folder+(a.folder_guess?"?":"")):"", a.pending?"ждёт выдачи":(stText(a.label)||a.status)].filter(Boolean).map(esc).join(" · ");
+    return '<span class="ck-acc"><span class="dot" style="background:'+dot+'"></span>'+
+      '<b style="font-weight:600">'+esc(a.name)+'</b>'+(sub?'<span class="sub">'+sub+'</span>':"")+'</span>'; };
+  if(unm.length) h+=ckCard("bad","Аккаунт не найден",unm.length,
+    "Такого логина нет среди аккаунтов — проверьте, что заявка на них создана и креды вписаны.",
+    unm.map(l=>'<span class="mono">'+esc(l)+'</span>'));
+  if(errs.length) h+=ckCard("bad","Не загружено",errs.length,
+    "Причина — в каждой строке.",
+    errs.map(e=>esc(e)));
+  if(multi.length) h+=ckCard("warn","Логин уже у другого аккаунта",multi.length,
+    "Куки легли во все копии логина. Если одна из копий ждёт выдачи, а другая уже выдана, выдача будет отклонена: один VK-аккаунт не может работать в двух профилях.",
+    multi.map(m=>'<span class="mono" style="color:var(--muted);font-size:11.5px">'+esc(m.login)+'</span><div>'+m.accounts.map(accChip).join("")+'</div>'));
+  if(noAuth.length) h+=ckCard("warn","Нет куки сессии (remixsid)",noAuth.length,
+    "Эти профили пойдут на вход по паролю — возможна капча. Выгрузите куки из уже залогиненного браузера.",
+    noAuth.map(n=>'<b style="font-weight:600">'+esc(n)+'</b>'));
+  h+='<div style="font-size:12px;color:var(--muted);margin-top:12px">Куки применятся при следующем входе профиля — он запустится автоматически.</div>';
+  return h;
+}
+function ckCard(tone, title, n, hint, rows){
+  const c=tone==="bad"?{bg:"#fdecec",fg:"#c23b3b",dot:"#e35555"}:{bg:"#fdf3e3",fg:"#a86a12",dot:"#e9a13b"};
+  const LIM=5, more=rows.length-LIM;
+  return '<div class="ck-card"><div class="ck-head"><span style="width:8px;height:8px;border-radius:50%;background:'+c.dot+';flex:none"></span>'+
+    '<span class="t">'+esc(title)+'</span><span class="ck-count" style="background:'+c.bg+';color:'+c.fg+'">'+n+'</span></div>'+
+    '<div class="ck-hint">'+hint+'</div>'+
+    '<div class="ck-list">'+rows.map((r,i)=>'<div class="ck-row"'+(i>=LIM?" data-extra hidden":"")+'>'+r+'</div>').join("")+'</div>'+
+    (more>0?'<button class="ck-more" data-more="'+more+'">Показать ещё '+more+'</button>':"")+'</div>';
+}
+// «Показать ещё N» ↔ «Свернуть»: развёрнутый список прокручивается внутри карточки
+// (до ~340px), чтобы при сотне аккаунтов остальные блоки и «Закрыть» не уезжали вниз.
+function wireCkMore(root){
+  root.querySelectorAll(".ck-more").forEach(b=>b.onclick=()=>{
+    const card=b.closest(".ck-card"), list=card.querySelector(".ck-list"), open=!list.classList.contains("open");
+    list.classList.toggle("open", open);
+    list.querySelectorAll("[data-extra]").forEach(x=>x.hidden=!open);
+    b.textContent=open?"Свернуть":"Показать ещё "+b.dataset.more;
+    if(open) list.scrollTop=0; else card.scrollIntoView({block:"nearest"});
+  });
 }
 
 // легенда статусов
