@@ -437,3 +437,37 @@ def test_password_locked_not_auto_retried(conn):
     assert worker.requeue_due(conn, now_dt=now) == []
     assert worker.expire_exhausted(conn) == []
     assert db.get_account(conn, "pl")["status"] == "password_locked"
+
+
+# --- осколки по живому /list для решений (выдача, куки, дубли) -----------------
+
+def _acc_rows(n):
+    return [{"name": f"a{i}", "profile_id": f"p{i}", "cloud_id": None, "action": None} for i in range(n)]
+
+
+def test_snapshot_needs_confirmation_from_last_scan():
+    """Для решений осколок = двух наблюдений: профиля нет в /list И его отметила прошлая
+    сверка. Без подтверждения строка остаётся владельцем (один кривой /list не снимет
+    защиту от дублей)."""
+    profiles = [{"id": f"p{i}", "name": f"a{i}"} for i in range(7)]          # a7 пропал
+    rows = _acc_rows(8)
+    assert worker.AntikSnapshot(profiles, confirmed=[]).is_orphan(rows[7]) is False
+    assert worker.AntikSnapshot(profiles, confirmed=["a7"]).is_orphan(rows[7]) is True
+    assert worker.AntikSnapshot(profiles, confirmed=["a0"]).is_orphan(rows[0]) is False  # профиль есть
+
+
+def test_snapshot_skips_rows_being_recreated():
+    profiles = [{"id": "x", "name": "x"}]
+    row = {"name": "a1", "profile_id": "gone", "cloud_id": None, "action": "replace"}
+    assert worker.AntikSnapshot(profiles, confirmed=["a1"]).is_orphan(row) is False
+
+
+def test_antik_snapshot_not_ok_when_antik_unreachable(monkeypatch, tmp_path):
+    import undetectable
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db")
+    def boom(**k):
+        raise undetectable.UndetectableError("down")
+    monkeypatch.setattr(undetectable, "list_profiles", boom)
+    snap = worker.antik_snapshot()
+    assert snap.ok is False and snap.profiles is None
+    assert snap.is_orphan({"name": "a", "profile_id": "p"}) is False

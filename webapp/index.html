@@ -1338,8 +1338,10 @@ async function loadCookies(o, files){
 // свёрнуты до первых строк («Показать ещё»). Цифры в одних единицах: записи файлов
 // и профили; выводы — только то, что следует из статусов, без догадок.
 function cookieReport(d){
-  const saved=d.saved.length, noAuth=d.no_auth||[], multi=d.multi_detail||[],
-        unm=d.unmatched||[], errs=d.errors||[], okN=saved-noAuth.length, lost=unm.length+errs.length;
+  const saved=d.saved.length, noAuth=d.no_auth||[], multi=d.multi_detail||[], noProf=d.no_profile||[],
+        unm=d.unmatched||[], errs=d.errors||[], lost=unm.length+errs.length;
+  // «войдут без пароля» — только профили с сессией в куках И с живым профилем в антике
+  const notOk=new Set([...noAuth,...noProf]), okN=d.saved.filter(n=>!notOk.has(n)).length;
   const stat=(n,label,col)=>'<div class="ck-stat"><b style="color:'+(col||"var(--text)")+'">'+n+'</b><span>'+label+'</span></div>';
   let h='<div class="ck-stats">'+
     stat(d.seen,"записей в файлах")+
@@ -1371,6 +1373,8 @@ function cookieReport(d){
       ?("Все "+multi.length+" "+plural(multi.length,"логин","логина","логинов")+" уже работают в «"+esc([...working][0])+"» — похоже, взят файл от другой пачки. Не выдавайте эти аккаунты: найдите правильный файл.")
       :(multi.length+" "+plural(multi.length,"логин стоит","логина стоят","логинов стоят")+" сразу у нескольких аккаунтов — проверьте, тот ли файл загружен.")]);
   }
+  if(noProf.length)
+    banners.push(["warn",noProf.length+" "+plural(noProf.length,"аккаунт","аккаунта","аккаунтов")+" без профиля в антике — куки сохранены, но войти по ним нельзя, пока профиль не пересоздан."]);
   if(!lost && !multi.length && noAuth.length)
     banners.push(["warn","У "+noAuth.length+" "+plural(noAuth.length,"профиля","профилей","профилей")+" нет куки сессии — они пойдут на вход по паролю."]);
   if(!banners.length && !d.seen)
@@ -1391,6 +1395,9 @@ function cookieReport(d){
   if(multi.length) h+=ckCard("warn","Логин уже у другого аккаунта",multi.length,
     "Куки легли во все копии логина. Если одна из копий ждёт выдачи, а другая уже выдана, выдача будет отклонена: один VK-аккаунт не может работать в двух профилях.",
     multi.map(m=>'<span class="mono" style="color:var(--muted);font-size:11.5px">'+esc(m.login)+'</span><div>'+m.accounts.map(accChip).join("")+'</div>'));
+  if(noProf.length) h+=ckCard("warn","Профиля в антике нет",noProf.length,
+    "Логин нашёлся только у строки, чей профиль удалён в антике. Куки сохранены в неё, но войти по ним можно будет только после пересоздания профиля.",
+    noProf.map(n=>'<b style="font-weight:600">'+esc(n)+'</b>'));
   if(noAuth.length) h+=ckCard("warn","Нет куки сессии (remixsid)",noAuth.length,
     "Эти профили пойдут на вход по паролю — возможна капча. Выгрузите куки из уже залогиненного браузера.",
     noAuth.map(n=>'<b style="font-weight:600">'+esc(n)+'</b>'));

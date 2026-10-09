@@ -295,7 +295,7 @@ def test_to_local_body(monkeypatch):
 # --- delete_profile_by_name: предохранители -----------------------------------
 
 def _patch_profiles(monkeypatch, profs):
-    monkeypatch.setattr(u, "list_profiles", lambda: profs)
+    monkeypatch.setattr(u, "list_profiles", lambda **k: profs)
 
 
 def test_delete_by_name_not_found_raises(monkeypatch):

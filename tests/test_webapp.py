@@ -552,7 +552,7 @@ def test_request_unknown_check_survives_undetectable_outage(client, monkeypatch)
 def test_fulfill_blocked_when_no_profile_and_no_proxy(client, monkeypatch):
     """Профиля в антике нет и прокси не задан → выдачу не запускаем: создавать профиль
     не из чего, а раньше это уводило аккаунт в цикл «профиль не найден»."""
-    monkeypatch.setattr(undetectable, "list_profiles", lambda: [])   # антик пуст
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: [])   # антик пуст
     with db.connect() as c:
         db.set_role(c, "777", "issuer")
         db.request_replacement(c, "no-prof", requested_by="@u", requested_chat="555",
@@ -569,7 +569,7 @@ def test_fulfill_blocked_when_no_profile_and_no_proxy(client, monkeypatch):
 
 def test_fulfill_allowed_when_proxy_given(client, monkeypatch):
     """С прокси выдача проходит — профиль создастся при замене."""
-    monkeypatch.setattr(undetectable, "list_profiles", lambda: [])
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: [])
     with db.connect() as c:
         db.set_role(c, "777", "issuer")
         db.request_replacement(c, "with-px", requested_by="@u", requested_chat="555",
@@ -965,7 +965,7 @@ def _fake_undetectable(monkeypatch):
         {"id": "p1", "name": "1.1.1 Виктор Антонович", "cloud_group": "Папка A"},
         {"id": "p2", "name": "1.1.2 Виктор Дмитриевич"},   # локальный, без папки
     ]
-    monkeypatch.setattr(undetectable, "list_profiles", lambda: profiles)
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: profiles)
     monkeypatch.setattr(undetectable, "list_folders", lambda: {"Папка A": 1, "Папка B": 0, "": 1})
     monkeypatch.setattr(undetectable, "get_profile_info",
                         lambda pid: {"proxy": "http://1.2.3.4:8080"} if pid == "p1" else {})
@@ -1014,7 +1014,7 @@ def test_accounts_include_live_cloud_folder(client, monkeypatch):
 
 def test_accounts_match_profile_with_extra_space_or_suffix(client, monkeypatch):
     """Папка находится, даже если у профиля лишний пробел или хвостовой индекс."""
-    monkeypatch.setattr(undetectable, "list_profiles", lambda: [
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: [
         {"id": "p1", "name": "9.2.1  Илья", "cloud_group": "Фред"},        # двойной пробел
         {"id": "p2", "name": "9.9.9 Пётр 2", "cloud_group": "Рилликс"},   # дубль-индекс
     ])
@@ -1097,7 +1097,7 @@ def test_folder_autofill_by_pack(client, monkeypatch):
 
 def test_folder_autofill_ignores_guessed_source(client, monkeypatch):
     """Догадка (folder_guess=1) не должна быть источником для новых догадок."""
-    monkeypatch.setattr(undetectable, "list_profiles", lambda: [])   # живых профилей нет
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: [])   # живых профилей нет
     with db.connect() as c:
         db.set_role(c, "555", "issuer")
         db.upsert_account(c, {"name": "1.4.1 Сосед Догадка"})
@@ -1219,7 +1219,7 @@ def test_employee_all_profiles_by_nick(client, monkeypatch):
         {"id": "b", "name": "acc2", "cloud_group": "ivan-2"},
         {"id": "c", "name": "other", "cloud_group": "petr-main"},
     ]
-    monkeypatch.setattr(undetectable, "list_profiles", lambda: profiles)
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: profiles)
     with db.connect() as c:
         db.set_role(c, "555", "issuer")
         db.set_nick(c, "900", "ivan")
@@ -1231,7 +1231,7 @@ def test_employee_all_profiles_by_nick(client, monkeypatch):
 
 
 def test_all_profiles_empty_without_nick(client, monkeypatch):
-    monkeypatch.setattr(undetectable, "list_profiles", lambda: [])
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: [])
     with db.connect() as c:
         db.set_role(c, "555", "issuer")
     assert client.post("/api/employee_all_profiles", json={"chat": "900"},
@@ -1956,3 +1956,88 @@ def test_clean_stem_strips_browser_duplicate_suffix():
     assert webapp._clean_stem("601116592660_pw_netscape (1).txt") == "601116592660_pw_netscape"
     assert webapp._clean_stem("1.2.3 Имя.txt") == "1.2.3 Имя"
     assert webapp._password_from_stem(webapp._clean_stem("79_p@ss_netscape (12).txt")) == "p@ss"
+
+
+# --- осколки по живому антику: строка без профиля логин не держит --------------
+
+def _antik_with_orphan(c, monkeypatch, orphan, login, extra_live=()):
+    """База: orphan выдан с login, но его профиля в антике нет; плюс живые аккаунты
+    (чтобы доля осколков была правдоподобной, а не «неполный /list»)."""
+    db.queue_replacement(c, orphan, login, "pw")
+    # как у настоящих осколков: выдан давно, действие снято, профиль удалён в антике
+    c.execute("UPDATE accounts SET profile_id='gone', status='already_logged_in', action=NULL "
+              "WHERE name=?", (orphan,))
+    live = [f"9.9.{i} Живой" for i in range(6)] + list(extra_live)
+    for i, nm in enumerate(live):
+        db.upsert_account(c, {"name": nm, "vk_login": f"+7000{i}", "vk_password": "p",
+                              "proxy": "", "action": "", "sheet": "s"})
+        c.execute("UPDATE accounts SET profile_id=? WHERE name=?", (f"p{i}", nm))
+    profiles = [{"id": f"p{i}", "name": nm} for i, nm in enumerate(live)]
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: profiles)
+    # осколок уже отметила прошлая фоновая сверка (второе наблюдение)
+    db.set_setting(c, "orphan_names", '["' + orphan + '"]')
+    return profiles
+
+
+def test_replace_allowed_when_holder_profile_is_gone_from_antik(client, monkeypatch):
+    """Логин числится за 1.7.1 A, но его профиля в антике нет (осколок) — выдать логин
+    живому 1.3.1 B можно: это перенос аккаунта, а не дубль."""
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        profiles = _antik_with_orphan(c, monkeypatch, "1.7.1 A", "+79990000000",
+                                      extra_live=["1.3.1 B"])
+    body = client.post("/api/replace", headers=_hdr({"id": 777}), json={"items": [
+        {"name": "1.3.1 B", "login": "79990000000", "password": "x"}]}).json()
+    assert body["done"] == ["1.3.1 B"] and body["taken"] == []
+
+
+def test_replace_still_refused_when_holder_profile_exists(client, monkeypatch):
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        _antik_with_orphan(c, monkeypatch, "1.7.1 A", "+79990000000", extra_live=["1.3.1 B"])
+        c.execute("UPDATE accounts SET profile_id='p-a' WHERE name='1.7.1 A'")
+    profiles = undetectable.list_profiles() + [{"id": "p-a", "name": "1.7.1 A"}]
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: profiles)
+    body = client.post("/api/replace", headers=_hdr({"id": 777}), json={"items": [
+        {"name": "1.3.1 B", "login": "79990000000", "password": "x"}]}).json()
+    assert body["done"] == [] and len(body["taken"]) == 1      # живой профиль — дубль
+
+
+def test_cookies_skip_orphan_copy_and_report_no_conflict(client, monkeypatch):
+    """Куки по логину ложатся только в живую копию; осколок (профиля нет) не получает
+    куки и не даёт ложного «дубля»."""
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+        _antik_with_orphan(c, monkeypatch, "4.7.3 Старый", "+601116592660",
+                           extra_live=["4.3.3 Новый"])
+        c.execute("UPDATE accounts SET vk_login=?, vk_password=? WHERE name='4.3.3 Новый'",
+                  ("601116592660", "pw"))
+    files = [("files", ("601116592660_pw_netscape.txt", _NETSCAPE_OK.encode(), "text/plain"))]
+    r = client.post("/api/cookies/load", files=files, headers=_hdr({"id": 555})).json()
+    assert r["saved"] == ["4.3.3 Новый"] and r["multi_detail"] == [] and not r["errors"]
+
+
+
+def test_cookies_on_orphan_only_login_reported_as_no_profile(client, monkeypatch):
+    """Логин есть только у осколка — куки сохраняются в него, но отчёт честно говорит,
+    что профиля нет (а не просто «сохранено»)."""
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+        _antik_with_orphan(c, monkeypatch, "4.7.3 Старый", "+601116592660")
+        c.execute("UPDATE accounts SET vk_password='pw' WHERE name='4.7.3 Старый'")
+    files = [("files", ("601116592660_pw_netscape.txt", _NETSCAPE_OK.encode(), "text/plain"))]
+    r = client.post("/api/cookies/load", files=files, headers=_hdr({"id": 555})).json()
+    assert r["saved"] == ["4.7.3 Старый"] and r["no_profile"] == ["4.7.3 Старый"]
+
+
+def test_cookies_for_deleted_row_being_restored_count_as_live(client, monkeypatch):
+    """Удалённая строка, которую восстанавливают (action=create), — живая: куки ей идут
+    без пометки «профиля нет»."""
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+        db.request_replacement(c, "old D")
+        c.execute("UPDATE accounts SET vk_login=?, vk_password=?, status='deleted', action='create' "
+                  "WHERE name='old D'", ("+601116592660", "pw"))
+    files = [("files", ("601116592660_pw_netscape.txt", _NETSCAPE_OK.encode(), "text/plain"))]
+    r = client.post("/api/cookies/load", files=files, headers=_hdr({"id": 555})).json()
+    assert r["saved"] == ["old D"] and r["no_profile"] == []

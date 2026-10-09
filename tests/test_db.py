@@ -402,3 +402,43 @@ def test_status_requested_row_without_request_column_does_not_hold(conn):
     db.upsert_account(conn, acc("A", vk_login="+5519"), now="T1")
     db.set_status(conn, "A", "requested", "T1")
     assert db.queue_replacement(conn, "B", "+5519", "p", now="T2") is True
+
+
+class _Gone:
+    """Снимок антика для тестов: осколки — перечисленные имена."""
+    def __init__(self, *names):
+        self.names = set(names)
+    def is_orphan(self, row):
+        return row["name"] in self.names
+
+
+def test_orphan_row_does_not_hold_login(conn):
+    """Профиль строки удалён в антике (осколок) — логин она не держит: выдаче живому
+    аккаунту не мешает и в дубли не попадает."""
+    db.queue_replacement(conn, "1.7.1 A", "+5519", "p", now="T1")
+    idx = db.LoginIndex(conn, _Gone("1.7.1 A"))
+    assert idx.owners("5519") == []
+    assert db.queue_replacement(conn, "1.3.1 B", "5519", "p", now="T2", idx=idx) is True
+    assert db.duplicate_logins(conn, _Gone("1.7.1 A")) == {}
+    assert db.duplicate_logins(conn) == {"5519": ["1.3.1 B", "1.7.1 A"]}   # без антика — дубль
+
+
+def test_sheet_delete_of_duplicate_row_is_not_blocked(conn):
+    """Лишнюю копию с занятым логином можно снять через таблицу (action=delete)."""
+    db.queue_replacement(conn, "1.3.1 B", "+5519", "p", now="T1")
+    db.upsert_account(conn, acc("1.7.1 A", vk_login="+7777"), now="T1")
+    skipped = []
+    n = db.upsert_accounts_checked(conn, [acc("1.7.1 A", vk_login="+5519", action="delete")],
+                                   now="T2", skipped=skipped)
+    assert n == 1 and skipped == []
+    assert db.get_account(conn, "1.7.1 A")["action"] == "delete"
+
+
+def test_sheet_delete_row_releases_its_old_login_in_batch(conn):
+    """Строка уходит на удаление со сменой логина: её старый логин в той же пачке свободен."""
+    db.queue_replacement(conn, "X", "+1111", "p", now="T1")
+    skipped = []
+    n = db.upsert_accounts_checked(conn, [acc("X", vk_login="+2222", action="delete"),
+                                          acc("Y", vk_login="+1111", action="create")],
+                                   now="T2", skipped=skipped)
+    assert n == 2 and skipped == []

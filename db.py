@@ -797,13 +797,21 @@ class LoginIndex:
     для сопоставления куков). Имена — ровно как в базе (без обрезки): «A» и «A » —
     разные строки, и снимок должен совпадать с тем, что реально пишется."""
 
-    def __init__(self, conn):
+    def __init__(self, conn, antik=None):
+        """antik — снимок антика (worker.AntikSnapshot): строка, чей профиль удалён в
+        антике (осколок), логин НЕ держит — профиля нет, вход по ней невозможен, мешать
+        выдаче живому аккаунту она не должна. Решаем по строке, прочитанной здесь же
+        (под блокировкой записи у вызывающего), а не по заранее собранному списку."""
         self._row: dict[str, tuple[str, bool]] = {}      # имя -> (ключ логина, держит ли)
         self._by_key: dict[str, set[str]] = {}           # ключ -> имена держателей
-        for name, login, status, request in conn.execute(
-                "SELECT name, vk_login, status, request FROM accounts"):
-            self._set(name or "", cookie_convert._login_key(login),
-                      _holds_login(status, request))
+        for r in conn.execute("SELECT name, vk_login, status, request, action, profile_id, "
+                              "cloud_id FROM accounts"):
+            name = r[0] or ""
+            holds = _holds_login(r[2], r[3])
+            if holds and antik is not None and antik.is_orphan(
+                    {"name": name, "action": r[4], "profile_id": r[5], "cloud_id": r[6]}):
+                holds = False
+            self._set(name, cookie_convert._login_key(r[1]), holds)
 
     def _set(self, name: str, key: str, holds: bool) -> None:
         old = self._row.get(name)
@@ -839,6 +847,11 @@ class LoginIndex:
         удалённая или ждущая выдачи после этого станет живой."""
         self._set(name or "", cookie_convert._login_key(vk_login), True)
 
+    def release(self, name, vk_login) -> None:
+        """Строку записали, но логин она НЕ держит (ставят на удаление): в снимке у неё
+        новый логин без «владения», старый тоже освобождён."""
+        self._set(name or "", cookie_convert._login_key(vk_login), False)
+
     def duplicates(self) -> dict[str, list[str]]:
         return {k: sorted(v) for k, v in self._by_key.items() if len(v) > 1}
 
@@ -852,9 +865,10 @@ def lock_writes(conn) -> None:
         conn.execute("BEGIN IMMEDIATE")
 
 
-def duplicate_logins(conn) -> dict[str, list[str]]:
-    """Логины, которые держат несколько аккаунтов: {логин: [имена]}. Для сверки."""
-    return LoginIndex(conn).duplicates()
+def duplicate_logins(conn, antik=None) -> dict[str, list[str]]:
+    """Логины, которые держат несколько аккаунтов: {логин: [имена]}. Для сверки.
+    antik — снимок антика: осколки (профиль удалён) в дубли не входят."""
+    return LoginIndex(conn, antik).duplicates()
 
 
 def _ensure_login_free(conn, name: str, vk_login: str, idx: LoginIndex | None = None) -> None:
@@ -867,7 +881,7 @@ def _ensure_login_free(conn, name: str, vk_login: str, idx: LoginIndex | None = 
 
 
 def upsert_accounts_checked(conn, accounts: list[dict], now: str | None = None,
-                            skipped: list | None = None) -> int:
+                            skipped: list | None = None, antik=None) -> int:
     """upsert пачки аккаунтов (бот «добавить», импорт из таблицы) с защитой от дублей
     логина. Строку, чей логин уже держит ДРУГОЙ аккаунт, не пишем — она уходит в
     skipped как (имя, [владельцы]); строку, которая уже держала этот логин, обновлять
@@ -875,21 +889,27 @@ def upsert_accounts_checked(conn, accounts: list[dict], now: str | None = None,
 
     Записанная строка в снимке сразу считается держателем логина: даже удалённая или
     ждущая выдачи — раз её пишут (обычно с action=create), она станет живой, и вторая
-    строка с тем же логином в той же пачке должна получить отказ."""
+    строка с тем же логином в той же пачке должна получить отказ. antik — снимок
+    антика (см. LoginIndex). Строку с action=delete не проверяем: удаление дубля не
+    создаёт, а без этого лишнюю копию нельзя было бы снять через таблицу."""
     lock_writes(conn)
-    idx = LoginIndex(conn)
+    idx = LoginIndex(conn, antik)
     n = 0
     for a in accounts:
         name = a.get("name") or ""           # как пишет upsert_account — без обрезки
         if not name.strip():
             continue
-        owners = idx.new_duplicate_owners(name, a.get("vk_login"))
+        deleting = (a.get("action") or "").strip().lower() == "delete"
+        owners = [] if deleting else idx.new_duplicate_owners(name, a.get("vk_login"))
         if owners:
             if skipped is not None:
                 skipped.append((name, owners))
             continue
         upsert_account(conn, a, now=now)
-        idx.record(name, a.get("vk_login"))
+        if deleting:                         # строка на удаление логин не держит
+            idx.release(name, a.get("vk_login"))
+        else:
+            idx.record(name, a.get("vk_login"))
         n += 1
     return n
 

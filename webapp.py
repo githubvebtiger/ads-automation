@@ -12,6 +12,7 @@
 """
 
 import json
+import asyncio
 import os
 import re
 
@@ -23,6 +24,7 @@ from pydantic import BaseModel
 from pathlib import Path
 
 import bot
+import worker
 import db
 import login_schedule
 import tg_code
@@ -467,18 +469,19 @@ def _no_profile(conn, acc: dict) -> bool:
         return False
 
 
-def _need_proxy(conn, names) -> set:
+def _need_proxy(conn, names, profiles) -> set:
     """Имена, которым НЕЛЬЗЯ ставить замену: профиля в антике нет (его придётся
     создавать), а прокси не задан — создание без прокси нам не годится, и без этой
     проверки аккаунт уходил в цикл «профиль не найден».
-    Best-effort: если Undetectable недоступен — не блокируем (проверить нечем)."""
+    Best-effort: если Undetectable недоступен — не блокируем (проверить нечем).
+    profiles — /list из снимка антика (None — антик недоступен; пустой список — антик
+    ответил, профилей нет)."""
     names = [n for n in names if n]
     if not names:
         return set()
-    try:
-        find = _index_profiles(undetectable.list_profiles())
-    except Exception:
+    if profiles is None:
         return set()
+    find = _index_profiles(profiles)
     need = set()
     for n in names:
         if find(n):
@@ -495,10 +498,11 @@ def _need_proxy(conn, names) -> set:
 def api_fulfill(body: FulfillBody, u: dict = Depends(require("admin", "issuer"))):
     """Выдать креды под заявки (ставит action=replace, воркер пересоздаст и войдёт)."""
     done, missing, need_proxy, taken = [], [], [], []
+    antik = worker.antik_snapshot()        # сеть — до транзакции; один /list на всю выдачу
     with db.connect() as conn:
-        blocked = _need_proxy(conn, [(it.name or "").strip() for it in body.items])  # сеть — до блокировки
+        blocked = _need_proxy(conn, [(it.name or "").strip() for it in body.items], antik.profiles)
         db.lock_writes(conn)
-        idx = db.LoginIndex(conn)          # один снимок логинов на всю пачку
+        idx = db.LoginIndex(conn, antik)   # один снимок логинов; осколки (профиль удалён) не держат
         for it in body.items:
             name = (it.name or "").strip()
             pwd = (it.password or "").strip()
@@ -523,10 +527,11 @@ def api_replace(body: FulfillBody, u: dict = Depends(require("admin", "issuer"))
     """Пакетная замена: вставили список `имя логин:пароль` — все встают в очередь
     на пересоздание+вход СРАЗУ, даже без предварительной заявки от сотрудника."""
     done, bad, need_proxy, taken = [], [], [], []
+    antik = worker.antik_snapshot()        # сеть — до транзакции; один /list на всю выдачу
     with db.connect() as conn:
-        blocked = _need_proxy(conn, [(it.name or "").strip() for it in body.items])  # сеть — до блокировки
+        blocked = _need_proxy(conn, [(it.name or "").strip() for it in body.items], antik.profiles)
         db.lock_writes(conn)
-        idx = db.LoginIndex(conn)          # один снимок логинов на всю пачку
+        idx = db.LoginIndex(conn, antik)   # один снимок логинов; осколки (профиль удалён) не держат
         for it in body.items:
             name = (it.name or "").strip()
             pwd = (it.password or "").strip()
@@ -818,13 +823,19 @@ async def api_cookies_load(files: list[UploadFile] = File(...),
     meta: dict[str, dict] = {}   # имя → строка аккаунта (папка/статус для отчёта)
     seen = 0
     who = u.get("username") or u["chat_id"]
+    # Снимок антика — в отдельном потоке (не держим event loop) и до базы: строки, чей
+    # профиль удалён в антике (осколки), идут в запасную корзину — куки получают, только
+    # если логин больше ни у кого не нашёлся, и тогда отчёт говорит «профиля нет».
+    antik = await asyncio.to_thread(worker.antik_snapshot)
+    no_profile = []          # куки легли в строку без профиля в антике — войти по ним нельзя
+    gone_names: set[str] = set()
     with db.connect() as conn:
         # логин → список кандидатов [(имя, profile_id, пароль)]: один логин бывает
         # у нескольких аккаунтов (дубли в данных), тогда выбираем по паролю.
-        # Удалённые аккаунты кладём отдельно и берём ТОЛЬКО если логин не нашёлся среди
-        # живых: иначе старая удалённая строка с тем же логином давала бы ложный «дубль»
-        # и отказ живому, а куки для аккаунта, который вернут через action=create, не
-        # терялись бы. Строки, ждущие выдачи, НАМЕРЕННО среди живых (в отличие от
+        # Удалённые аккаунты и осколки (профиль удалён в антике) кладём отдельно и берём
+        # ТОЛЬКО если логин не нашёлся среди живых: иначе старая строка с тем же логином
+        # давала бы ложный «дубль» и отказ живому, а куки для аккаунта, который вернут
+        # через action=create, не терялись бы. Строки, ждущие выдачи, НАМЕРЕННО среди живых (в отличие от
         # db._holds_login): куки как раз грузят под такие аккаунты до входа, и совпадение
         # их логина с живым — реальный конфликт данных, его показывает отчёт «multi».
         by_login: dict[str, list] = {}
@@ -834,7 +845,14 @@ async def api_cookies_load(files: list[UploadFile] = File(...),
             k = cookie_convert._login_key(a.get("vk_login") or "")
             if not k:
                 continue
-            bucket = deleted_by_login if (a.get("status") or "") == "deleted" else by_login
+            # профиля нет: удалённая строка (если её не восстанавливают — action пуст) или
+            # осколок; восстанавливаемая через action=create строка — живая, куки ей нужны
+            deleted = ((a.get("status") or "") == "deleted"
+                       and not (a.get("action") or "").strip())
+            gone = deleted or antik.is_orphan(a)
+            if gone:
+                gone_names.add(a["name"])
+            bucket = deleted_by_login if gone else by_login
             bucket.setdefault(k, []).append(
                 (a["name"], a.get("profile_id"), (a.get("vk_password") or "").strip()))
 
@@ -884,6 +902,8 @@ async def api_cookies_load(files: list[UploadFile] = File(...),
             db.log_event(conn, name, "cookies", f"{note} ({len(cookies)} шт) — {who}")
             if name not in saved:
                 saved.append(name)
+            if name in gone_names and name not in no_profile:
+                no_profile.append(name)
             if not cookie_convert.has_auth_cookie(cookies):
                 if name not in no_auth:
                     no_auth.append(name)
@@ -945,7 +965,8 @@ async def api_cookies_load(files: list[UploadFile] = File(...),
                 if len(targets) > 1:
                     note_multi(stem.split("_", 1)[0], targets)
     return {"ok": True, "seen": seen, "saved": saved, "unmatched": unmatched,
-            "no_auth": no_auth, "errors": errors, "multi_detail": multi_detail}
+            "no_auth": no_auth, "errors": errors, "multi_detail": multi_detail,
+            "no_profile": no_profile}
 
 
 class CookiesSetBody(BaseModel):

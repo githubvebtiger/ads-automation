@@ -829,7 +829,7 @@ def test_orphan_scan_flags_new_then_dedups(monkeypatch, tmp_path):
         _mk_acc(c, "gone", "p-missing")
         c.commit()
     live = [{"id": f"p{i}", "name": f"live{i}"} for i in range(8)]
-    monkeypatch.setattr(undetectable, "list_profiles", lambda: live)
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: live)
     orphans, new = bot._orphan_scan()
     assert orphans == {"gone"} and new == {"gone"}
     orphans2, new2 = bot._orphan_scan()                 # второй прогон — уже не "новый"
@@ -844,7 +844,7 @@ def test_orphan_scan_skips_suspiciously_small_list(monkeypatch, tmp_path):
             _mk_acc(c, f"a{i}", f"p{i}")
         c.commit()
     # /list вернул один профиль из четырёх → 3 "осколка" (75%) — подозрительно, пропускаем
-    monkeypatch.setattr(undetectable, "list_profiles", lambda: [{"id": "p0", "name": "a0"}])
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: [{"id": "p0", "name": "a0"}])
     assert bot._orphan_scan() is None
 
 
@@ -854,7 +854,7 @@ def test_orphan_scan_none_when_list_empty(monkeypatch, tmp_path):
     with db.connect() as c:
         _mk_acc(c, "x", "p1")
         c.commit()
-    monkeypatch.setattr(undetectable, "list_profiles", lambda: [])
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: [])
     assert bot._orphan_scan() is None
 
 
@@ -874,8 +874,23 @@ def test_save_accounts_skips_login_of_another_account():
     c.close()
 
 
+class _AntikFake:
+    """Снимок антика для тестов: доступен, осколки — перечисленные имена."""
+    ok = True
+    profiles = []
+    def __init__(self, *gone):
+        self.gone = set(gone)
+    def is_orphan(self, row):
+        return row["name"] in self.gone
+
+
+def _antik_ok(monkeypatch, *gone):
+    monkeypatch.setattr(bot.worker, "antik_snapshot", lambda timeout=None: _AntikFake(*gone))
+
+
 def test_dup_scan_reports_new_duplicates_once(monkeypatch, tmp_path):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db")
+    _antik_ok(monkeypatch)
     with db.connect() as c:
         _mk_acc(c, "1.1.1 A", "p1")
         _mk_acc(c, "1.7.1 B", "p2")
@@ -889,6 +904,7 @@ def test_dup_scan_reports_new_duplicates_once(monkeypatch, tmp_path):
 
 def test_dup_scan_alerts_when_third_account_joins_known_duplicate(monkeypatch, tmp_path):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db")
+    _antik_ok(monkeypatch)
     with db.connect() as c:
         for n in ("A", "B", "C"):
             _mk_acc(c, n, "p-" + n)
@@ -909,6 +925,7 @@ def test_cap_list_limits_long_lists():
 
 def test_dup_scan_does_not_alert_when_duplicate_shrinks(monkeypatch, tmp_path):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db")
+    _antik_ok(monkeypatch)
     with db.connect() as c:
         for n in ("A", "B", "C"):
             _mk_acc(c, n, "p-" + n)
@@ -924,3 +941,28 @@ def test_dup_scan_does_not_alert_when_duplicate_shrinks(monkeypatch, tmp_path):
 
 def test_cap_list_custom_separator():
     assert bot._cap_list(["a", "b", "c"], 2, ", ") == "a, b … и ещё 1"
+
+
+def test_dup_scan_ignores_orphans(monkeypatch, tmp_path):
+    """Осколок (профиль удалён в антике) в дубли не входит — без ложного пинга."""
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db")
+    with db.connect() as c:
+        _mk_acc(c, "1.3.1 B", "p1")
+        _mk_acc(c, "1.7.1 A", "p2")
+        c.execute("UPDATE accounts SET vk_login='+5519' WHERE name IN ('1.3.1 B','1.7.1 A')")
+        c.commit()
+    _antik_ok(monkeypatch, "1.7.1 A")
+    dups, new = bot._dup_scan()
+    assert dups == {} and new == {}
+
+
+def test_dup_scan_skipped_when_antik_unreachable(monkeypatch, tmp_path):
+    """Без антика не отличить осколок от живого — прогон пропускается, без ложного пинга."""
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db")
+    class _Down:
+        ok = False
+        profiles = None
+        def is_orphan(self, row):
+            return False
+    monkeypatch.setattr(bot.worker, "antik_snapshot", lambda timeout=None: _Down())
+    assert bot._dup_scan() is None

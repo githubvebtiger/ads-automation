@@ -16,6 +16,14 @@ import pytest
 import undetectable
 
 
+def _refuse(*args, **kwargs):
+    raise undetectable.requests.ConnectionError("в тестах живого Undetectable нет")
+
+
 @pytest.fixture(autouse=True)
 def _no_live_undetectable(monkeypatch):
     monkeypatch.setattr(undetectable, "BASE_URL", "http://127.0.0.1:1")
+    # Отказ — сразу, без сетевой попытки: на Windows отказ закрытого порта приходит
+    # только через ~2с, и каждый тест с проверкой «есть ли профиль» ждал бы их зря.
+    # Тесты, которым нужен ответ HTTP-слоя, подменяют requests.request своей заглушкой.
+    monkeypatch.setattr(undetectable.requests, "request", _refuse)

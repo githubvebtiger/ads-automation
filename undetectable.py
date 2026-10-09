@@ -49,11 +49,12 @@ class UndetectableError(RuntimeError):
 
 
 def _request(method: str, path: str, body: dict | None = None,
-             params: dict | None = None) -> dict:
-    """Единый HTTP-вызов к Local API: запрос → разбор JSON → проверка status."""
+             params: dict | None = None, timeout: float | None = None) -> dict:
+    """Единый HTTP-вызов к Local API: запрос → разбор JSON → проверка status.
+    timeout — для быстрых проверок (по умолчанию общий TIMEOUT)."""
     url = f"{BASE_URL}{path}"
     try:
-        resp = requests.request(method, url, json=body, params=params, timeout=TIMEOUT)
+        resp = requests.request(method, url, json=body, params=params, timeout=timeout or TIMEOUT)
     except requests.RequestException as exc:
         raise UndetectableError(
             f"Не удалось обратиться к Undetectable по {url}. "
@@ -71,22 +72,24 @@ def _request(method: str, path: str, body: dict | None = None,
     return payload
 
 
-def _get(path: str, params: dict | None = None) -> dict:
-    return _request("GET", path, params=params)
+def _get(path: str, params: dict | None = None, timeout: float | None = None) -> dict:
+    return _request("GET", path, params=params, timeout=timeout)
 
 
 def _post(path: str, body: dict) -> dict:
     return _request("POST", path, body)
 
 
-def list_profiles() -> list[dict]:
+def list_profiles(timeout: float | None = None) -> list[dict]:
     """Список профилей. Каждый элемент содержит как минимум id/name/status.
 
     ВАЖНО: основной формат /list — словарь, где КЛЮЧ = ID профиля, а само
     значение (name/status/cloud_id/...) ID не содержит. Поэтому ключ нужно
     переложить в поле id, иначе поиск по id работать не будет.
     """
-    data = _get("/list").get("data", {})
+    # timeout передаём, только если он задан: старые вызовы и подмены _get в тестах
+    # аргумента timeout не знают
+    data = (_get("/list", timeout=timeout) if timeout else _get("/list")).get("data", {})
     if isinstance(data, dict):
         # Иногда API заворачивает список в {"profiles": [...]} / {"data": [...]}.
         for wrapper_key in ("profiles", "data"):

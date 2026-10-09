@@ -11,6 +11,7 @@
 лениво (тянет Playwright) — чтобы login_next тестировался без тяжёлых зависимостей.
 """
 
+import json
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -57,49 +58,104 @@ def recreate_pending(conn, **kw):
     return sync_profiles.process_actions(conn, apply=True, **kw)
 
 
+# Доля осколков, выше которой ответ /list считаем подозрительным (вероятно, неполным):
+# фоновая сверка тогда никого осколком не метит — лучше пропустить осколок, чем принять
+# живые аккаунты за удалённые.
+ORPHAN_SUSPICIOUS_FRACTION = float(os.environ.get("VK_ORPHAN_SUSPICIOUS_FRACTION", "0.25"))
+
+# Последний список осколков фоновой сверки (JSON в settings, пишет bot._orphan_scan).
+ORPHAN_SETTING_KEY = "orphan_names"
+
+# Таймаут /list для проверок при выдаче, загрузке куков и сверке дублей: зависший антик
+# не должен держать выдающего полторы минуты (общий таймаут — 90с), но и большой облачный
+# /list должен успеть прийти — им же проверяется «нет профиля и нет прокси» при выдаче.
+ANTIK_CHECK_TIMEOUT = float(os.environ.get("VK_ANTIK_CHECK_TIMEOUT", "30"))
+
+
+class AntikSnapshot:
+    """Живой /list антика: есть ли у строки базы профиль.
+
+    confirmed — осколки, отмеченные прошлой фоновой сверкой. Для решений «логин
+    свободен» нужны ДВА наблюдения: профиля нет в текущем /list И его уже отметила
+    сверка (у которой своя защита от неполного /list). Один кривой ответ антика
+    защиту от дублей не снимет. confirmed=None — без этого подтверждения (так
+    работает сама сверка). ok=False — антик недоступен или пуст: никто не осколок,
+    работаем по базе, как раньше."""
+
+    def __init__(self, profiles, confirmed=None):
+        from undetectable import norm_name, base_name
+        self._norm, self._base = norm_name, base_name
+        self.profiles = profiles                       # None — антик недоступен
+        self.confirmed = None if confirmed is None else set(confirmed)
+        self._ids, self._names, self._bases = set(), set(), set()
+        for p in profiles or []:
+            if not isinstance(p, dict):
+                continue
+            for key in ("id", "cloud_id"):
+                v = p.get(key)
+                if v:
+                    self._ids.add(str(v))
+            nm = p.get("name")
+            if nm:
+                self._names.add(norm_name(nm))
+                self._bases.add(base_name(nm))
+        self.ok = bool(self._ids or self._names)
+
+    def is_orphan(self, row) -> bool:
+        """Профиль строки удалён в антике. Строку передаёт вызывающий — лучше прочитанную
+        под блокировкой записи: тогда строка, которую как раз пересоздают (висит action),
+        осколком не посчитается. Сам /list снят чуть раньше (до блокировки): если осколок
+        досоздадут ровно в эти доли секунды, он ещё будет считаться осколком — окно
+        крошечное, и нужно совпадение с подтверждённым сверкой списком. Сверка терпимая,
+        как resolve_profile_id: по id, cloud_id, точному и базовому имени."""
+        if not self.ok:
+            return False
+        nm = row.get("name") or ""
+        if self.confirmed is not None and nm not in self.confirmed:
+            return False                        # сверка его не подтверждала — не рискуем
+        pid = str(row.get("profile_id") or "")
+        cid = str(row.get("cloud_id") or "")
+        if not pid and not cid:
+            return False                        # профиль ещё не создавали — это не осколок
+        if (row.get("action") or "").strip():
+            return False                        # в очереди на create/replace/delete — в процессе
+        if (pid and pid in self._ids) or (cid and cid in self._ids):
+            return False
+        return not (self._norm(nm) in self._names or self._base(nm) in self._bases)
+
+
+def antik_snapshot(timeout: float = ANTIK_CHECK_TIMEOUT) -> AntikSnapshot:
+    """Снимок антика для решений при выдаче кредов, загрузке куков, импорте и сверке
+    дублей: живой /list (короткий таймаут) + осколки, подтверждённые прошлой фоновой
+    сверкой. Антик недоступен — snapshot.ok=False. Сеть — вызывать ДО транзакции."""
+    try:
+        import undetectable
+        profiles = undetectable.list_profiles(timeout=timeout)
+    except Exception:
+        profiles = None
+    with db.connect() as conn:
+        try:
+            confirmed = json.loads(db.get_setting(conn, ORPHAN_SETTING_KEY, "[]") or "[]")
+        except ValueError:
+            confirmed = []
+    return AntikSnapshot(profiles, confirmed=confirmed if isinstance(confirmed, list) else [])
+
+
 def find_orphans(accounts, profiles) -> list[str]:
     """Имена аккаунтов, чей профиль отсутствует в Undetectable (осколки).
 
     Профиль удаляют в антике вручную — строка в нашей БД при этом остаётся
     (обратной синхронизации нет). Такой аккаунт не войдёт (нет профиля) и зря висит
-    на доске. Сверяем так же терпимо, как resolve_profile_id: по id, cloud_id, точному
-    имени и базовому имени. Аккаунт — осколок, только если НЕ совпал ни по одному.
+    на доске. Аккаунт — осколок, только если НЕ совпал ни по id, ни по cloud_id, ни по
+    имени (см. AntikSnapshot.is_orphan).
 
     accounts — db.list_accounts(); profiles — undetectable.list_profiles().
     Если список профилей пуст (антик недоступен/пусто) — возвращаем [] и НЕ метим
     вслепую: иначе один сбой /list пометил бы все аккаунты осколками."""
-    from undetectable import norm_name, base_name
-    live_ids, live_names, live_bases = set(), set(), set()
-    for p in profiles:
-        if not isinstance(p, dict):
-            continue
-        for key in ("id", "cloud_id"):
-            v = p.get(key)
-            if v:
-                live_ids.add(str(v))
-        nm = p.get("name")
-        if nm:
-            live_names.add(norm_name(nm))
-            live_bases.add(base_name(nm))
-    if not live_ids and not live_names:
-        return []                               # нечего сверять — не метим
-    orphans = []
-    for a in accounts:
-        pid = str(a.get("profile_id") or "")
-        cid = str(a.get("cloud_id") or "")
-        nm = a.get("name") or ""
-        if not pid and not cid:
-            continue                            # профиль ещё не создавали — это не осколок
-        if (a.get("action") or "").strip():
-            continue                            # в очереди на create/replace/delete — в процессе
-        if pid and pid in live_ids:
-            continue
-        if cid and cid in live_ids:
-            continue
-        if norm_name(nm) in live_names or base_name(nm) in live_bases:
-            continue
-        orphans.append(nm)
-    return sorted(orphans)
+    snap = AntikSnapshot(profiles)
+    if not snap.ok:
+        return []
+    return sorted((a.get("name") or "") for a in accounts if snap.is_orphan(a))
 
 
 # Ошибки браузера, ОДНОЗНАЧНО означающие отказ прокси-туннеля. Их помечаем

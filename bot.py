@@ -552,12 +552,13 @@ def _cap_list(items: list[str], limit: int = 15, sep: str = "; ") -> str:
     return shown + (f" … и ещё {len(items) - limit}" if len(items) > limit else "")
 
 
-def save_accounts(conn, accounts: list[dict], now=None, skipped: list | None = None) -> int:
+def save_accounts(conn, accounts: list[dict], now=None, skipped: list | None = None,
+                  antik=None) -> int:
     """Сохраняет аккаунты в БД (upsert, у каждого action=create). Возвращает число
     сохранённых. Аккаунт, чей логин уже стоит у ДРУГОГО аккаунта, не сохраняем (один
     VK-аккаунт не должен жить в двух строках) — он уходит в skipped как (имя, [владельцы]).
     Строку, которая уже держала этот логин, обновлять можно (новый дубль не создаётся)."""
-    return db.upsert_accounts_checked(conn, accounts, now=now, skipped=skipped)
+    return db.upsert_accounts_checked(conn, accounts, now=now, skipped=skipped, antik=antik)
 
 
 def parse_request_names(text: str) -> list[str]:
@@ -1081,8 +1082,9 @@ async def on_callback(update, context):
         skipped: list = []
 
         def _save():
+            antik = worker.antik_snapshot()       # живой /list — до транзакции
             with db.connect() as conn:
-                return save_accounts(conn, accounts, skipped=skipped)
+                return save_accounts(conn, accounts, skipped=skipped, antik=antik)
 
         n = await asyncio.to_thread(_save)
         msg = f"Добавлено: {n}. Профили создадутся и залогинятся фоном."
@@ -1716,9 +1718,13 @@ async def on_text(update, context):
             return
 
         def _save():
+            antik = worker.antik_snapshot()       # живой /list — до транзакции
             with db.connect() as conn:
+                db.lock_writes(conn)
+                idx = db.LoginIndex(conn, antik)  # осколки (профиль удалён) логин не держат
                 try:
-                    n = db.fulfill_request(conn, name, cred["vk_login"], cred["vk_password"])
+                    n = db.fulfill_request(conn, name, cred["vk_login"], cred["vk_password"],
+                                           idx=idx)
                 except db.LoginTakenError as exc:   # логин уже у другого аккаунта
                     return 0, None, exc
                 acc = db.get_account(conn, name) if n else None
@@ -1756,9 +1762,10 @@ async def on_text(update, context):
 
         def _save():
             done, missing, taken, chats = [], [], [], set()
+            antik = worker.antik_snapshot()       # живой /list — до транзакции
             with db.connect() as conn:
                 db.lock_writes(conn)
-                idx = db.LoginIndex(conn)          # один снимок логинов на всю пачку
+                idx = db.LoginIndex(conn, antik)  # один снимок; осколки логин не держат
                 for it in items:
                     try:
                         n = db.fulfill_request(conn, it["name"], it["vk_login"],
@@ -2019,9 +2026,9 @@ async def _job_sweep(context):
 
 # Доля осколков, выше которой вердикт считаем подозрительным: вероятно, /list отдал
 # неполный список (а не полмира разом осиротело) — тогда НЕ метим и не пингуем.
-ORPHAN_SUSPICIOUS_FRACTION = float(os.environ.get("VK_ORPHAN_SUSPICIOUS_FRACTION", "0.25"))
+ORPHAN_SUSPICIOUS_FRACTION = worker.ORPHAN_SUSPICIOUS_FRACTION   # один порог на весь код
 
-ORPHAN_SETTING_KEY = "orphan_names"      # последний список осколков (JSON), чтобы не пинговать повторно
+ORPHAN_SETTING_KEY = worker.ORPHAN_SETTING_KEY   # последний список осколков (JSON): дедуп пингов и подтверждение осколков
 
 
 def _orphan_scan():
@@ -2058,14 +2065,22 @@ DUP_SETTING_KEY = "dup_logins"           # последний набор лог�
 
 def _dup_scan():
     """Логины, выданные нескольким аккаунтам: два профиля входят в один VK-аккаунт
-    (VK видит параллельные сессии), куки по логину ложатся в обе копии. Только БД, без
-    сети — работает, даже когда антик недоступен. Возвращает (все, новые) как
+    (VK видит параллельные сессии), куки по логину ложатся в обе копии. Осколки
+    (профиль удалён в антике, подтверждено фоновой сверкой) в дубли не входят, поэтому
+    нужен живой /list: без антика прогон пропускается (None), а не шлёт ложных пингов.
+    Возвращает (все, новые) как
     {логин: [имена]}; «новые» — логины, у которых появился аккаунт, которого в прошлый
     прогон не было (новый дубль или третий аккаунт на известном). Уменьшение дубля
     (кто-то убрал лишнюю копию) — не повод пинговать. Настройку пишем, только если
     набор изменился: без лишней записи (и блокировки) на каждом прогоне."""
+    antik = worker.antik_snapshot()           # живой /list — до соединения с базой
+    if not antik.ok:
+        # без антика не отличить осколок от живого: пропускаем прогон, а не пингуем
+        # «новыми» дублями, которые на деле осколки (и не переписываем сохранённый набор)
+        log.warning("сверка дублей логинов: антик недоступен — пропускаю прогон")
+        return None
     with db.connect() as conn:
-        dups = db.duplicate_logins(conn)
+        dups = db.duplicate_logins(conn, antik=antik)
         try:
             prev = json.loads(db.get_setting(conn, DUP_SETTING_KEY, "{}") or "{}")
         except ValueError:
@@ -2103,13 +2118,16 @@ async def _job_orphan(context):
 
 async def _job_dups(context):
     """Периодическая сверка дублей логинов (один логин у нескольких аккаунтов).
-    Отдельная задача: работает только по БД, не зависит ни от антика, ни от того,
-    включена ли сверка осколков."""
+    Отдельная задача со своим интервалом. Осколки отсеивает по живому /list и списку
+    фоновой сверки осколков; если антик недоступен — прогон пропускается."""
     try:
-        dups, new = await asyncio.to_thread(_dup_scan)
+        res = await asyncio.to_thread(_dup_scan)
     except Exception:
         log.exception("job dup-login scan error")
         return
+    if res is None:                          # антик недоступен — прогон пропущен
+        return
+    dups, new = res
     if dups:
         log.info("сверка дублей логинов: всего %d, новых %d", len(dups), len(new))
     if new:

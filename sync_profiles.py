@@ -55,13 +55,13 @@ for _s in (sys.stdout, sys.stderr):
         pass
 
 
-def ingest(conn, accounts, now=None, skipped: list | None = None) -> int:
+def ingest(conn, accounts, now=None, skipped: list | None = None, antik=None) -> int:
     """Таблица → БД: upsert всех аккаунтов с именем. Возвращает число записанных.
     Строку, чей логин уже стоит у ДРУГОГО аккаунта, пропускаем (один VK-аккаунт не
     должен жить в двух строках) — она уходит в skipped как (имя, [владельцы]).
     Строку, которая уже держала этот логин (старый дубль), обновлять можно — иначе её
     нельзя было бы даже снять через action=delete в таблице."""
-    return db.upsert_accounts_checked(conn, accounts, now=now, skipped=skipped)
+    return db.upsert_accounts_checked(conn, accounts, now=now, skipped=skipped, antik=antik)
 
 
 def _save_pid(conn, name: str, pid: str, now) -> None:
@@ -290,7 +290,9 @@ def main() -> None:
     with db.connect() as conn:
         accounts = sheets.read_all_accounts()
         skipped: list = []
-        n = ingest(conn, accounts, skipped=skipped)
+        import worker
+        antik = worker.antik_snapshot()   # осколки по живому /list: их логин не держится
+        n = ingest(conn, accounts, skipped=skipped, antik=antik)
         conn.commit()   # снять блокировку записи до сетевых вызовов process_actions
         print(f"→ Ингест: {n} аккаунтов из таблицы в БД")
         for nm, owners in skipped:
