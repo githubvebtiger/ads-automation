@@ -549,3 +549,26 @@ def test_login_batch_paused_keeps_dead_cookies(conn):
     with um.patch.object(db, "get_account", paused):
         worker.login_batch(conn, login_fn=login, now="T2")
     assert orig(conn, "vk-1")["cookies"]
+
+
+
+def test_login_batch_vk_blocked_hands_creds_to_profile(conn, monkeypatch):
+    """Страница заблокирована VK — разморозка руками, креды кладём в профиль."""
+    _ready(conn, "vk-1")
+    calls = []
+    monkeypatch.setattr(worker, "_handoff_to_human", lambda acc, **k: calls.append(acc["name"]) or True)
+    res = worker.login_batch(conn, login_fn=lambda a: "vk_blocked", now="T2")
+    assert calls == ["vk-1"]
+    assert res[0]["notify"] is None          # сотруднику о проблеме не пишем
+    assert db.get_account(conn, "vk-1")["status"] == "vk_blocked"
+
+
+
+def test_login_batch_keeps_cookies_when_page_blocked(conn, monkeypatch):
+    """Страница заблокирована — свежей сессии может и не быть (VK ID отказал после
+    пароля), поэтому куки оставляем: с ними разбирается человек при разморозке."""
+    _ready(conn, "vk-1")
+    _with_cookies(conn, "vk-1")
+    monkeypatch.setattr(worker, "_handoff_to_human", lambda acc, **k: True)
+    worker.login_batch(conn, login_fn=_dead_login("vk_blocked"), now="T2")
+    assert db.get_account(conn, "vk-1")["cookies"]

@@ -176,7 +176,7 @@ const STATUS_STYLE={
   flood_control:{bg:"#f5f1e7",fg:"#8a6d2f",dot:"#dda43f"},
   captcha:{bg:"#fdf0e6",fg:"#b7671a",dot:"#ef8f3c"}, needs_2fa:{bg:"#fdf0e6",fg:"#b7671a",dot:"#ef8f3c"},
   no_account:{bg:"#fdecec",fg:"#c23b3b",dot:"#e35555"}, no_profile:{bg:"#fdecec",fg:"#c23b3b",dot:"#e35555"}, wrong_password:{bg:"#fdecec",fg:"#c23b3b",dot:"#e35555"}, bad_proxy:{bg:"#fdecec",fg:"#c23b3b",dot:"#e35555"}, failed:{bg:"#fdecec",fg:"#c23b3b",dot:"#e35555"},
-  retry_exhausted:{bg:"#fdecec",fg:"#c23b3b",dot:"#e35555"}, password_locked:{bg:"#fdecec",fg:"#c23b3b",dot:"#e35555"}, auth_forbidden:{bg:"#fdecec",fg:"#c23b3b",dot:"#e35555"},
+  retry_exhausted:{bg:"#fdecec",fg:"#c23b3b",dot:"#e35555"}, password_locked:{bg:"#fdecec",fg:"#c23b3b",dot:"#e35555"}, auth_forbidden:{bg:"#fdecec",fg:"#c23b3b",dot:"#e35555"}, vk_blocked:{bg:"#fdecec",fg:"#c23b3b",dot:"#e35555"},
   paused:{bg:"#eef0f4",fg:"#5c6270",dot:"#9aa2b1"},
   cancelled:{bg:"#f1f1f4",fg:"#8a8a94",dot:"#babac2"}, deleted:{bg:"#f1f1f4",fg:"#8a8a94",dot:"#babac2"} };
 function stStyle(a){ const s=a.status||""; if(STATUS_STYLE[s]) return STATUS_STYLE[s]; if(s.indexOf("error")===0) return STATUS_STYLE.failed; return STCOL[bucket(a)]; }
@@ -1435,6 +1435,7 @@ const LEGEND=[
   ["retry_exhausted","попытки входа кончились — сам повторять не будет, нужен ручной вход или новые креды"],
   ["password_locked","лимит входов по паролю (на часы) — повтор пароля не поможет, залейте куки или войдите вручную"],
   ["auth_forbidden","VK ID запретил вход этому аккаунту — повтор не поможет, аккаунт нерабочий"],
+  ["vk_blocked","VK заблокировал страницу («взломана») — бот не войдёт, нужна разморозка вручную или замена"],
   ["no_account","аккаунт не найден — VK не знает логин (проверьте креды)"],
   ["no_profile","нет профиля в антике — впишите прокси и нажмите «Заменить» (профиль создастся)"],
   ["wrong_password","неверный пароль — VK не принял пароль (проверьте креды)"],

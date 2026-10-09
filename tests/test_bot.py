@@ -966,3 +966,9 @@ def test_dup_scan_skipped_when_antik_unreachable(monkeypatch, tmp_path):
             return False
     monkeypatch.setattr(bot.worker, "antik_snapshot", lambda timeout=None: _Down())
     assert bot._dup_scan() is None
+
+
+
+def test_vk_blocked_is_a_problem_status():
+    assert bot._status_class("vk_blocked") == "problem"
+    assert "заблокирована" in bot.status_label("vk_blocked")

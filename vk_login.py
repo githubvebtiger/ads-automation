@@ -63,6 +63,10 @@ STABLE_CHECKS = int(os.environ.get("VK_STABLE_CHECKS", "3"))
 FEED_SETTLE_CHECKS = max(1, int(os.environ.get("VK_FEED_SETTLE_CHECKS", "6")))
 FEED_BOUNCE_CHECKS = min(FEED_SETTLE_CHECKS,
                          max(1, int(os.environ.get("VK_FEED_BOUNCE_CHECKS", "2"))))
+# Успех (живая лента) — на проверку дольше: редирект на страницу блокировки
+# доезжает и через пару секунд после того, как лента уже открылась.
+FEED_STABLE_CHECKS = min(FEED_SETTLE_CHECKS,
+                         max(1, int(os.environ.get("VK_FEED_STABLE_CHECKS", "3"))))
 
 # Сколько ждать перехода на вход по паролю с экрана MAX-подтверждения. На экране
 # «Enter code from MAX» пункт выбора способа появляется только после отсчёта
@@ -336,6 +340,21 @@ AUTH_FORBIDDEN_MARKERS = (
     "authorization is not allowed",   # возможный EN
     "sign-in is not allowed",
 )
+# VK ЗАБЛОКИРОВАЛ саму страницу («Похоже, ваша страница была взломана…», заморозка).
+# Сессия при этом живая: VK ID пускает в кабинет и «Продолжить как», а сайт уводит на
+# m.vk.com/vkui/blocked. Без отдельной проверки такой аккаунт получал «готов».
+# Терминально для бота — разморозка требует человека (смена пароля/телефон).
+BLOCKED_MARKERS = (
+    "ваша страница была взломана",
+    "страница заблокирована",
+    "страница была заблокирована",
+    "страница временно заблокирована",
+    "страница заморожена",
+    "страница была заморожена",
+    "your page has been blocked",
+    "your page has been frozen",
+    "your page was hacked",
+)
 FLOOD_MARKERS = (
     "flood control",
     "too many requests",
@@ -358,6 +377,7 @@ class VkLoginResult:
     WRONG_PASSWORD = "wrong_password"  # VK: «Incorrect password» — пароль не подошёл
     PASSWORD_LOCKED = "password_locked"  # лимит входов по паролю (часы) — нужны куки
     AUTH_FORBIDDEN = "auth_forbidden"    # VK ID запретил вход этому аккаунту — терминал
+    BLOCKED = "vk_blocked"         # VK заблокировал/заморозил страницу — нужен человек
     FAILED = "failed"
 
 
@@ -404,6 +424,9 @@ def _dump_page(page, name: str) -> None:
 # ЭТИМ значениям (всем: их бывает несколько, на .vk.ru и .vk.com); после настоящего
 # входа VK выдаёт новое.
 _DEAD_SIDS: dict[int, set[str]] = {}
+# Входы, где «уже залогинен» дал быстрый путь по ленте (с ожиданием редиректа) —
+# повторно открывать ленту для проверки блокировки незачем. Ключ — id(context).
+_FEED_CONFIRMED: set[int] = set()
 
 
 def _session_ids(context) -> set[str]:
@@ -470,6 +493,45 @@ def _on_live_feed(page, context) -> bool:
     except Exception:
         return False
     return has_sid and not _login_field_visible(page)
+
+
+_BLOCKED_PATH = re.compile(r"^/(vkui/)?blocked(/|$)")
+
+
+def _on_blocked_page(page) -> bool:
+    """Сайт VK увёл на страницу блокировки/заморозки аккаунта (m.vk.com/vkui/blocked).
+    Только по адресу: по тексту на сайте судить нельзя — те же фразы бывают в постах на
+    ленте, стенах и в сообществах, и живой аккаунт ушёл бы в «заблокирован». Текстом
+    блокировку ловим лишь на экранах VK ID (см. _poll), где чужого контента нет."""
+    host, path = _url_parts(page)
+    return host in _SITE_HOSTS and bool(_BLOCKED_PATH.match(path))
+
+
+def _settle_on_feed(page, context, loaded: bool = True) -> str:
+    """Открыли ленту — ждём, куда VK приведёт: 'feed' (живая сессия: лента без формы
+    входа FEED_STABLE_CHECKS проверок подряд — форма или блокировка доезжают не
+    сразу), 'blocked' (увёл на страницу блокировки), 'bounced' (устойчиво увёл на
+    вход), 'unclear' (ничего определённого).
+    loaded=False (лента не загрузилась по таймауту) — живую ленту всё равно узнаём, а
+    увод на вход и блокировку не засчитываем: на экране может быть старый адрес
+    прошлой сессии, а не ответ VK."""
+    on_feed = bounced = 0
+    for i in range(FEED_SETTLE_CHECKS):
+        if loaded and _on_blocked_page(page):
+            return "blocked"
+        on_feed = on_feed + 1 if _on_live_feed(page, context) else 0
+        if on_feed >= FEED_STABLE_CHECKS:
+            return "feed"
+        bounced = bounced + 1 if loaded and _bounced_to_login(page) else 0
+        if bounced >= FEED_BOUNCE_CHECKS:
+            return "bounced"
+        if i == FEED_SETTLE_CHECKS - 1:
+            break
+        try:
+            page.wait_for_timeout(1000)
+        except Exception:
+            break
+    return "unclear"
 
 
 # Куда VK уводит с /feed, когда сессия мёртвая: форма входа VK ID, /login или лендинг.
@@ -924,7 +986,7 @@ def _poll(page, context, attempts: int, interval_ms: int, check_password: bool,
     преждевременно → профиль закрывался как needs_2fa ещё на загрузке. Cookie/поле
     пароля/капча/регистрация — надёжные, срабатывают сразу.
     """
-    verify_seen = twofa_seen = 0
+    verify_seen = twofa_seen = blocked_seen = 0
     for _ in range(attempts):
         if _logged_in(page, context):
             return "logged_in"
@@ -943,6 +1005,15 @@ def _poll(page, context, attempts: int, interval_ms: int, check_password: bool,
         # Запрет входа через VK ID — тоже РАНЬШЕ поля пароля (оно на экране видно).
         if any(w in body for w in AUTH_FORBIDDEN_MARKERS):
             return "auth_forbidden"
+        # Страница заблокирована/заморожена — VK ID сам сообщает об этом после пароля.
+        # Иначе это падало в timeout→failed и повторялось, сжигая входы по паролю.
+        # Только на VK ID (на сайте те же фразы бывают в постах) и устоявшимся.
+        if _url_parts(page)[0] not in _SITE_HOSTS and any(w in body for w in BLOCKED_MARKERS):
+            blocked_seen += 1
+            if blocked_seen >= STABLE_CHECKS:
+                return "vk_blocked"
+        else:
+            blocked_seen = 0
         if check_password and _first_visible(page, PASSWORD_SELECTORS):
             return "password"
         if any(w in body for w in FLOOD_MARKERS):
@@ -1073,11 +1144,44 @@ def ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = 
                      proxy: str | None = None, proxy_type: str = "http",
                      on_dead_session=None) -> str:
     try:
-        return _ensure_logged_in(context, page, vk_login, vk_password, tag=tag,
-                                 proxy=proxy, proxy_type=proxy_type,
-                                 on_dead_session=on_dead_session)
+        result = _ensure_logged_in(context, page, vk_login, vk_password, tag=tag,
+                                   proxy=proxy, proxy_type=proxy_type,
+                                   on_dead_session=on_dead_session)
+        # Ленту только что проверил быстрый путь (с ожиданием редиректа) — второй раз
+        # грузить её через прокси незачем.
+        if (result in (VkLoginResult.LOGGED_IN, VkLoginResult.ALREADY)
+                and id(context) not in _FEED_CONFIRMED):
+            result = _confirm_on_site(context, page, result, tag)
+        return result
     finally:
         _DEAD_SIDS.pop(id(context), None)   # недоверие живёт только в пределах входа
+        _FEED_CONFIRMED.discard(id(context))
+
+
+def _shot(page, tag: str, name: str) -> None:
+    """Скриншот + дамп страницы в logs/<tag>_<name>* (tag — имя профиля)."""
+    base = f"{tag}_{name}" if tag else name
+    _screenshot(page, base)
+    _dump_page(page, base + "_dom")
+
+
+def _confirm_on_site(context, page, result: str, tag: str = "") -> str:
+    """Вход засчитан через VK ID (кабинет, «Продолжить как», пароль) — открываем саму
+    ленту. VK ID пускает и аккаунт с ЗАБЛОКИРОВАННОЙ страницей: сайт тогда уводит на страницу
+    блокировки, и без этой проверки такой аккаунт получал «готов». Заодно профиль
+    остаётся на ленте, где его ждёт человек. Сбой загрузки/неясный экран результат
+    не меняют — понижаем только при явной блокировке."""
+    try:
+        _goto_home(page, VK_FEED_URL)
+        _pause(page, 1500, 2500)
+    except Exception:
+        return result
+    if _settle_on_feed(page, context) == "blocked":
+        _shot(page, tag, "06_vk_blocked")
+        return VkLoginResult.BLOCKED
+    # Увод на вход здесь НЕ понижаем: сразу после входа через VK ID сайт ещё может
+    # гонять через лендинг/SSO, и ложное «не вошёл» сожгло бы лишний вход по паролю.
+    return result
 
 
 def _ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str = "",
@@ -1099,9 +1203,7 @@ def _ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str =
     vk_password = vk_password or ""
 
     def shot(name: str) -> None:
-        base = f"{tag}_{name}" if tag else name
-        _screenshot(page, base)
-        _dump_page(page, base + "_dom")     # структура фреймов + текст (диагностика капчи)
+        _shot(page, tag, name)              # + дамп фреймов и текста (диагностика капчи)
 
     # Бортовой предел на любые ожидания Playwright: при оверлеях/спиннерах
     # действие падает за 10с, а не висит дефолтные 30с × ретраи.
@@ -1127,22 +1229,15 @@ def _ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str =
             _pause(page, 1500, 2500)
         except Exception:
             loaded = False      # лента не загрузилась — это сбой сети, а не отказ VK
-        # Редирект доезжает не сразу: даём адресу устояться. И успех (лента без формы
-        # входа), и отказ (увод на вход) засчитываем, только увидев их
-        # FEED_BOUNCE_CHECKS проверок подряд — форма поверх ленты дорисовывается позже.
-        on_feed = bounced = 0
-        for i in range(FEED_SETTLE_CHECKS):
-            on_feed = on_feed + 1 if _on_live_feed(page, context) else 0
-            if on_feed >= FEED_BOUNCE_CHECKS:
-                shot("already_logged_in")
-                return VkLoginResult.ALREADY
-            bounced = bounced + 1 if loaded and _bounced_to_login(page) else 0
-            if bounced >= FEED_BOUNCE_CHECKS or i == FEED_SETTLE_CHECKS - 1:
-                break
-            try:
-                page.wait_for_timeout(1000)
-            except Exception:
-                break
+        verdict = _settle_on_feed(page, context, loaded)
+        if verdict == "feed":
+            shot("already_logged_in")
+            _FEED_CONFIRMED.add(id(context))
+            return VkLoginResult.ALREADY
+        if verdict == "blocked":
+            # сессия живая, но страница заблокирована — VK ID тут не поможет
+            shot("00_vk_blocked")
+            return VkLoginResult.BLOCKED
         shot("00_feed_miss")   # куки не прошли — дальше обычный поток VK ID
         # С этими куками на ленту не пустили — дальше им не верим (см. _DEAD_SIDS),
         # иначе вход «завершался» по ним же, без пароля. Так и при неясном промахе
@@ -1154,7 +1249,7 @@ def _ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str =
         except Exception:
             pass
         _DEAD_SIDS[id(context)] = sids
-        if bounced >= FEED_BOUNCE_CHECKS and on_dead_session:
+        if verdict == "bounced" and on_dead_session:
             try:
                 on_dead_session(sids)
             except Exception:
@@ -1178,6 +1273,7 @@ def _ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str =
     # — выходим из ожидания. Без этого ожидания клик по «Продолжить» промахивался,
     # вход падал в неуспех и профиль закрывался сразу.
     clicked_continue = False
+    blocked_seen = 0
     for _ in range(CONTINUE_WAIT_ATTEMPTS):
         if _logged_in(page, context):
             shot("already_logged_in")
@@ -1195,6 +1291,15 @@ def _ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str =
         if any(w in body for w in FLOOD_MARKERS + CAPTCHA_MARKERS
                + PASSWORD_LOCKED_MARKERS + AUTH_FORBIDDEN_MARKERS):
             break
+        # VK ID сразу сообщает, что страница заблокирована — дальше лендинг сбил бы этот
+        # экран и вход ушёл бы в failed с повторами. Только на VK ID и устоявшимся.
+        if _url_parts(page)[0] not in _SITE_HOSTS and any(w in body for w in BLOCKED_MARKERS):
+            blocked_seen += 1
+            if blocked_seen >= STABLE_CHECKS:
+                shot("01_vk_blocked")
+                return VkLoginResult.BLOCKED
+        else:
+            blocked_seen = 0
         page.wait_for_timeout(500)
 
     # Ввод логина пропускаем, если уже нажали «Продолжить как» ИЛИ на экране сразу
@@ -1257,6 +1362,9 @@ def _ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str =
     if step == "password_locked":
         shot("03_password_locked")
         return VkLoginResult.PASSWORD_LOCKED
+    if step == "vk_blocked":
+        shot("03_vk_blocked")
+        return VkLoginResult.BLOCKED
     if step == "auth_forbidden":
         shot("03_auth_forbidden")
         return VkLoginResult.AUTH_FORBIDDEN
@@ -1294,6 +1402,7 @@ def _ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str =
         "flood": VkLoginResult.FLOOD,
         "password_locked": VkLoginResult.PASSWORD_LOCKED,
         "auth_forbidden": VkLoginResult.AUTH_FORBIDDEN,
+        "vk_blocked": VkLoginResult.BLOCKED,
         "captcha": VkLoginResult.CAPTCHA,
         "registration": VkLoginResult.NO_ACCOUNT,
         "2fa": VkLoginResult.NEEDS_2FA,

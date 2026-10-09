@@ -420,6 +420,7 @@ STATUS_LABELS = {
     "wrong_password": "🔑 неверный пароль",
     "password_locked": "🔒 лимит входов по паролю — нужны куки",
     "auth_forbidden": "🚫 запрещён вход через VK ID",
+    "vk_blocked": "⛔ страница заблокирована VK",
     "bad_proxy": "🔌 прокси не работает",
     "flood_control": "⏳ лимит VK, ждёт",
     "retry_exhausted": "⛔ попытки входа кончились",
@@ -444,7 +445,7 @@ def _status_class(status: str | None) -> str:
         return "ok"
     if (s in ("failed", "captcha", "needs_2fa", "no_account", "wrong_password",
               "bad_proxy", "paused", "no_profile", "profile_locked",
-              "retry_exhausted", "password_locked", "auth_forbidden")
+              "retry_exhausted", "password_locked", "auth_forbidden", "vk_blocked")
             or s.startswith("error")):
         return "problem"        # needs_2fa/captcha/paused ждут ручного действия — это «проблема», не «ждёт»
     if s in ("deleted", "cancelled"):
@@ -1882,6 +1883,11 @@ async def _job_login(context):
     if captcha:
         await _notify(context, _admin_all(),
                       "🧩 Капча при входе: " + ", ".join(captcha) + " — нужна ручная проверка.")
+    blocked = [res["name"] for res in results or [] if res.get("result") == "vk_blocked"]
+    if blocked:
+        await _notify(context, _admin_all(),
+                      "⛔ VK заблокировал страницу («взломана»): " + ", ".join(blocked) +
+                      " — бот не войдёт; нужна разморозка вручную или замена аккаунта.")
     locked = [res["name"] for res in results or [] if res.get("result") == "profile_locked"]
     if locked:
         await _notify(context, _admin_all(),

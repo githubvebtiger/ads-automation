@@ -1191,3 +1191,135 @@ def test_live_feed_counts_even_for_distrusted_value():
                             ctx) is False
     finally:
         v._DEAD_SIDS.pop(id(ctx), None)
+
+
+# --- страница заблокирована VK («ваша страница была взломана») ------------------
+
+BLOCKED_URL = "https://m.vk.com/vkui/blocked/#/welcome"
+
+
+def test_blocked_page_detected_by_url_only():
+    assert v._on_blocked_page(UrlPage(BLOCKED_URL)) is True
+    assert v._on_blocked_page(UrlPage("https://vk.ru/feed")) is False
+    # по тексту на сайте не судим — те же фразы бывают в постах на стенах
+    assert v._on_blocked_page(UrlPage("https://vk.ru/id123",
+                                      body="Похоже, ваша страница была взломана")) is False
+
+
+def test_fast_path_blocked_page_is_vk_blocked(monkeypatch):
+    """Случай 1.1.1: сессия живая, но лента уводит на страницу блокировки. Раньше дальше
+    шёл VK ID («Продолжить как») и аккаунт получал «готов»."""
+    ctx = FakeContext([{"name": "remixsid", "value": "live"}])
+    page = BouncePage(BLOCKED_URL)
+    dead = []
+    res = v.ensure_logged_in(ctx, page, LOGIN, PWD, on_dead_session=dead.append)
+    assert res == v.VkLoginResult.BLOCKED
+    assert dead == []                       # кука живая — куки из базы не трогаем
+
+
+def test_vk_id_login_then_blocked_site_is_vk_blocked(monkeypatch):
+    """Вход прошёл через VK ID, но сайт показывает блокировку — это не «готов»."""
+    monkeypatch.setattr(v, "_ensure_logged_in", lambda *a, **k: v.VkLoginResult.LOGGED_IN)
+    page = BouncePage(BLOCKED_URL)
+    assert v.ensure_logged_in(ctx_anon(), page, LOGIN, PWD) == v.VkLoginResult.BLOCKED
+
+
+def test_vk_id_login_confirmed_on_feed(monkeypatch):
+    monkeypatch.setattr(v, "_ensure_logged_in", lambda *a, **k: v.VkLoginResult.LOGGED_IN)
+    page = BouncePage("https://vk.ru/feed")
+    assert v.ensure_logged_in(ctx_logged_in(), page, LOGIN, PWD) == v.VkLoginResult.LOGGED_IN
+
+
+def test_unclear_site_check_keeps_success(monkeypatch):
+    """Лента не загрузилась при проверке — успех не отбираем, понижаем только при
+    явной блокировке."""
+    monkeypatch.setattr(v, "_ensure_logged_in", lambda *a, **k: v.VkLoginResult.ALREADY)
+
+    class Fail(UrlPage):
+        def goto(self, *a, **k):
+            raise RuntimeError("net::ERR_TIMED_OUT")
+    page = Fail("https://id.vk.ru/account/#/main")
+    assert v.ensure_logged_in(ctx_anon(), page, LOGIN, PWD) == v.VkLoginResult.ALREADY
+
+
+def test_failed_login_not_rechecked_on_site(monkeypatch):
+    monkeypatch.setattr(v, "_ensure_logged_in", lambda *a, **k: v.VkLoginResult.CAPTCHA)
+    page = BouncePage(BLOCKED_URL)
+    assert v.ensure_logged_in(ctx_anon(), page, LOGIN, PWD) == v.VkLoginResult.CAPTCHA
+
+
+def test_blocked_phrase_in_feed_post_is_not_blocked():
+    """Живая лента, а в посте «моя страница заблокирована» — это не блокировка."""
+    ctx = FakeContext([{"name": "remixsid", "value": "live"}])
+    page = BouncePage("https://vk.ru/feed", body="друзья, моя страница заблокирована, пишите сюда")
+    assert v.ensure_logged_in(ctx, page, LOGIN, PWD) == v.VkLoginResult.ALREADY
+
+
+def test_blocked_path_needs_exact_segment():
+    assert v._on_blocked_page(UrlPage("https://vk.ru/blocked")) is True
+    assert v._on_blocked_page(UrlPage("https://vk.ru/blockedgamers")) is False   # сообщество
+    assert v._on_blocked_page(UrlPage("https://vk.ru/blocked_list")) is False
+
+
+def test_confirm_catches_late_redirect_to_blocked(monkeypatch):
+    """Лента мелькнула и через секунду ушла на блокировку — одного взгляда мало."""
+    monkeypatch.setattr(v, "_ensure_logged_in", lambda *a, **k: v.VkLoginResult.LOGGED_IN)
+
+    class LateBlock(UrlPage):
+        def wait_for_timeout(self, ms):
+            self.url = BLOCKED_URL
+    page = LateBlock("https://vk.ru/feed")
+    assert v.ensure_logged_in(ctx_logged_in(), page, LOGIN, PWD) == v.VkLoginResult.BLOCKED
+
+
+def test_stale_blocked_tab_without_load_is_not_blocked(monkeypatch):
+    """Лента не загрузилась, а вкладка стоит на старой странице блокировки — не вердикт."""
+    class Fail(UrlPage):
+        def goto(self, url, **k):
+            if "feed" in url:
+                raise RuntimeError("net::ERR_TUNNEL_CONNECTION_FAILED")
+            self.url = url
+    ctx = FakeContext([{"name": "remixsid", "value": "x"}])
+    page = Fail(BLOCKED_URL, visible=_password_flow(monkeypatch))
+    res = v.ensure_logged_in(ctx, page, LOGIN, PWD)
+    assert res != v.VkLoginResult.BLOCKED
+
+
+def test_vk_id_reports_blocked_page_after_password():
+    """VK ID сам сообщает о блокировке — это vk_blocked, а не timeout→failed с повторами."""
+    page = UrlPage("https://id.vk.ru/auth", body="ваша страница временно заблокирована")
+    assert v._wait_for_auth(page, ctx_anon()) == "vk_blocked"
+
+
+def test_blocked_text_on_site_page_is_not_vk_blocked():
+    """Пароль принят, VK увёл на стену, а там пост «ваша страница была взломана» —
+    это не блокировка аккаунта."""
+    page = UrlPage("https://vk.ru/id123", body="друг пишет: ваша страница была взломана")
+    assert v._wait_for_auth(page, ctx_anon(), attempts=5) != "vk_blocked"
+
+
+def test_not_loaded_feed_still_recognised_but_no_negative_verdict():
+    # лента не догрузилась по таймауту, но открыта живой — это успех
+    assert v._settle_on_feed(UrlPage("https://vk.ru/feed"), ctx_logged_in(), loaded=False) == "feed"
+    # а старый адрес блокировки/входа без загрузки — не вердикт
+    assert v._settle_on_feed(UrlPage(BLOCKED_URL), ctx_logged_in(), loaded=False) == "unclear"
+
+
+def test_fast_path_already_does_not_reload_feed():
+    """Быстрый путь уже проверил ленту с ожиданием — второй загрузки через прокси нет."""
+    class Count(UrlPage):
+        gotos = 0
+
+        def goto(self, url, **k):
+            Count.gotos += 1
+            self.url = url
+    page = Count("about:blank")
+    assert v.ensure_logged_in(ctx_logged_in(), page, LOGIN, PWD) == v.VkLoginResult.ALREADY
+    assert Count.gotos == 1
+    assert v._FEED_CONFIRMED == set()
+
+
+def test_vk_id_start_screen_blocked_is_vk_blocked():
+    """VK ID на стартовом экране сообщает о блокировке — vk_blocked, а не failed."""
+    page = UrlPage("https://id.vk.ru/auth?app_id=1", body="ваша страница была заблокирована")
+    assert v.ensure_logged_in(ctx_anon(), page, LOGIN, PWD) == v.VkLoginResult.BLOCKED

@@ -284,7 +284,8 @@ def login_batch(conn, login_fn, concurrency: int = 1, now=None,
         db.set_status(conn, acc["name"], result, now)
         # мёртвые куки из базы снимаем, иначе следующий вход затёр бы ими свежую сессию
         db.drop_dead_cookies(conn, acc, result, now)
-        if result in ("captcha", "needs_2fa"):   # нужен человек — кладём креды в профиль
+        # нужен человек (капча, SMS, разморозка страницы) — кладём креды в профиль
+        if result in ("captcha", "needs_2fa", "vk_blocked"):
             # Коммит ДО сетевого вызова: иначе запись держит блокировку SQLite всё
             # время обращения к Undetectable, и веб-панель ловит 'database is locked'.
             conn.commit()

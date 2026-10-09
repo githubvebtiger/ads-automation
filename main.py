@@ -53,6 +53,7 @@ RESULT_MESSAGES = {
     VkLoginResult.CAPTCHA: "🧩 VK показал капчу и решить её не удалось — нужен ручной вход (смотри скриншоты в logs/)",
     VkLoginResult.NO_ACCOUNT: "🚫 VK не нашёл аккаунт (ушёл на регистрацию) — проверь логин/пароль",
     VkLoginResult.WRONG_PASSWORD: "🔑 Неверный пароль VK ID — проверь креды аккаунта",
+    VkLoginResult.BLOCKED: "⛔ VK заблокировал страницу («страница взломана») — нужна разморозка вручную",
     "bad_proxy": "🔌 Прокси не отвечает — замени прокси",
     VkLoginResult.FAILED: "❌ Не удалось войти (смотри скриншоты в logs/)",
     # Батч-статус (не VkLoginResult): профиль не найден в Undetectable.
