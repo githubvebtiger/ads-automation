@@ -797,13 +797,26 @@ class LoginTakenError(Exception):
         super().__init__(f"логин {login} уже выдан: {', '.join(self.owners)}")
 
 
-def _holds_login(status, request) -> bool:
-    """Держит ли строка свой логин «за собой». НЕ держат: удалённые аккаунты (профиль
-    снят) и пендинг-заявки — там в vk_login старый, уже мёртвый логин или черновик
-    выдающего, а не выданный живой аккаунт. Иначе черновик или удалённая строка
-    блокировали бы законную выдачу и давали ложные «дубли» в сверке. «Ждёт выдачи» —
-    как и везде в коде: request='requested' ИЛИ status='requested' (строки из импорта)."""
-    return (status or "") not in ("deleted", "requested") and (request or "") != "requested"
+def is_removed(row: dict) -> bool:
+    """Аккаунт снят с учёта: status=deleted и его НЕ добавляют заново (action=create —
+    так восстанавливает «добавить»/импорт). Восстанавливаемая строка — живая: логин
+    держит, куки ей нужны, осколком не считается. Хвост старой замены (replace) у
+    удалённой строки восстановлением не считаем. Одно правило для выдачи логинов,
+    сверки осколков и загрузки куков."""
+    status = (row.get("status") or "").strip().lower()
+    action = (row.get("action") or "").strip().lower()
+    return status == "deleted" and action != "create"
+
+
+def _holds_login(status, request, action=None) -> bool:
+    """Держит ли строка свой логин «за собой». НЕ держат: снятые с учёта аккаунты
+    (is_removed) и пендинг-заявки — там в vk_login старый, уже мёртвый логин или
+    черновик выдающего, а не выданный живой аккаунт. Иначе черновик или удалённая
+    строка блокировали бы законную выдачу и давали ложные «дубли» в сверке. «Ждёт
+    выдачи» — как и везде в коде: request='requested' ИЛИ status='requested'."""
+    if is_removed({"status": status, "action": action}):
+        return False
+    return (status or "") != "requested" and (request or "") != "requested"
 
 
 class LoginIndex:
@@ -825,7 +838,7 @@ class LoginIndex:
         for r in conn.execute("SELECT name, vk_login, status, request, action, profile_id, "
                               "cloud_id FROM accounts"):
             name = r[0] or ""
-            holds = _holds_login(r[2], r[3])
+            holds = _holds_login(r[2], r[3], r[4])
             if holds and antik is not None and antik.is_orphan(
                     {"name": name, "action": r[4], "profile_id": r[5], "cloud_id": r[6]}):
                 holds = False

@@ -972,3 +972,26 @@ def test_dup_scan_skipped_when_antik_unreachable(monkeypatch, tmp_path):
 def test_vk_blocked_is_a_problem_status():
     assert bot._status_class("vk_blocked") == "problem"
     assert "заблокирована" in bot.status_label("vk_blocked")
+
+
+
+def test_orphan_scan_threshold_ignores_deleted_rows(monkeypatch, tmp_path):
+    """Доля «подозрительно много» — от живых строк с профилем: пачка удалённых строк не
+    должна разбавлять защиту от неполного /list."""
+    import undetectable
+    db_path = tmp_path / "t.db"
+    monkeypatch.setattr(db, "DB_PATH", db_path, raising=False)
+    with db.connect() as c:
+        for i in range(60):
+            db.upsert_account(c, {"name": f"del{i}", "vk_login": f"+1{i}", "vk_password": "p",
+                                  "proxy": "", "action": "", "sheet": "s"}, now="T1")
+            c.execute("UPDATE accounts SET status='deleted', profile_id=? WHERE name=?",
+                      (f"d{i}", f"del{i}"))
+        for i in range(40):
+            db.upsert_account(c, {"name": f"live{i}", "vk_login": f"+2{i}", "vk_password": "p",
+                                  "proxy": "", "action": "", "sheet": "s"}, now="T1")
+            c.execute("UPDATE accounts SET profile_id=? WHERE name=?", (f"p{i}", f"live{i}"))
+    # /list неполный: из 40 живых профилей вернулись только 20
+    monkeypatch.setattr(undetectable, "list_profiles",
+                        lambda **k: [{"id": f"p{i}", "name": f"live{i}"} for i in range(20)])
+    assert bot._orphan_scan() is None              # 20 из 40 живых — подозрительно, не метим

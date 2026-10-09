@@ -2056,9 +2056,13 @@ def _orphan_scan():
     with db.connect() as conn:
         accounts = db.list_accounts(conn)
         orphans = set(worker.find_orphans(accounts, profiles))
-        if accounts and len(orphans) > len(accounts) * ORPHAN_SUSPICIOUS_FRACTION:
+        # Доля — от строк, которые вообще могут быть осколками (с профилем, не снятые с
+        # учёта): иначе пачка удалённых строк разбавляла бы защиту от неполного /list.
+        candidates = [a for a in accounts if not db.is_removed(a)
+                      and (a.get("profile_id") or a.get("cloud_id"))]
+        if candidates and len(orphans) > len(candidates) * ORPHAN_SUSPICIOUS_FRACTION:
             log.warning("сверка осколков: подозрительно много (%d из %d) — /list, видимо, "
-                        "неполный, не метим", len(orphans), len(accounts))
+                        "неполный, не метим", len(orphans), len(candidates))
             return None
         prev = set(json.loads(db.get_setting(conn, ORPHAN_SETTING_KEY, "[]") or "[]"))
         db.set_setting(conn, ORPHAN_SETTING_KEY,

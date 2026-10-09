@@ -847,9 +847,7 @@ async def api_cookies_load(files: list[UploadFile] = File(...),
                 continue
             # профиля нет: удалённая строка (если её не восстанавливают — action пуст) или
             # осколок; восстанавливаемая через action=create строка — живая, куки ей нужны
-            deleted = ((a.get("status") or "") == "deleted"
-                       and not (a.get("action") or "").strip())
-            gone = deleted or antik.is_orphan(a)
+            gone = db.is_removed(a) or antik.is_orphan(a)
             if gone:
                 gone_names.add(a["name"])
             bucket = deleted_by_login if gone else by_login

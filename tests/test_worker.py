@@ -401,6 +401,17 @@ def test_find_orphans_ignores_uncreated_and_pending():
     assert worker.find_orphans(accounts, profiles) == ["real-orphan"]
 
 
+def test_find_orphans_ignores_deleted_accounts():
+    """Снятый с учёта (status=deleted) — удалённый, а не осколок: иначе сверка вечно
+    держала бы в списке строки, которые уже убрали."""
+    accounts = [
+        {"name": "removed", "profile_id": "gone", "cloud_id": None, "status": "deleted"},
+        {"name": "real-orphan", "profile_id": "gone2", "cloud_id": None, "status": "logged_in"},
+    ]
+    profiles = [{"id": "other", "name": "other"}]
+    assert worker.find_orphans(accounts, profiles) == ["real-orphan"]
+
+
 def test_expired_account_is_not_requeued_afterwards(conn):
     """Связка как в джобе бота: сначала гасим, потом поднимаем — погашенный не всплывает."""
     from datetime import datetime, timedelta, timezone

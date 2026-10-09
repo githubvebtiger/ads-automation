@@ -119,6 +119,8 @@ class AntikSnapshot:
             return False                        # профиль ещё не создавали — это не осколок
         if (row.get("action") or "").strip():
             return False                        # в очереди на create/replace/delete — в процессе
+        if db.is_removed(row):
+            return False                        # уже снят с учёта — удалённый, а не осколок
         if (pid and pid in self._ids) or (cid and cid in self._ids):
             return False
         return not (self._norm(nm) in self._names or self._base(nm) in self._bases)
@@ -148,6 +150,8 @@ def find_orphans(accounts, profiles) -> list[str]:
     (обратной синхронизации нет). Такой аккаунт не войдёт (нет профиля) и зря висит
     на доске. Аккаунт — осколок, только если НЕ совпал ни по id, ни по cloud_id, ни по
     имени (см. AntikSnapshot.is_orphan).
+
+    Снятые с учёта (db.is_removed) — не осколки: их уже убрали.
 
     accounts — db.list_accounts(); profiles — undetectable.list_profiles().
     Если список профилей пуст (антик недоступен/пусто) — возвращаем [] и НЕ метим

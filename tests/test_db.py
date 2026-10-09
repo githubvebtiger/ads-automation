@@ -339,6 +339,21 @@ def test_deleted_account_does_not_hold_login(conn):
     assert db.queue_replacement(conn, "B", "+5519", "p", now="T3") is True
 
 
+def test_deleted_account_being_readded_holds_login(conn):
+    """Удалённый аккаунт добавляют заново (action=create) — до пересоздания профиля его
+    логин уже занят: второму аккаунту тот же логин выдать нельзя."""
+    db.upsert_account(conn, acc("A", vk_login="+5519"), now="T1")
+    conn.execute("UPDATE accounts SET status='deleted', action='create' WHERE name='A'")
+    assert db.LoginIndex(conn).new_duplicate_owners("B", "+5519") == ["A"]
+
+
+def test_is_removed():
+    assert db.is_removed({"status": "deleted", "action": None}) is True
+    assert db.is_removed({"status": " Deleted ", "action": ""}) is True
+    assert db.is_removed({"status": "deleted", "action": "create"}) is False   # восстанавливают
+    assert db.is_removed({"status": "logged_in", "action": None}) is False
+
+
 def test_existing_duplicate_row_can_still_be_updated(conn):
     """Старый дубль в данных (A и B держат один логин) не должен «замораживать» строки:
     перевыдать тот же логин A можно — новый дубль от этого не появляется."""
