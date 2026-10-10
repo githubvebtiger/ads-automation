@@ -1369,15 +1369,19 @@ function cookieReport(d){
     // копия, которая реально вошла в VK; и все такие рабочие копии в одной папке
     const working=new Set(); let clear=true;
     // «работает» — серверный класс статуса ok; угаданную папку за факт не выдаём
-    multi.forEach(m=>{ const w=m.accounts.filter(a=>!a.pending && a.cls==="ok");
+    multi.forEach(m=>{ const w=m.accounts.filter(a=>!a.pending && !a.gone && a.cls==="ok");
       if(!w.length || !m.accounts.some(a=>a.pending) || w.some(a=>a.folder_guess||!a.folder)) clear=false;
       w.forEach(a=>working.add(a.folder)); });
     banners.push(["warn",(clear&&working.size===1)
       ?("Все "+multi.length+" "+plural(multi.length,"логин","логина","логинов")+" уже работают в «"+esc([...working][0])+"» — похоже, взят файл от другой пачки. Не выдавайте эти аккаунты: найдите правильный файл.")
       :(multi.length+" "+plural(multi.length,"логин стоит","логина стоят","логинов стоят")+" сразу у нескольких аккаунтов — проверьте, тот ли файл загружен.")]);
   }
-  if(noProf.length)
-    banners.push(["warn",noProf.length+" "+plural(noProf.length,"аккаунт","аккаунта","аккаунтов")+" без профиля в антике — куки сохранены, но войти по ним нельзя, пока профиль не пересоздан."]);
+  const npd=d.no_profile_detail||noProf.map(n=>({name:n})),
+        npDel=npd.filter(a=>a.gone==="deleted"), npOrph=npd.filter(a=>a.gone!=="deleted");
+  if(npDel.length)
+    banners.push(["warn",npDel.length+" "+plural(npDel.length,"удалённый аккаунт получил","удалённых аккаунта получили","удалённых аккаунтов получили")+" куки — в работе они не пригодятся. Скорее всего, заявкам ещё не вписали эти логины."]);
+  if(npOrph.length)
+    banners.push(["warn",npOrph.length+" "+plural(npOrph.length,"аккаунт","аккаунта","аккаунтов")+" без профиля в антике — куки сохранены и применятся, когда профиль создадут заново."]);
   if(oldAcc.length)
     banners.push(["warn",oldAcc.length+" "+plural(oldAcc.length,"аккаунт получил","аккаунта получили","аккаунтов получили")+" куки не от своего текущего логина — в профиль они не пойдут."]);
   if(!lost && !multi.length && noAuth.length)
@@ -1387,8 +1391,11 @@ function cookieReport(d){
   if(!banners.length)
     banners.push(["ok","Готово: "+okN+" "+plural(okN,"профиль войдёт","профиля войдут","профилей войдут")+" по кукам при следующем входе."]);
   h+=banners.map(b=>'<div class="ck-banner '+b[0]+'">'+b[1]+'</div>').join("");
-  const accChip=a=>{ let dot="#9b9ba6"; try{ dot=a.pending?STATUS_STYLE.requested.dot:((stStyle({status:a.status, cls:a.cls})||{}).dot||dot); }catch(e){}
-    const sub=[a.folder?(a.folder+(a.folder_guess?"?":"")):"", a.pending?"ждёт выдачи":(stText(a.label)||a.status)].filter(Boolean).map(esc).join(" · ");
+  const accChip=a=>{ let dot="#9b9ba6"; try{ dot=a.gone?dot:(a.pending?STATUS_STYLE.requested.dot:((stStyle({status:a.status, cls:a.cls})||{}).dot||dot)); }catch(e){}
+    // строка без живого профиля — подписываем именно это, а не «ждёт выдачи»/статус
+    const st0=a.pending?"ждёт выдачи":(stText(a.label)||a.status);
+    const state=a.gone==="deleted"?"удалён":(a.gone==="orphan"?("профиля в антике нет"+(a.pending?" · ждёт выдачи":"")):st0);
+    const sub=[a.folder?(a.folder+(a.folder_guess?"?":"")):"", state].filter(Boolean).map(esc).join(" · ");
     return '<span class="ck-acc"><span class="dot" style="background:'+dot+'"></span>'+
       '<b style="font-weight:600">'+esc(a.name)+'</b>'+(sub?'<span class="sub">'+sub+'</span>':"")+'</span>'; };
   if(unm.length) h+=ckCard("bad","Аккаунт не найден",unm.length,
@@ -1400,16 +1407,20 @@ function cookieReport(d){
   if(multi.length) h+=ckCard("warn","Логин уже у другого аккаунта",multi.length,
     "Куки легли во все копии логина. Если одна из копий ждёт выдачи, а другая уже выдана, выдача будет отклонена: один VK-аккаунт не может работать в двух профилях.",
     multi.map(m=>'<span class="mono" style="color:var(--muted);font-size:11.5px">'+esc(m.login)+'</span><div>'+m.accounts.map(accChip).join("")+'</div>'));
-  if(noProf.length) h+=ckCard("warn","Профиля в антике нет",noProf.length,
-    "Логин нашёлся только у строки, чей профиль удалён в антике. Куки сохранены в неё, но войти по ним можно будет только после пересоздания профиля.",
-    noProf.map(n=>'<b style="font-weight:600">'+esc(n)+'</b>'));
+  if(npDel.length) h+=ckCard("warn","Куки легли в удалённые аккаунты",npDel.length,
+    "Куки сохранены в удалённые аккаунты (ниже) — в работе они не пригодятся. Обычно так бывает, когда логин из файла есть только у них: заявкам ещё не вписали эти логины. Выдайте заявки с этими логинами и загрузите куки снова. Если удалённый аккаунт вернут («Добавить»), куки применятся к нему.",
+    npDel.map(accChip));
+  if(npOrph.length) h+=ckCard("warn","Профиля в антике нет",npOrph.length,
+    "У этих аккаунтов профиль удалён в антике. Куки сохранены и применятся, когда профиль создадут заново: у заявки — при выдаче, у выданного аккаунта — через «Заменить пачкой» с теми же логином и паролем.",
+    npOrph.map(accChip));
   if(oldAcc.length) h+=ckCard("warn","Куки не от текущего логина",oldAcc.length,
     "Куки пришли под логин заменяемого аккаунта (в заявке ещё не вписан новый) или у аккаунта нет логина. Сохранены, но в профиль не пойдут. Впишите новый логин и загрузите куки, названные по нему.",
     oldAcc.map(n=>'<b style="font-weight:600">'+esc(n)+'</b>'));
   if(noAuth.length) h+=ckCard("warn","Нет куки сессии (remixsid)",noAuth.length,
     "Эти профили пойдут на вход по паролю — возможна капча. Выгрузите куки из уже залогиненного браузера.",
     noAuth.map(n=>'<b style="font-weight:600">'+esc(n)+'</b>'));
-  h+='<div style="font-size:12px;color:var(--muted);margin-top:12px">Куки применятся при следующем входе профиля — он запустится автоматически.</div>';
+  // «применятся при входе» — только если есть кому: иначе строка противоречит карточкам выше
+  if(okN) h+='<div style="font-size:12px;color:var(--muted);margin-top:12px">Куки применятся при следующем входе профиля — он запустится автоматически.</div>';
   return h;
 }
 function ckCard(tone, title, n, hint, rows){

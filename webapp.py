@@ -844,14 +844,15 @@ async def api_cookies_load(files: list[UploadFile] = File(...),
         deleted_by_login: dict[str, list] = {}
         for a in db.list_accounts(conn):
             meta[a["name"]] = a
-            k = cookie_convert._login_key(a.get("vk_login") or "")
-            if not k:
-                continue
             # профиля нет: удалённая строка (если её не восстанавливают — action пуст) или
-            # осколок; восстанавливаемая через action=create строка — живая, куки ей нужны
+            # осколок; восстанавливаемая через action=create строка — живая, куки ей нужны.
+            # Считаем и для строк без логина: им куки приходят файлом по имени аккаунта.
             gone = db.is_removed(a) or antik.is_orphan(a)
             if gone:
                 gone_names.add(a["name"])
+            k = cookie_convert._login_key(a.get("vk_login") or "")
+            if not k:
+                continue
             bucket = deleted_by_login if gone else by_login
             bucket.setdefault(k, []).append(
                 (a["name"], a.get("profile_id"), (a.get("vk_password") or "").strip()))
@@ -885,7 +886,12 @@ async def api_cookies_load(files: list[UploadFile] = File(...),
                     "folder_guess": bool(a.get("folder_guess")),   # папка угадана, не факт
                     "status": st, "label": bot.status_label(st) if st else "",
                     "cls": bot._status_class(st),                  # ok / wait / problem / deleted
-                    "pending": (a.get("request") or "") == "requested" or st == "requested"}
+                    "pending": (a.get("request") or "") == "requested" or st == "requested",
+                    # нет живого профиля: «deleted» — аккаунт снят с учёта; «orphan» —
+                    # числится рабочим, но профиль удалён в антике (куки пригодятся после
+                    # пересоздания). Причины и советы у них разные — отчёт их различает.
+                    "gone": ("deleted" if db.is_removed(a) else
+                             "orphan" if nm in gone_names else "")}
 
         def note_multi(login, targets):
             names = [nm for nm, _ in targets]
@@ -976,7 +982,10 @@ async def api_cookies_load(files: list[UploadFile] = File(...),
                     note_multi(stem.split("_", 1)[0], targets)
     return {"ok": True, "seen": seen, "saved": saved, "unmatched": unmatched,
             "no_auth": no_auth, "errors": errors, "multi_detail": multi_detail,
-            "no_profile": no_profile, "old_account": old_account}
+            "no_profile": no_profile, "old_account": old_account,
+            # папка/статус/вид строк без профиля: отчёт показывает, ЧЕЙ это логин
+            # (обычно удалённая пачка) и что с ним делать
+            "no_profile_detail": [brief(nm) for nm in no_profile]}
 
 
 class CookiesSetBody(BaseModel):

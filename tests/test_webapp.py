@@ -2028,6 +2028,7 @@ def test_cookies_on_orphan_only_login_reported_as_no_profile(client, monkeypatch
     files = [("files", ("601116592660_pw_netscape.txt", _NETSCAPE_OK.encode(), "text/plain"))]
     r = client.post("/api/cookies/load", files=files, headers=_hdr({"id": 555})).json()
     assert r["saved"] == ["4.7.3 Старый"] and r["no_profile"] == ["4.7.3 Старый"]
+    assert r["no_profile_detail"][0]["gone"] == "orphan"     # числится рабочим, профиля нет
 
 
 def test_cookies_for_deleted_row_being_restored_count_as_live(client, monkeypatch):
@@ -2079,3 +2080,19 @@ def test_cookies_set_reports_when_cookies_will_not_be_used(client):
     with db.connect() as c:
         db.cancel_request(c, "1.2.3 Иван")                 # заявку отменили — куки снова в деле
         assert db.cookies_usable(db.get_account(c, "1.2.3 Иван")) is True
+
+
+
+def test_cookies_load_reports_folder_of_dead_row(client):
+    """Логин есть только у удалённого аккаунта — отчёт показывает его папку, чтобы было
+    видно, ЧЕЙ это логин (обычно удалённая пачка), а не просто имя."""
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+        db.upsert_account(c, {"name": "1.7.1 Виктор", "vk_login": "+998702679942",
+                              "vk_password": "p", "proxy": "", "action": "", "sheet": "s"})
+        c.execute("UPDATE accounts SET status='deleted', folder='Вегас 7' WHERE name='1.7.1 Виктор'")
+    files = [("files", ("998702679942_p_netscape.txt", _NETSCAPE_OK.encode(), "text/plain"))]
+    r = client.post("/api/cookies/load", files=files, headers=_hdr({"id": 555})).json()
+    assert r["no_profile"] == ["1.7.1 Виктор"]
+    d = r["no_profile_detail"][0]
+    assert d["folder"] == "Вегас 7" and d["gone"] == "deleted"
