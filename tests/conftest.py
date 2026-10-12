@@ -27,3 +27,5 @@ def _no_live_undetectable(monkeypatch):
     # только через ~2с, и каждый тест с проверкой «есть ли профиль» ждал бы их зря.
     # Тесты, которым нужен ответ HTTP-слоя, подменяют requests.request своей заглушкой.
     monkeypatch.setattr(undetectable.requests, "request", _refuse)
+    # проверка переноса в группу перечитывает /list с паузой — в тестах без пауз
+    monkeypatch.setattr(undetectable, "MOVE_VERIFY_PAUSE", 0)

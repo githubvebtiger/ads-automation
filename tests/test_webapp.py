@@ -2096,3 +2096,81 @@ def test_cookies_load_reports_folder_of_dead_row(client):
     assert r["no_profile"] == ["1.7.1 Виктор"]
     d = r["no_profile_detail"][0]
     assert d["folder"] == "Вегас 7" and d["gone"] == "deleted"
+
+
+
+# --- перенос профиля в папку: облачный — через update {group} ----------------------
+
+def _folder_spies(monkeypatch, profiles, fail=()):
+    calls = []
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: profiles)
+
+    by_id = {p["id"]: p for p in profiles}
+
+    def upd(pid, cfg):
+        if pid in fail:
+            raise undetectable.UndetectableError("boom")
+        calls.append(("update", pid, cfg.get("group")))
+        by_id[pid]["cloud_group"] = cfg.get("group")       # антик перенёс
+        return {}
+
+    def cloud(ids, group=None):
+        calls.append(("tocloud", ids[0], group))
+        by_id[ids[0]]["cloud_group"] = group
+        return {}
+    monkeypatch.setattr(undetectable, "update_profile", upd)
+    monkeypatch.setattr(undetectable, "to_cloud", cloud)
+    return calls
+
+
+def test_assign_folder_moves_cloud_profile_via_update_group(client, monkeypatch):
+    """Случай с прода: tocloud уже облачный профиль в другую группу не переносит —
+    профиль висел «в антике пока «Рилликс»». Облачный переносим через update {group}."""
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+        db.upsert_account(c, {"name": "3.2.3 Без профиля", "vk_login": "+7", "vk_password": "p"})
+    calls = _folder_spies(monkeypatch, [
+        {"id": "P1", "name": "3.2.1 Александр", "cloud_id": "c1", "cloud_group": "Рилликс 2 себе"},
+        {"id": "P2", "name": "3.2.2 Локальный"},
+    ])
+    r = client.post("/api/profiles/assign_folder",
+                    json={"names": ["3.2.1 Александр", "3.2.2 Локальный", "3.2.3 Без профиля"],
+                          "group": "Гоблин-Демвос 2 пачка"}, headers=_hdr({"id": 555})).json()
+    assert ("update", "P1", "Гоблин-Демвос 2 пачка") in calls      # облачный — update
+    assert ("tocloud", "P2", "Гоблин-Демвос 2 пачка") in calls     # локальный — в облако
+    assert len(calls) == 2 and r["failed"] == []                    # без профиля — не ошибка
+    with db.connect() as c:
+        assert db.get_account(c, "3.2.3 Без профиля")["folder"] == "Гоблин-Демвос 2 пачка"
+
+
+def test_assign_folder_reports_profiles_antik_did_not_move(client, monkeypatch):
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+    _folder_spies(monkeypatch, [{"id": "P1", "name": "3.2.1 Александр", "cloud_id": "c1"}],
+                  fail=("P1",))
+    r = client.post("/api/profiles/assign_folder",
+                    json={"names": ["3.2.1 Александр"], "group": "X"},
+                    headers=_hdr({"id": 555})).json()
+    assert r["assigned"] == ["3.2.1 Александр"] and r["failed"] == ["3.2.1 Александр"]
+
+
+
+def test_assign_folder_reports_silent_noop_of_antik(client, monkeypatch):
+    """Антик ответил «успешно», а профиль остался в старой папке (как было с tocloud
+    у облачного профиля) — ответу не верим, проверяем /list и сообщаем."""
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+    profiles = [{"id": "P1", "name": "3.2.1 Александр", "cloud_id": "c1", "cloud_group": "Рилликс"}]
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: profiles)
+    monkeypatch.setattr(undetectable, "update_profile", lambda pid, cfg: {})   # «успех», без переноса
+    r = client.post("/api/profiles/assign_folder", json={"names": ["3.2.1 Александр"], "group": "X"},
+                    headers=_hdr({"id": 555})).json()
+    assert r["failed"] == ["3.2.1 Александр"]
+
+
+def test_move_to_group_skips_profiles_already_there(monkeypatch):
+    calls = []
+    monkeypatch.setattr(undetectable, "list_profiles",
+                        lambda **k: [{"id": "P1", "name": "A", "cloud_id": "c", "cloud_group": "X"}])
+    monkeypatch.setattr(undetectable, "update_profile", lambda pid, cfg: calls.append(pid))
+    assert undetectable.move_to_group(["A"], "X") == [] and calls == []

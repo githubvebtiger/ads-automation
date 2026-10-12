@@ -366,6 +366,70 @@ def to_cloud(profile_ids: list[str], group: str | None = None) -> dict:
     return _post("/profile/tocloud", body).get("data", {})
 
 
+def profile_finder(profiles):
+    """Функция поиска профиля по имени в готовом списке /list, терпимая к лишним
+    пробелам и хвостовому дубль-индексу («Имя» ↔ «Имя 2»). Точное совпадение важнее."""
+    exact, base = {}, {}
+    for p in profiles or []:
+        if not isinstance(p, dict):
+            continue
+        nm = str(p.get("name"))
+        exact.setdefault(norm_name(nm), p)
+        base.setdefault(base_name(nm), p)
+
+    def find(name):
+        return exact.get(norm_name(name)) or base.get(base_name(name))
+    return find
+
+
+# Проверка переноса в группу: сколько раз и с какой паузой перечитывать /list, пока
+# профиль не покажется в новой группе (облако антика применяет перенос не мгновенно).
+MOVE_VERIFY_TRIES = int(os.environ.get("UNDETECTABLE_MOVE_VERIFY_TRIES", "3"))
+MOVE_VERIFY_PAUSE = float(os.environ.get("UNDETECTABLE_MOVE_VERIFY_PAUSE", "1.5"))
+
+
+def move_to_group(names, group: str) -> list[str]:
+    """Переносит профили (по именам) в облачную группу антика и ПРОВЕРЯЕТ результат.
+    Возвращает имена, чей профиль в группе так и не оказался (или антик не ответил).
+
+    * облачный профиль (есть cloud_id/cloud_group) — через /profile/update {group}:
+      /profile/tocloud уже облачный профиль в другую группу НЕ переносит, хотя отвечает
+      успехом (так профиль висел в старой папке «Рилликс» вместо выбранной);
+    * локальный — /profile/tocloud с группой;
+    * уже в нужной группе — не трогаем; профиля нет — не ошибка (применится при создании).
+    Ответу «успешно» не верим: перечитываем /list, пока профиль не окажется в группе."""
+    names = list(names)
+    try:
+        find = profile_finder(list_profiles())       # один /list на пачку
+    except Exception:
+        return names                                 # антик не ответил — не перенесли
+    pending, failed = {}, []
+    for n in names:
+        p = find(n)
+        if not p or _folder_of(p) == group:
+            continue
+        pid = str(p.get("id"))
+        try:
+            if p.get("cloud_id") or p.get("cloud_group"):
+                update_profile(pid, {"group": group})
+            else:
+                to_cloud([pid], group=group)
+            pending[n] = pid
+        except Exception:
+            failed.append(n)
+    for _ in range(max(0, MOVE_VERIFY_TRIES)):
+        if not pending:
+            break
+        if MOVE_VERIFY_PAUSE:
+            time.sleep(MOVE_VERIFY_PAUSE)
+        try:
+            now = {str(p.get("id")): p for p in list_profiles() if isinstance(p, dict)}
+        except Exception:
+            continue
+        pending = {n: pid for n, pid in pending.items() if _folder_of(now.get(pid) or {}) != group}
+    return failed + sorted(pending)
+
+
 def to_local(profile_ids: list[str]) -> dict:
     """Возвращает облачные профили в локальную среду."""
     return _post("/profile/tolocal", {"profiles": list(profile_ids)}).get("data", {})

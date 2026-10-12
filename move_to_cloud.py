@@ -37,15 +37,20 @@ def main() -> None:
                      if (a.get("sheet") or "").startswith("bot:")]
         if not names:
             sys.exit("Нет аккаунтов для переноса (укажи имена или заведи через бота).")
+        # Перенос с проверкой: облачный профиль — через update {group} (tocloud его в
+        # другую группу не переносит), локальный — tocloud. Кто не переехал — в failed.
+        failed = set(undetectable.move_to_group(names, group))
         moved = 0
         for name in names:
+            if name in failed:
+                print(f"  ошибка {name}: профиль не оказался в группе {group!r}")
+                continue
             try:
                 pid = undetectable.resolve_profile_id(name)
             except undetectable.UndetectableError:
                 print(f"  пропуск {name}: профиль не найден в Undetectable")
                 continue
             try:
-                undetectable.to_cloud([pid], group=group)
                 cid = (undetectable.get_profile(pid) or {}).get("cloud_id")
                 if cid:
                     db.set_cloud_id(conn, name, cid)

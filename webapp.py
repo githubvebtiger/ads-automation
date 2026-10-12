@@ -171,18 +171,8 @@ class NickBody(BaseModel):
 
 
 def _index_profiles(profiles):
-    """Возвращает функцию поиска профиля по имени, терпимую к лишним пробелам и
-    хвостовому дубль-индексу («Имя» ↔ «Имя 2»). Точное совпадение важнее базового."""
-    exact, base = {}, {}
-    for p in profiles:
-        if not isinstance(p, dict):
-            continue
-        nm = str(p.get("name"))
-        exact.setdefault(undetectable.norm_name(nm), p)
-        base.setdefault(undetectable.base_name(nm), p)
-    def find(name):
-        return exact.get(undetectable.norm_name(name)) or base.get(undetectable.base_name(name))
-    return find
+    """Поиск профиля по имени в готовом /list (см. undetectable.profile_finder)."""
+    return undetectable.profile_finder(profiles)
 
 
 def _live_folders(names=None) -> dict:
@@ -1279,19 +1269,18 @@ def api_assign_folder(body: FolderBody, u: dict = Depends(require("admin", "issu
             db.set_folder(conn, n, group)                  # выбор папки — в БД всегда
             db.log_event(conn, n, "folder", "папка: " + group)
             assigned.append(n)
-    _to_cloud_quietly(assigned, group)                     # затем сеть — уже без транзакции
+    failed = _move_to_folder(assigned, group)              # затем сеть — уже без транзакции
     return {"assigned": assigned, "failed": failed, "group": group}
 
 
-def _to_cloud_quietly(names, group: str) -> None:
-    """Кладёт профили в облачную папку. Вызывать ТОЛЬКО вне `with db.connect()`:
-    сетевой вызов внутри транзакции держит блокировку записи и роняет остальных.
-    Сбой не важен — папка уже записана в БД и применится при создании профиля."""
-    for n in names:
-        try:
-            undetectable.to_cloud([undetectable.resolve_profile_id(n)], group=group)
-        except Exception:
-            pass
+def _move_to_folder(names, group: str) -> list[str]:
+    """Переносит живые профили в облачную папку (группу антика) с проверкой — см.
+    undetectable.move_to_group. Вызывать ТОЛЬКО вне `with db.connect()`: сетевой вызов
+    внутри транзакции держит блокировку записи. Возвращает имена, чей профиль не
+    переехал (папка в БД записана и применится при пересоздании профиля)."""
+    if not names:
+        return []
+    return undetectable.move_to_group(names, group)
 
 
 def _set_profile_proxy_quietly(name: str, proxy: str, ptype: str) -> None:
@@ -1368,9 +1357,13 @@ def api_folder_autofill(body: NamesBody, u: dict = Depends(require("admin", "iss
             db.log_event(conn, n, "folder", "папка из пачки (B) — проверить")
             filled.append(n)
             to_apply.append((n, src))
-    for n, src in to_apply:                                 # сеть — после коммита
-        _to_cloud_quietly([n], src)
-    return {"filled": filled, "nofound": nofound}
+    by_group: dict[str, list] = {}                         # сеть — после коммита,
+    for n, src in to_apply:                                 # один перенос на группу
+        by_group.setdefault(src, []).append(n)
+    move_failed = []
+    for src, group_names in by_group.items():
+        move_failed += _move_to_folder(group_names, src)
+    return {"filled": filled, "nofound": nofound, "move_failed": move_failed}
 
 
 @app.post("/api/proxy_autofill")

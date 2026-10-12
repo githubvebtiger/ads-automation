@@ -69,6 +69,8 @@ def writes_while_called(monkeypatch, tmp_path):
         return {}
 
     monkeypatch.setattr(undetectable, "resolve_profile_id", lambda n: "PID")
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: [
+        {"id": "PID", "name": "1.2.3 Иван"}, {"id": "PID9", "name": "1.2.9 Сосед"}])
     for fn in ("to_cloud", "update_profile", "set_saved_password"):
         monkeypatch.setattr(undetectable, fn, spy)
     return report
