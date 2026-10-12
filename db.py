@@ -488,6 +488,30 @@ def set_folder(conn, name: str, folder: str, guess: bool = False,
     )
 
 
+# Запись журнала «перенос в антике не прошёл»: выбор оператора записан, а профиль
+# остался в старой папке. Пока это последнее событие папки — выбор из панели главнее
+# папки живого профиля (сверка его не трогает, пересоздание кладёт в выбранную).
+FOLDER_UNMOVED = "перенос в антике не прошёл"
+
+
+def last_folder_events(conn) -> dict:
+    """{имя: (ts, kind, detail)} — последнее событие папки (назначение из панели,
+    сверка, неудачный перенос) по каждому аккаунту. Одним запросом."""
+    out = {}
+    for r in conn.execute("SELECT name, ts, kind, detail FROM account_log "
+                          "WHERE kind IN ('folder', 'folder_sync') ORDER BY id"):
+        out[r[0]] = (r[1], r[2], r[3] or "")
+    return out
+
+
+def folder_move_pending(conn, name: str) -> bool:
+    """Выбор папки из панели ещё не применён в антике (последнее событие — неудачный
+    перенос)."""
+    r = conn.execute("SELECT detail FROM account_log WHERE name=? AND kind IN "
+                     "('folder', 'folder_sync') ORDER BY id DESC LIMIT 1", (name,)).fetchone()
+    return bool(r) and (r[0] or "").startswith(FOLDER_UNMOVED)
+
+
 def set_profile_id(conn, name: str, profile_id: str, now: str | None = None) -> None:
     _set_field(conn, name, "profile_id", profile_id, now)
 

@@ -1270,6 +1270,12 @@ def api_assign_folder(body: FolderBody, u: dict = Depends(require("admin", "issu
             db.log_event(conn, n, "folder", "папка: " + group)
             assigned.append(n)
     failed = _move_to_folder(assigned, group)              # затем сеть — уже без транзакции
+    if failed:
+        # выбор записан, а профиль в антике не переехал: помечаем, чтобы сверка папок его
+        # не откатила и пересоздание положило профиль в выбранную папку
+        with db.connect() as conn:
+            for n in failed:
+                db.log_event(conn, n, "folder", f"{db.FOLDER_UNMOVED}: {group}")
     return {"assigned": assigned, "failed": failed, "group": group}
 
 

@@ -231,8 +231,11 @@ def test_create_uses_chosen_folder_over_default(conn):
     assert cloud_calls == ["Папка Оператора"]                # выбранная папка важнее дефолта
 
 
-def test_replace_uses_chosen_folder_over_old_profile(conn):
-    """При замене выбранная оператором папка важнее папки старого профиля."""
+def test_replace_keeps_old_profile_folder_over_stale_panel_folder(conn):
+    """Новый профиль ложится туда, где лежал старый: профили перекладывают и папки
+    переименовывают прямо в антике, а в панели остаётся старое название (с прода:
+    «Гоблин 1 пачка» → «Гоблин-Эльвенто 1 пачка»). Назначение из панели переносит
+    живой профиль сразу, так что его папка — и выбор оператора."""
     db.upsert_account(conn, acc("vk-1", action="replace"), now="T1")
     db.set_folder(conn, "vk-1", "Новая Папка", now="T1")
     cloud_calls = []
@@ -246,7 +249,24 @@ def test_replace_uses_chosen_folder_over_old_profile(conn):
         to_cloud=lambda ids, group=None: cloud_calls.append(group),
         get_profile=lambda pid: {"cloud_id": "CID"},
     )
-    assert cloud_calls == ["Новая Папка"]                    # не «Старая Папка»
+    assert cloud_calls == ["Старая Папка"]                   # где профиль реально лежал
+
+
+def test_replace_uses_panel_folder_when_old_profile_is_local(conn):
+    db.upsert_account(conn, acc("vk-1", action="replace"), now="T1")
+    db.set_folder(conn, "vk-1", "Новая Папка", now="T1")
+    cloud_calls = []
+    sp.process_actions(
+        conn, apply=True, now="T2", cloud_group="Default Group",
+        find_by_name=lambda name: [{"id": "OLD"}],
+        get_info=lambda pid: {"proxy": "http://1.2.3.4:8080", "cloud_group": ""},
+        delete_by_name=lambda name, confirm=False: None,
+        stop_profile=lambda pid: None,
+        create_profile=lambda cfg: "NEW",
+        to_cloud=lambda ids, group=None: cloud_calls.append(group),
+        get_profile=lambda pid: {"cloud_id": "CID"},
+    )
+    assert cloud_calls == ["Новая Папка"]
 
 
 def test_create_without_group_stays_local(conn):
@@ -522,3 +542,23 @@ def test_ingest_still_updates_rows_of_existing_duplicate(conn):
     n = sp.ingest(conn, [acc("1.7.1 B", action="delete", login="+5519")], now="T2", skipped=skipped)
     assert n == 1 and skipped == []
     assert db.get_account(conn, "1.7.1 B")["action"] == "delete"
+
+
+
+def test_replace_uses_panel_folder_when_its_move_failed(conn):
+    """Выбор из панели, чей перенос в антике не прошёл, главнее папки старого профиля."""
+    db.upsert_account(conn, acc("vk-1", action="replace"), now="T1")
+    db.set_folder(conn, "vk-1", "Новая Папка", now="T1")
+    db.log_event(conn, "vk-1", "folder", db.FOLDER_UNMOVED + ": Новая Папка", "T1")
+    cloud_calls = []
+    sp.process_actions(
+        conn, apply=True, now="T2", cloud_group="Default Group",
+        find_by_name=lambda name: [{"id": "OLD"}],
+        get_info=lambda pid: {"proxy": "http://1.2.3.4:8080", "cloud_group": "Старая Папка"},
+        delete_by_name=lambda name, confirm=False: None,
+        stop_profile=lambda pid: None,
+        create_profile=lambda cfg: "NEW",
+        to_cloud=lambda ids, group=None: cloud_calls.append(group),
+        get_profile=lambda pid: {"cloud_id": "CID"},
+    )
+    assert cloud_calls == ["Новая Папка"]

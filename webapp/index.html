@@ -889,10 +889,10 @@ async function loadDetStatus(rows,box,attempt,gen){
     let s="", guess=!!gmap[nm];
     if(unknown(st)) s=cf?fldChip(cf):(tgt?fldChip(tgt,guess):'<span style="color:var(--faint)">проверяю папку…</span>');
     else if(st.exists===false) s=tgt?(fldChip(tgt,guess)+' <span style="color:#c23b3b">· создастся тут</span>'):'<span style="color:#c23b3b">⚠ нет профиля</span>';
-    // Выбранная папка (из базы) главнее живой: облако антика отстаёт на несколько
-    // секунд, и сразу после назначения /list ещё отдаёт старую. Раньше показывали её,
-    // и надпись «не менялась» до перезагрузки страницы.
-    else if(st.folder&&tgt&&tgt!==st.folder) s=fldChip(tgt,guess)+' <span style="color:var(--faint)">· в антике пока «'+esc(st.folder)+'»</span>';
+    // Главная — папка, где профиль реально лежит в антике: назначение из панели переносит
+    // профиль сразу и с проверкой, а в базе могло остаться старое название (профиль
+    // переложили / папку переименовали в антике). Фоновая сверка обновит базу.
+    else if(st.folder&&tgt&&tgt!==st.folder) s=fldChip(st.folder)+' <span style="color:var(--faint)" title="Профиль лежит в этой папке антика, а в панели записана другая. Если нужна та — назначьте папку ещё раз">· в панели «'+esc(tgt)+'»</span>';
     else if(st.folder) s=fldChip(st.folder);
     else s='<span style="color:#a86a12">⚠ локальный профиль</span>'+(tgt?' → '+fldChip(tgt,guess):"");
     txt.innerHTML=s;
@@ -941,7 +941,7 @@ async function openFolderPicker(names){
         const ok=(r.assigned||[]).length, bad=r.failed||[];
         // папка записана всем; «не удалось» — профиль в антике не переехал (сбой антика),
         // он переедет при пересоздании — говорим прямо, а не «готово»
-        toast(ok?("В папку «"+g+"»: "+ok+(bad.length?(" · в антике не перенесли: "+bad.slice(0,5).join(", ")+(bad.length>5?" и ещё "+(bad.length-5):"")+" — назначьте ещё раз или они переедут при пересоздании"):"")):"Не удалось назначить", bad.length?9000:0); o.remove(); ASEL.clear(); refresh(); }catch(e){ toast(e.message); el.style.opacity="1"; } }; });
+        toast(ok?("В папку «"+g+"»: "+ok+(bad.length?(" · в антике не перенесли: "+bad.slice(0,5).join(", ")+(bad.length>5?" и ещё "+(bad.length-5):"")+" — назначьте ещё раз"):"")):"Не удалось назначить", bad.length?9000:0); o.remove(); ASEL.clear(); refresh(); }catch(e){ toast(e.message); el.style.opacity="1"; } }; });
   document.body.appendChild(o);
 }
 function parseCred(s){ s=(s||"").trim(); if(!s) return null; let login,password;

@@ -583,3 +583,65 @@ def test_login_batch_keeps_cookies_when_page_blocked(conn, monkeypatch):
     monkeypatch.setattr(worker, "_handoff_to_human", lambda acc, **k: True)
     worker.login_batch(conn, login_fn=_dead_login("vk_blocked"), now="T2")
     assert db.get_account(conn, "vk-1")["cookies"]
+
+
+
+# --- сверка папок: в панели — где профиль реально лежит в антике --------------------
+
+def _folder_row(conn, name, folder, pid, **extra):
+    db.upsert_account(conn, {"name": name, "vk_login": "+1", "vk_password": "p",
+                             "proxy": "", "action": extra.pop("action", ""), "sheet": "s"}, now="T1")
+    db.set_folder(conn, name, folder, now="T1")
+    conn.execute("UPDATE accounts SET profile_id=? WHERE name=?", (pid, name))
+    for k, v in extra.items():
+        conn.execute(f"UPDATE accounts SET {k}=? WHERE name=?", (v, name))
+
+
+def test_sync_folders_takes_antik_folder(conn):
+    """С прода: папку переименовали в антике («Гоблин 1 пачка» → «Гоблин-Эльвенто 1
+    пачка»), а в панели осталось старое — сверка ставит папку из антика."""
+    _folder_row(conn, "1.1.1 А", "Гоблин 1 пачка", "P1")
+    _folder_row(conn, "1.1.2 Б", "Рилликс 1", "P2", status="deleted")      # снят с учёта
+    _folder_row(conn, "1.1.3 В", "Рилликс 1", "P3", action="replace")      # пересоздают
+    _folder_row(conn, "1.1.4 Г", "Рилликс 1", "P4")                       # профиль без папки
+    profiles = [{"id": "P1", "name": "1.1.1 А", "cloud_group": "Гоблин-Эльвенто 1 пачка"},
+                {"id": "P2", "name": "1.1.2 Б", "cloud_group": "Горилла 1 пачка"},
+                {"id": "P3", "name": "1.1.3 В", "cloud_group": "Горилла 1 пачка"},
+                {"id": "P4", "name": "1.1.4 Г"}]
+    changed = worker.sync_folders(conn, db.list_accounts(conn), profiles,
+                                  now="2026-10-12T15:00:00+00:00")
+    assert changed == [("1.1.1 А", "Гоблин 1 пачка", "Гоблин-Эльвенто 1 пачка")]
+    assert db.get_account(conn, "1.1.1 А")["folder"] == "Гоблин-Эльвенто 1 пачка"
+    assert db.get_account(conn, "1.1.2 Б")["folder"] == "Рилликс 1"
+
+
+def test_sync_folders_skips_freshly_assigned_folder(conn):
+    """Папку только что назначили в панели — антик мог ещё не отдать её в /list."""
+    _folder_row(conn, "3.2.1 А", "Гоблин-Демвос 2 пачка", "P1")
+    db.log_event(conn, "3.2.1 А", "folder", "папка: Гоблин-Демвос 2 пачка",
+                 "2026-10-12T14:55:00+00:00")
+    profiles = [{"id": "P1", "name": "3.2.1 А", "cloud_group": "Рилликс 2 себе"}]
+    assert worker.sync_folders(conn, db.list_accounts(conn), profiles,
+                               now="2026-10-12T15:00:00+00:00") == []
+    assert worker.sync_folders(conn, db.list_accounts(conn), profiles,
+                               now="2026-10-12T15:30:00+00:00") != []    # позже — сверяем
+
+
+
+def test_sync_folders_keeps_choice_whose_move_failed(conn):
+    """Назначили папку, а перенос в антике не прошёл — выбор оператора не откатываем."""
+    _folder_row(conn, "3.2.1 А", "Гоблин-Демвос 2 пачка", "P1")
+    db.log_event(conn, "3.2.1 А", "folder", db.FOLDER_UNMOVED + ": Гоблин-Демвос 2 пачка",
+                 "2026-10-01T10:00:00+00:00")
+    profiles = [{"id": "P1", "name": "3.2.1 А", "cloud_group": "Рилликс 2 себе"}]
+    assert worker.sync_folders(conn, db.list_accounts(conn), profiles,
+                               now="2026-10-12T15:00:00+00:00") == []
+    assert db.get_account(conn, "3.2.1 А")["folder"] == "Гоблин-Демвос 2 пачка"
+
+
+def test_sync_folders_does_not_take_a_similar_names_folder(conn):
+    """У 12.3.5 своего профиля нет — папку 12.3.1 ему не подставляем."""
+    _folder_row(conn, "12.3.5", "Рилликс 4", "GONE")
+    profiles = [{"id": "P1", "name": "12.3.1", "cloud_group": "Иван 2"}]
+    assert worker.sync_folders(conn, db.list_accounts(conn), profiles,
+                               now="2026-10-12T15:00:00+00:00") == []

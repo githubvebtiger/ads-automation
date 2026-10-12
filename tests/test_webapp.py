@@ -2174,3 +2174,16 @@ def test_move_to_group_skips_profiles_already_there(monkeypatch):
                         lambda **k: [{"id": "P1", "name": "A", "cloud_id": "c", "cloud_group": "X"}])
     monkeypatch.setattr(undetectable, "update_profile", lambda pid, cfg: calls.append(pid))
     assert undetectable.move_to_group(["A"], "X") == [] and calls == []
+
+
+
+def test_assign_folder_marks_unmoved_choice(client, monkeypatch):
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+        db.upsert_account(c, {"name": "3.2.1 Александр", "vk_login": "+7", "vk_password": "p"})
+    _folder_spies(monkeypatch, [{"id": "P1", "name": "3.2.1 Александр", "cloud_id": "c1"}],
+                  fail=("P1",))
+    client.post("/api/profiles/assign_folder", json={"names": ["3.2.1 Александр"], "group": "X"},
+                headers=_hdr({"id": 555}))
+    with db.connect() as c:
+        assert db.folder_move_pending(c, "3.2.1 Александр") is True

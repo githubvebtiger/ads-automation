@@ -172,6 +172,22 @@ def _set_status_unless_paused(conn, name: str, status: str, now=None) -> bool:
     return True
 
 
+def _recreate_group(acc: dict, info: dict, cloud_group: str | None,
+                    panel_pending: bool = False) -> str | None:
+    """Папка нового профиля при пересоздании, когда старый профиль есть: туда, где он
+    лежит в антике. Профили перекладывают и папки переименовывают прямо в антике, а
+    в панели оставалось старое название — новый профиль уезжал в старую папку или,
+    если её переименовали, антик отвечал «нет такой группы», и профиль оставался
+    локальным (команда его не видела). Назначение из панели переносит живой профиль
+    сразу, так что его папка — и выбор оператора. Исключение — panel_pending: выбор
+    из панели, чей перенос в антике не прошёл (db.folder_move_pending), — он главнее.
+    Папка старого профиля пуста (локальный) — выбор из панели, затем дефолт."""
+    panel = (acc.get("folder") or "").strip()
+    if panel_pending and panel:
+        return panel
+    return (str(undetectable._folder_of(info) or "").strip() or panel or cloud_group)
+
+
 def process_actions(conn, *, apply: bool = False, now=None,
                     create_profile=undetectable.create_profile,
                     delete_by_name=undetectable.delete_profile_by_name,
@@ -208,13 +224,12 @@ def process_actions(conn, *, apply: bool = False, now=None,
                 # очистится (следующий прогон до-создаст; само-восстановление).
                 matches = find_by_name(name)
                 proxy_override = None
-                # желаемая папка (выбрана оператором) важнее папки старого профиля
                 group = (acc.get("folder") or "").strip() or cloud_group
                 has_db_proxy = bool((acc.get("proxy") or "").strip())
                 if matches:
                     info = get_info(str(matches[0].get("id"))) or {}
-                    group = ((acc.get("folder") or "").strip()
-                             or info.get("cloud_group") or cloud_group)
+                    group = _recreate_group(acc, info, cloud_group,
+                                            db.folder_move_pending(conn, name))
                     # прокси из панели (БД) — источник истины; прокси старого профиля
                     # берём ТОЛЬКО если в БД его нет (чтобы не потерять рабочий прокси)
                     if not has_db_proxy:
@@ -236,16 +251,17 @@ def process_actions(conn, *, apply: bool = False, now=None,
                 # уже есть — удаляем и создаём заново (НЕ переиспользуем). Иначе остались
                 # бы старая сессия/куки и старый прокси — а аккаунт теперь другой.
                 # delete+create — тот же приём и те же предосторожности, что у replace:
-                # папку и прокси старого профиля сохраняем, ТОЛЬКО если в БД их нет
-                # (иначе профиль уехал бы без прокси — на реальном IP сервера).
+                # папка — где лежал старый профиль (_recreate_group); прокси старого
+                # профиля берём, ТОЛЬКО если в БД его нет (иначе профиль уехал бы без
+                # прокси — на реальном IP сервера).
                 matches = find_by_name(name)
                 group = (acc.get("folder") or "").strip() or cloud_group
                 proxy_override = None
                 has_db_proxy = bool((acc.get("proxy") or "").strip())
                 if matches:
                     info = get_info(str(matches[0].get("id"))) or {}
-                    group = ((acc.get("folder") or "").strip()
-                             or info.get("cloud_group") or cloud_group)
+                    group = _recreate_group(acc, info, cloud_group,
+                                            db.folder_move_pending(conn, name))
                     if not has_db_proxy:
                         proxy_override = info.get("proxy") or None
                 _do_delete(acc, find_by_name, stop_profile, delete_by_name,

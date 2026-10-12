@@ -2067,6 +2067,15 @@ def _orphan_scan():
         prev = set(json.loads(db.get_setting(conn, ORPHAN_SETTING_KEY, "[]") or "[]"))
         db.set_setting(conn, ORPHAN_SETTING_KEY,
                        json.dumps(sorted(orphans), ensure_ascii=False), by="orphan-scan")
+        # Тот же живой /list — сверяем и папки: в панели — где профиль реально лежит
+        # (его перекладывают/переименовывают папки прямо в антике).
+        try:
+            moved = worker.sync_folders(conn, accounts, profiles)
+        except Exception:                 # сверка папок не должна ронять сверку осколков
+            log.exception("сверка папок: ошибка — пропускаю")
+            moved = []
+        if moved:
+            log.info("сверка папок: обновлено в панели %d", len(moved))
     return orphans, (orphans - prev)
 
 

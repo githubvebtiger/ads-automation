@@ -15,9 +15,10 @@ import json
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import db
+import undetectable
 
 LOGIN_SUCCESS = ("logged_in", "already_logged_in")
 
@@ -141,6 +142,53 @@ def antik_snapshot(timeout: float = ANTIK_CHECK_TIMEOUT) -> AntikSnapshot:
         except ValueError:
             confirmed = []
     return AntikSnapshot(profiles, confirmed=confirmed if isinstance(confirmed, list) else [])
+
+
+# Папку, назначенную в панели недавно, сверка не трогает: антик мог ещё не отдать её в /list.
+FOLDER_SYNC_GRACE_MIN = int(os.environ.get("VK_FOLDER_SYNC_GRACE_MIN", "10"))
+
+
+def sync_folders(conn, accounts, profiles, now: str | None = None) -> list[tuple]:
+    """Папка в панели ← папка живого профиля в антике. Профили перекладывают и папки
+    переименовывают прямо в антике, а в базе оставалось старое название: панель
+    показывала «в антике пока …», группировала аккаунты по старым папкам. Правда — в
+    антике: назначение из панели переносит профиль сразу (undetectable.move_to_group).
+
+    Не трогаем: снятые с учёта, строки с действием в очереди (их пересоздают), профили
+    без папки, папки, назначенные в панели за последние FOLDER_SYNC_GRACE_MIN минут, и
+    выбор, чей перенос в антике не прошёл (db.FOLDER_UNMOVED) — его не теряем.
+    Профиль ищем как панель — по ТОЧНОМУ имени (без «похожих»: иначе 12.3.5 без своего
+    профиля получил бы папку 12.3.1), затем по id/cloud_id. Возвращает [(имя, было, стало)]."""
+    exact = {undetectable.norm_name(p.get("name")): p for p in profiles or [] if isinstance(p, dict)}
+    by_id = {str(p.get("id")): p for p in profiles or [] if isinstance(p, dict)}
+    by_cloud = {str(p.get("cloud_id")): p for p in profiles or []
+                if isinstance(p, dict) and p.get("cloud_id")}
+    now = now or db._now()
+    try:
+        cut = (datetime.fromisoformat(now)
+               - timedelta(minutes=FOLDER_SYNC_GRACE_MIN)).isoformat(timespec="seconds")
+    except ValueError:
+        cut = now
+    last = db.last_folder_events(conn)
+    changed = []
+    for a in accounts:
+        name = a.get("name") or ""
+        if not name or db.is_removed(a) or (a.get("action") or "").strip():
+            continue
+        p = (exact.get(undetectable.norm_name(name)) or by_id.get(str(a.get("profile_id") or ""))
+             or by_cloud.get(str(a.get("cloud_id") or "")))
+        live = str(undetectable._folder_of(p or {}) or "").strip()
+        old = (a.get("folder") or "").strip()
+        if not live or live == old:
+            continue
+        ev = last.get(name)
+        if ev and ev[1] == "folder" and (ev[0] > cut or ev[2].startswith(db.FOLDER_UNMOVED)):
+            continue      # только что назначили (антик догоняет) или перенос не прошёл
+        db.set_folder(conn, name, live, now=now)
+        db.log_event(conn, name, "folder_sync",
+                     f"папка из антика: {live} (в панели было: {old or '—'})", now)
+        changed.append((name, old, live))
+    return changed
 
 
 def find_orphans(accounts, profiles) -> list[str]:
