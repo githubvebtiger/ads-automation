@@ -48,7 +48,16 @@
   @keyframes livepulse { 0%,100%{opacity:1} 50%{opacity:.28} }
   .dot.live { animation:livepulse 1.1s ease-in-out infinite; }
   .emprow:hover { background:#f6f6f8; }
-  .drow:hover { background:#fbfbfc; }
+  .drow:hover { background:#f7f7f9; }
+  .tag { display:inline-block; padding:0 6px; border:1px solid var(--line); border-radius:var(--r-input);
+    background:#ececef; color:var(--sub); font-size:11px; line-height:17px; white-space:nowrap; }
+  .tag.warn { border-color:#ecc98a; background:#fdf3e3; color:#a86a12; }
+  .fchip { display:inline-flex; align-items:stretch; max-width:100%; min-width:0; border:1px solid var(--line);
+    border-radius:var(--r-input); overflow:hidden; font-size:11px; line-height:17px; white-space:nowrap; vertical-align:middle; }
+  .fchip > span { padding:0 6px; min-width:0; overflow:hidden; text-overflow:ellipsis; color:var(--sub); }
+  .fchip > .own { flex:0 1 auto; max-width:90px; background:#ececef; color:var(--muted); border-right:1px solid var(--line); }
+  .fldtxt { min-width:0; max-width:100%; }
+  .fchip.warn { border-color:#ecc98a; } .fchip.warn > .own { border-right-color:#ecc98a; } .fchip.warn > span:last-child { color:#a86a12; }
   .avatar { border-radius:50%; background:var(--accent-bg); color:var(--text); font-weight:700;
             display:flex; align-items:center; justify-content:center; flex:none; }
   .lnk { color:var(--accent); cursor:pointer; } .lnk:hover { text-decoration:underline; }
@@ -198,7 +207,8 @@ function statusCell(a,b){
   const meta=[];
   if(b==="progress"&&a.updated_at){ const g=ago(a.updated_at); if(g) meta.push(esc(g==="только что"?g:g+" назад")); }
   if(a.new_profile){ const need=(!a.has_proxy&&!a.has_folder)?"нет прокси и папки":(!a.has_proxy?"нет прокси":(!a.has_folder?"нет папки":""));
-    meta.push('<span title="Профиля в антике нет — создастся при выдаче" style="color:'+(need?"#b7671a":"#1e40af")+'">новый'+(need?' · '+esc(need):' профиль')+'</span>'); }
+    // тег, а не синий текст: раньше «новый профиль» читался как ссылка, хотя не кликается
+    meta.push('<span class="tag'+(need?" warn":"")+'" title="Профиля в антике нет — создастся при выдаче" style="margin-top:2px">новый'+(need?' · '+esc(need):' профиль')+'</span>'); }
   if(a.has_cookies) meta.push('<span title="Загружены куки — профиль откроется залогиненным, без входа по паролю" style="color:#2f7d4d">🍪 вход по кукам</span>');
   return head+(meta.length?'<div style="font-size:11.5px;color:var(--faint);line-height:1.45;margin:2px 0 0 14px">'+meta.map(m=>'<div>'+m+'</div>').join("")+'</div>':"");
 }
@@ -519,19 +529,27 @@ function drawDetBody(p,tickets){
   loadDetStatus(vis, box);
 }
 // подпись папки под именем: 🗂 Имя папки (имя впереди). guess=true — жёлтым «проверить»
-function fldChip(name, guess){ return '<span style="color:'+(guess?"#a86a12":"var(--muted)")+'">🗂 '+esc(name)+(guess?' · проверить':'')+'</span>'; }
+// «[Мисти] Дарси 6» — владелец и папка: чип в две части, чтобы они читались отдельно
+function fldChip(name, guess){
+  // владелец и папка — непустые (без пробелов по краям); иначе — обычная подпись
+  const m=/^\s*\[\s*([^\]]*\S)\s*\]\s*(\S.*?)\s*$/.exec(String(name||""));
+  if(!m) return '<span style="color:'+(guess?"#a86a12":"var(--muted)")+'">🗂 '+esc(name)+(guess?' · проверить':'')+'</span>';
+  return '<span class="fchip'+(guess?" warn":"")+'" title="'+esc(name)+'"><span class="own">'+esc(m[1])+'</span>'+
+    '<span>🗂 '+esc(m[2])+(guess?' · проверить':'')+'</span></span>'; }
 // одинаковая иконка-кнопка второстепенного действия строки (name уже экранирован)
 function iconAct(name, act, glyph, title, danger, disabled){ return '<button class="btn sm'+(danger&&!disabled?" dgr":"")+'"'+(disabled?' disabled':' data-act="'+act+'" data-name="'+name+'"')+' title="'+title+'" style="width:30px;height:30px;flex:none;padding:0;display:inline-flex;align-items:center;justify-content:center;font-size:14px;line-height:1;color:var(--faint)'+(disabled?';opacity:.4;cursor:default':'')+'">'+glyph+'</button>'; }
 // Сколько места нужно кнопкам строки данного вида (замерено на 1440):
 //   ждёт выдачи — «Выдать» + ✕; проблема — «Заменить» + ✓ ↻ ⏸ ✕; остановлен —
 //   «Заменить» + «Продолжить» + ✕; в работе — «Заменить» + ⏸ ✕; выдан — «Копировать».
+// черта перед ✕: 1px + поля 2×3px + ещё один зазор flex 6px
+const DEL_SEP_W=13;
 function actWidth(a){ const b=bucket(a);
   // +36 к прежним ширинам под иконку куки (её нет только у выданных/отменённых)
-  if(a.status==="paused") return 268;
-  if(b==="problem") return 268;
-  if(b==="progress") return 194;
+  if(a.status==="paused") return 268+DEL_SEP_W;
+  if(b==="problem") return 268+DEL_SEP_W;
+  if(b==="progress") return 194+DEL_SEP_W;
   if(b==="ready") return 124;
-  return 160; }                       // ждёт выдачи (есть куки-иконка); отменён — с запасом
+  return 160+DEL_SEP_W; }             // ждёт выдачи (есть куки-иконка); отменён — с запасом
 function actColumn(rows){ return Math.max(124, ...rows.map(actWidth)); }
 function detGrid(w){ return 'grid-template-columns:minmax(168px,1fr) 160px minmax(0,3.6fr) '+w+'px'; }
 function detRow(a, actw){
@@ -605,7 +623,10 @@ function detRow(a, actw){
   // второстепенные действия — одинаковые иконки-кнопки (Повтор/Стоп/Удалить), без «⋯»
   const retryIc=iconAct(nm,"retry","↻","Повторить вход");
   const stopIc=iconAct(nm,"stop","⏸","Остановить вход");
-  const delIc=iconAct(nm,"del","✕","Удалить из заявки",true);   // 🗑 у всех, admin+issuer
+  // ✕ отделён тонкой чертой: стоял вплотную к паузе — промахнуться было легко.
+  // Черта занимает место в колонке кнопок — см. DEL_SEP_W в actWidth.
+  const delBtn=iconAct(nm,"del","✕","Удалить из заявки",true);   // у всех, admin+issuer
+  const delIc='<span style="flex:none;width:1px;height:20px;background:var(--line);margin:0 3px"></span>'+delBtn;
   // вошли руками (капча/код) → строка встаёт в общий ряд, а не висит в проблемах
   const doneIc=iconAct(nm,"done","✓","Отметить готовым — вход сделан вручную");
   // куки: вход без пароля. Зелёная, если уже загружены. Не показываем у выданных
@@ -620,7 +641,7 @@ function detRow(a, actw){
   // выдан: одна понятная кнопка копирования с выбором, что именно копируем.
   // Выключенный ✕ не рисуем совсем — мёртвый контрол только шумит.
   else if(b==="ready") act='<button class="btn sm" data-copymenu="'+nm+'" title="Скопировать данные аккаунта" style="padding:7px 12px">Копировать <span style="font-size:9px;color:var(--faint)">▾</span></button>';
-  else act=delIc;
+  else act=delBtn;                    // единственная кнопка — без черты
   // папку показываем сразу из основного ответа: живая облачная папка → иначе целевая из БД.
   // формат единый: 🗂 Имя папки (имя папки впереди, без «облако»)
   const fldtxt=a.cloud_folder?fldChip(a.cloud_folder):(a.folder?fldChip(a.folder,a.folder_guess):'');
@@ -892,7 +913,7 @@ async function loadDetStatus(rows,box,attempt,gen){
     // Главная — папка, где профиль реально лежит в антике: назначение из панели переносит
     // профиль сразу и с проверкой, а в базе могло остаться старое название (профиль
     // переложили / папку переименовали в антике). Фоновая сверка обновит базу.
-    else if(st.folder&&tgt&&tgt!==st.folder) s=fldChip(st.folder)+' <span style="color:var(--faint)" title="Профиль лежит в этой папке антика, а в панели записана другая. Если нужна та — назначьте папку ещё раз">· в панели «'+esc(tgt)+'»</span>';
+    else if(st.folder&&tgt&&tgt!==st.folder) s=fldChip(st.folder)+' <span style="color:var(--faint)" title="Профиль лежит в этой папке антика, а в панели записана другая. Если нужна та — назначьте папку ещё раз">· в панели</span> '+fldChip(tgt,guess);
     else if(st.folder) s=fldChip(st.folder);
     else s='<span style="color:#a86a12">⚠ локальный профиль</span>'+(tgt?' → '+fldChip(tgt,guess):"");
     txt.innerHTML=s;
