@@ -553,7 +553,11 @@ function detRow(a, actw){
   // «логин : пароль» на две строки и ломал ритм таблицы; не влезло — многоточие,
   // полное значение в подсказке и по кнопке «Копировать»
   else cred=(a.login||a.password)
-    ? '<span class="mono" title="'+esc((a.login||"")+" : "+(a.password||""))+'" style="display:block;font-size:12px;color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(a.login||"")
+    // логин — в поле фиксированной ширины (14 знаков моноширинного шрифта: самый длинный
+    // телефон с «+»): двоеточие и пароль встают одной вертикалью во всех строках, а не
+    // сразу за логином разной длины. Длиннее (почта) — просто сдвигает своё двоеточие.
+    ? '<span class="mono" title="'+esc((a.login||"")+" : "+(a.password||""))+'" style="display:block;font-size:12px;color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'
+      +'<span style="display:inline-block;min-width:14ch">'+esc(a.login||"")+'</span>'
       +'<span style="color:var(--faint)"> : </span>'+esc(a.password||"")+'</span>'
     : '<span style="color:var(--faint)">—</span>';
   // прокси показываем сразу: из БД → иначе из кэша (найденный на профиле ранее)
