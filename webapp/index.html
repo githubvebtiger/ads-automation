@@ -52,12 +52,6 @@
   .tag { display:inline-block; padding:0 6px; border:1px solid var(--line); border-radius:var(--r-input);
     background:#ececef; color:var(--sub); font-size:11px; line-height:17px; white-space:nowrap; }
   .tag.warn { border-color:#ecc98a; background:#fdf3e3; color:#a86a12; }
-  .fchip { display:inline-flex; align-items:stretch; max-width:100%; min-width:0; border:1px solid var(--line);
-    border-radius:var(--r-input); overflow:hidden; font-size:11px; line-height:17px; white-space:nowrap; vertical-align:middle; }
-  .fchip > span { padding:0 6px; min-width:0; overflow:hidden; text-overflow:ellipsis; color:var(--sub); }
-  .fchip > .own { flex:0 1 auto; max-width:90px; background:#ececef; color:var(--muted); border-right:1px solid var(--line); }
-  .fldtxt { min-width:0; max-width:100%; }
-  .fchip.warn { border-color:#ecc98a; } .fchip.warn > .own { border-right-color:#ecc98a; } .fchip.warn > span:last-child { color:#a86a12; }
   .avatar { border-radius:50%; background:var(--accent-bg); color:var(--text); font-weight:700;
             display:flex; align-items:center; justify-content:center; flex:none; }
   .lnk { color:var(--accent); cursor:pointer; } .lnk:hover { text-decoration:underline; }
@@ -529,13 +523,7 @@ function drawDetBody(p,tickets){
   loadDetStatus(vis, box);
 }
 // подпись папки под именем: 🗂 Имя папки (имя впереди). guess=true — жёлтым «проверить»
-// «[Мисти] Дарси 6» — владелец и папка: чип в две части, чтобы они читались отдельно
-function fldChip(name, guess){
-  // владелец и папка — непустые (без пробелов по краям); иначе — обычная подпись
-  const m=/^\s*\[\s*([^\]]*\S)\s*\]\s*(\S.*?)\s*$/.exec(String(name||""));
-  if(!m) return '<span style="color:'+(guess?"#a86a12":"var(--muted)")+'">🗂 '+esc(name)+(guess?' · проверить':'')+'</span>';
-  return '<span class="fchip'+(guess?" warn":"")+'" title="'+esc(name)+'"><span class="own">'+esc(m[1])+'</span>'+
-    '<span>🗂 '+esc(m[2])+(guess?' · проверить':'')+'</span></span>'; }
+function fldChip(name, guess){ return '<span style="color:'+(guess?"#a86a12":"var(--muted)")+'">🗂 '+esc(name)+(guess?' · проверить':'')+'</span>'; }
 // одинаковая иконка-кнопка второстепенного действия строки (name уже экранирован)
 function iconAct(name, act, glyph, title, danger, disabled){ return '<button class="btn sm'+(danger&&!disabled?" dgr":"")+'"'+(disabled?' disabled':' data-act="'+act+'" data-name="'+name+'"')+' title="'+title+'" style="width:30px;height:30px;flex:none;padding:0;display:inline-flex;align-items:center;justify-content:center;font-size:14px;line-height:1;color:var(--faint)'+(disabled?';opacity:.4;cursor:default':'')+'">'+glyph+'</button>'; }
 // Сколько места нужно кнопкам строки данного вида (замерено на 1440):
@@ -913,7 +901,7 @@ async function loadDetStatus(rows,box,attempt,gen){
     // Главная — папка, где профиль реально лежит в антике: назначение из панели переносит
     // профиль сразу и с проверкой, а в базе могло остаться старое название (профиль
     // переложили / папку переименовали в антике). Фоновая сверка обновит базу.
-    else if(st.folder&&tgt&&tgt!==st.folder) s=fldChip(st.folder)+' <span style="color:var(--faint)" title="Профиль лежит в этой папке антика, а в панели записана другая. Если нужна та — назначьте папку ещё раз">· в панели</span> '+fldChip(tgt,guess);
+    else if(st.folder&&tgt&&tgt!==st.folder) s=fldChip(st.folder)+' <span style="color:var(--faint)" title="Профиль лежит в этой папке антика, а в панели записана другая. Если нужна та — назначьте папку ещё раз">· в панели «'+esc(tgt)+'»</span>';
     else if(st.folder) s=fldChip(st.folder);
     else s='<span style="color:#a86a12">⚠ локальный профиль</span>'+(tgt?' → '+fldChip(tgt,guess):"");
     txt.innerHTML=s;
