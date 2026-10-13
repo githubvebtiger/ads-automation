@@ -639,7 +639,9 @@ function detRow(a, actw){
   const fassign=(b==="ready")?''
     :'<span class="lnk fassign" data-assign="'+esc(a.name)+'" style="font-size:11px">'+fLabel+'</span>';
   return '<div class="drow" style="display:grid;'+detGrid(actw)+';gap:14px;align-items:start;padding:14px 24px;border-bottom:1px solid var(--line2)">'+
-    '<div style="min-width:0;display:flex;gap:10px;align-items:flex-start">'+selbox+'<div style="min-width:0">'+
+    // flex:1 — блок имени во всю ширину колонки: значок ⧉ встаёт у её правого края
+    // одной линией во всех строках, а не сразу за именем разной длины
+    '<div style="min-width:0;display:flex;gap:10px;align-items:flex-start">'+selbox+'<div style="flex:1;min-width:0">'+
       '<div style="display:flex;align-items:center;gap:6px;min-width:0"><span class="lnk" data-log="'+esc(a.name)+'" title="Открыть лог аккаунта" style="flex:1 1 auto;min-width:0;font-size:13px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer">'+esc(a.name)+'</span>'+
         '<button class="npcopy" data-nm="'+nm+'" title="Скопировать имя + прокси" style="flex:none;border:none;background:transparent;cursor:pointer;color:var(--faint);font-size:13px;line-height:1;padding:2px">⧉</button></div>'+
       '<div data-fld="'+esc(a.name)+'" style="font-size:11px;margin-top:2px;display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span class="fldtxt" style="color:var(--faint)">'+fldtxt+'</span>'+fassign+'</div></div></div>'+
