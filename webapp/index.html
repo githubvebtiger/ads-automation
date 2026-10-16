@@ -953,10 +953,18 @@ async function openFolderPicker(names){
   o.querySelectorAll(".fpick").forEach(el=>{ el.onmouseenter=()=>el.style.background="var(--soft)"; el.onmouseleave=()=>el.style.background="";
     el.onclick=async()=>{ const g=el.dataset.f; el.style.opacity=".5";
       try{ const r=await api("/api/profiles/assign_folder",{method:"POST",body:JSON.stringify({names:targets,group:g})});
-        const ok=(r.assigned||[]).length, bad=r.failed||[];
-        // папка записана всем; «не удалось» — профиль в антике не переехал (сбой антика),
-        // он переедет при пересоздании — говорим прямо, а не «готово»
-        toast(ok?("В папку «"+g+"»: "+ok+(bad.length?(" · в антике не перенесли: "+bad.slice(0,5).join(", ")+(bad.length>5?" и ещё "+(bad.length-5):"")+" — назначьте ещё раз"):"")):"Не удалось назначить", bad.length?9000:0); o.remove(); ASEL.clear(); refresh(); }catch(e){ toast(e.message); el.style.opacity="1"; } }; });
+        const ok=(r.assigned||[]).length, bad=r.failed||[], why=r.reasons||{}, unl=r.unlocked||[];
+        // папка записана всем; «не перенесли» — профиль в антике не переехал: говорим,
+        // почему и что делать. Снятый замок тоже называем — если в профиле кто-то
+        // работал, он должен об этом узнать.
+        const WHY={started:"открыт сейчас — назначьте, когда закроется", locked:"залочен (открыт у кого-то) — закройте профиль или снимите замок в антике",
+          antik:"антик не ответил — назначьте ещё раз", error:"антик отклонил перенос — назначьте ещё раз",
+          not_moved:"антик не перенёс — назначьте ещё раз"};
+        const groups={}; bad.forEach(n=>{ const k=why[n]||"error"; (groups[k]=groups[k]||[]).push(n); });
+        const lst=a=>a.slice(0,4).join(", ")+(a.length>4?" и ещё "+(a.length-4):"");
+        const parts=Object.keys(groups).map(k=>lst(groups[k])+" — "+(WHY[k]||WHY.error));
+        const msg=ok?("В папку «"+g+"»: "+ok+(unl.length?(" · снят замок: "+lst(unl)):"")+(parts.length?(" · не перенесли: "+parts.join("; ")):"")):"Не удалось назначить";
+        toast(msg, (bad.length||unl.length)?10000:0); o.remove(); ASEL.clear(); refresh(); }catch(e){ toast(e.message); el.style.opacity="1"; } }; });
   document.body.appendChild(o);
 }
 function parseCred(s){ s=(s||"").trim(); if(!s) return null; let login,password;

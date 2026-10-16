@@ -2187,3 +2187,66 @@ def test_assign_folder_marks_unmoved_choice(client, monkeypatch):
                 headers=_hdr({"id": 555}))
     with db.connect() as c:
         assert db.folder_move_pending(c, "3.2.1 Александр") is True
+
+
+
+def test_move_to_group_unlocks_locked_profile(monkeypatch):
+    """С прода: профиль Locked (открыт у кого-то или неправильно закрыт) антик не
+    переносит — снимаем замок, как бот перед каждым входом, и переносим."""
+    profiles = [{"id": "P1", "name": "3.4.3 А", "cloud_id": "c", "cloud_group": "[Рилликс] 4", "status": "Locked"}]
+    ev = []
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: profiles)
+    monkeypatch.setattr(undetectable, "unlock_profile", lambda pid: ev.append(("unlock", pid)))
+
+    def upd(pid, cfg):
+        ev.append(("update", pid))
+        profiles[0]["cloud_group"] = cfg["group"]
+    monkeypatch.setattr(undetectable, "update_profile", upd)
+    reasons, unlocked = {}, []
+    assert undetectable.move_to_group(["3.4.3 А"], "[Гоблин] Демвос 4", reasons, unlocked,
+                                      allow_unlock=True) == []
+    assert ev == [("unlock", "P1"), ("update", "P1")] and unlocked == ["3.4.3 А"]
+
+
+def test_move_to_group_does_not_unlock_without_permission_or_by_similar_name(monkeypatch):
+    """Автоподстановка/скрипты замок не снимают; и не по «похожему» имени."""
+    profiles = [{"id": "P1", "name": "3.4.3 А", "cloud_id": "c", "cloud_group": "Y", "status": "Locked"}]
+    calls = []
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: profiles)
+    monkeypatch.setattr(undetectable, "unlock_profile", lambda pid: calls.append("unlock"))
+    monkeypatch.setattr(undetectable, "update_profile", lambda pid, cfg: calls.append("update"))
+    r = {}
+    assert undetectable.move_to_group(["3.4.3 А"], "X", r) == ["3.4.3 А"] and r == {"3.4.3 А": "locked"}
+    r = {}
+    assert undetectable.move_to_group(["3.4.3 А 2"], "X", r, allow_unlock=True) == ["3.4.3 А 2"]
+    assert calls == [] and r == {"3.4.3 А 2": "locked"}
+
+
+def test_move_to_group_never_unlocks_profile_open_here(monkeypatch):
+    """Открытый на сервере (вход бота): замок не снимаем, перенос пробуем; не вышел —
+    причина «открыт сейчас»."""
+    profiles = [{"id": "P1", "name": "А", "cloud_id": "c", "cloud_group": "Y", "status": "Started"}]
+    calls = []
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: profiles)
+    monkeypatch.setattr(undetectable, "unlock_profile", lambda pid: calls.append("unlock"))
+    monkeypatch.setattr(undetectable, "update_profile", lambda pid, cfg: calls.append("update"))
+    reasons = {}
+    assert undetectable.move_to_group(["А"], "X", reasons, allow_unlock=True) == ["А"]
+    assert calls == ["update"] and reasons == {"А": "started"}
+
+
+def test_assign_folder_reports_reasons_and_unlocked(client, monkeypatch):
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+    profiles = [{"id": "P1", "name": "3.4.3 А", "cloud_id": "c", "cloud_group": "Y", "status": "Locked"},
+                {"id": "P2", "name": "3.4.4 Б", "cloud_id": "c2", "cloud_group": "Y", "status": "Started"}]
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: profiles)
+    monkeypatch.setattr(undetectable, "unlock_profile", lambda pid: None)
+    monkeypatch.setattr(undetectable, "update_profile",
+                        lambda pid, cfg: profiles[0].__setitem__("cloud_group", cfg["group"]))
+    monkeypatch.setattr(undetectable, "update_profile",
+                        lambda pid, cfg: pid == "P1" and profiles[0].__setitem__("cloud_group", cfg["group"]))
+    r = client.post("/api/profiles/assign_folder", json={"names": ["3.4.3 А", "3.4.4 Б"], "group": "X"},
+                    headers=_hdr({"id": 555})).json()
+    assert r["unlocked"] == ["3.4.3 А"]
+    assert r["failed"] == ["3.4.4 Б"] and r["reasons"] == {"3.4.4 Б": "started"}

@@ -388,9 +388,21 @@ MOVE_VERIFY_TRIES = int(os.environ.get("UNDETECTABLE_MOVE_VERIFY_TRIES", "3"))
 MOVE_VERIFY_PAUSE = float(os.environ.get("UNDETECTABLE_MOVE_VERIFY_PAUSE", "1.5"))
 
 
-def move_to_group(names, group: str) -> list[str]:
+def move_to_group(names, group: str, reasons: dict | None = None,
+                  unlocked: list | None = None, allow_unlock: bool = False) -> list[str]:
     """Переносит профили (по именам) в облачную группу антика и ПРОВЕРЯЕТ результат.
     Возвращает имена, чей профиль в группе так и не оказался (или антик не ответил).
+    reasons (если передан) заполняется причинами: 'antik' (антик не ответил),
+    'started' (профиль открыт на этом сервере и не переехал), 'locked' (залочен, замок
+    не сняли), 'error' (антик отклонил перенос), 'not_moved' (ответил «успешно», но
+    профиль остался в старой папке). unlocked — имена, с которых сняли замок.
+
+    * залоченный облачный профиль (status Locked: открыт у кого-то или неправильно
+      закрыт) антик не переносит. allow_unlock=True (ТОЛЬКО ручное назначение папки
+      оператором — он видит, у кого снят замок) — снимаем замок, как бот перед каждым
+      входом, и только у профиля, найденного по ТОЧНОМУ имени: «похожее» имя могло бы
+      снять замок с чужого профиля. Без allow_unlock — 'locked', замок не трогаем;
+    * открытый ЗДЕСЬ (Started — вход бота) — замок не трогаем, перенос пробуем;
 
     * облачный профиль (есть cloud_id/cloud_group) — через /profile/update {group}:
       /profile/tocloud уже облачный профиль в другую группу НЕ переносит, хотя отвечает
@@ -398,25 +410,60 @@ def move_to_group(names, group: str) -> list[str]:
     * локальный — /profile/tocloud с группой;
     * уже в нужной группе — не трогаем; профиля нет — не ошибка (применится при создании).
     Ответу «успешно» не верим: перечитываем /list, пока профиль не окажется в группе."""
-    names = list(names)
+    names = list(dict.fromkeys(names))               # без повторов: один перенос на имя
+    why = reasons if reasons is not None else {}
     try:
-        find = profile_finder(list_profiles())       # один /list на пачку
+        profiles = list_profiles()                   # один /list на пачку
     except Exception:
+        for n in names:
+            why[n] = "antik"
         return names                                 # антик не ответил — не перенесли
-    pending, failed = {}, []
+    find = profile_finder(profiles)
+    exact = {norm_name(p.get("name")) for p in profiles if isinstance(p, dict)}
+    pending, failed, seen = {}, [], set()
     for n in names:
         p = find(n)
         if not p or _folder_of(p) == group:
             continue
         pid = str(p.get("id"))
-        try:
-            if p.get("cloud_id") or p.get("cloud_group"):
-                update_profile(pid, {"group": group})
-            else:
-                to_cloud([pid], group=group)
-            pending[n] = pid
-        except Exception:
+        if pid in seen:                              # два имени → один профиль: переносим раз
+            continue
+        seen.add(pid)
+        status = str(p.get("status") or "").lower()
+        if status == "locked":
+            if not allow_unlock or norm_name(n) not in exact:
+                failed.append(n)
+                why[n] = "locked"
+                continue
+            try:
+                unlock_profile(pid)
+            except Exception:
+                failed.append(n)
+                why[n] = "locked"
+                continue
+            if unlocked is not None:
+                unlocked.append(n)
+        cloud = bool(p.get("cloud_id") or p.get("cloud_group"))
+        err = None
+        for attempt in range(3 if status == "locked" else 1):
+            try:
+                if cloud:
+                    update_profile(pid, {"group": group})
+                else:
+                    to_cloud([pid], group=group)
+                err = None
+                break
+            except Exception as exc:                 # замок снимается не мгновенно — ждём
+                err = exc
+                if "lock" not in str(exc).lower():
+                    break
+                time.sleep(1.5)
+        if err is not None:
             failed.append(n)
+            why[n] = "locked" if "lock" in str(err).lower() else ("started" if status == "started" else "error")
+            continue
+        pending[n] = (pid, status)
+    checked = False                                  # удалось ли хоть раз перечитать /list
     for _ in range(max(0, MOVE_VERIFY_TRIES)):
         if not pending:
             break
@@ -426,7 +473,10 @@ def move_to_group(names, group: str) -> list[str]:
             now = {str(p.get("id")): p for p in list_profiles() if isinstance(p, dict)}
         except Exception:
             continue
-        pending = {n: pid for n, pid in pending.items() if _folder_of(now.get(pid) or {}) != group}
+        checked = True
+        pending = {n: v for n, v in pending.items() if _folder_of(now.get(v[0]) or {}) != group}
+    for n, (pid, status) in pending.items():
+        why[n] = ("antik" if not checked else "started" if status == "started" else "not_moved")
     return failed + sorted(pending)
 
 

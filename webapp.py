@@ -1269,24 +1269,35 @@ def api_assign_folder(body: FolderBody, u: dict = Depends(require("admin", "issu
             db.set_folder(conn, n, group)                  # выбор папки — в БД всегда
             db.log_event(conn, n, "folder", "папка: " + group)
             assigned.append(n)
-    failed = _move_to_folder(assigned, group)              # затем сеть — уже без транзакции
+    reasons, unlocked = {}, []
+    failed = _move_to_folder(assigned, group, reasons, unlocked,   # сеть — уже без транзакции
+                             allow_unlock=True)
     if failed:
         # выбор записан, а профиль в антике не переехал: помечаем, чтобы сверка папок его
         # не откатила и пересоздание положило профиль в выбранную папку
         with db.connect() as conn:
             for n in failed:
                 db.log_event(conn, n, "folder", f"{db.FOLDER_UNMOVED}: {group}")
-    return {"assigned": assigned, "failed": failed, "group": group}
+    if unlocked:
+        with db.connect() as conn:
+            for n in unlocked:
+                db.log_event(conn, n, "note", "снят замок профиля (Locked) для переноса в папку")
+    return {"assigned": assigned, "failed": failed, "group": group,
+            "reasons": {n: reasons.get(n, "error") for n in failed}, "unlocked": unlocked}
 
 
-def _move_to_folder(names, group: str) -> list[str]:
+def _move_to_folder(names, group: str, reasons: dict | None = None,
+                    unlocked: list | None = None, allow_unlock: bool = False) -> list[str]:
     """Переносит живые профили в облачную папку (группу антика) с проверкой — см.
-    undetectable.move_to_group. Вызывать ТОЛЬКО вне `with db.connect()`: сетевой вызов
-    внутри транзакции держит блокировку записи. Возвращает имена, чей профиль не
-    переехал (папка в БД записана и применится при пересоздании профиля)."""
+    undetectable.move_to_group (allow_unlock — залоченные, сняв замок: только ручное
+    назначение, где оператор видит, у кого снят замок). Вызывать ТОЛЬКО вне
+    `with db.connect()`: сетевой вызов внутри транзакции держит блокировку записи.
+    Возвращает имена, чей профиль не переехал (папка в БД записана и применится при
+    пересоздании профиля); reasons/unlocked — причины и с кого сняли замок."""
     if not names:
         return []
-    return undetectable.move_to_group(names, group)
+    return undetectable.move_to_group(names, group, reasons=reasons, unlocked=unlocked,
+                                      allow_unlock=allow_unlock)
 
 
 def _set_profile_proxy_quietly(name: str, proxy: str, ptype: str) -> None:
