@@ -82,7 +82,9 @@ def test_create_sets_cloud_id_and_clears_action(conn):
     assert created["proxy"] == "http://1.2.3.4:11223:u:pw"   # прокси с типом
     # логин/пароль сохранены в сам профиль (accounts) — человек увидит их при открытии
     assert created["accounts"] == [{"website": sp.SAVED_SITE, "username": "+1", "password": "p"}]
-    assert cloud_calls == [(["PID"], "GroupX")]              # отправлен в заданную группу
+    # создан СРАЗУ облачным в заданной группе — без отдельного «в облако»
+    assert created["type"] == "cloud" and created["group"] == "GroupX"
+    assert cloud_calls == []
 
 
 def test_create_sets_screen_from_whitelist(conn):
@@ -187,13 +189,13 @@ def test_create_recreate_sends_new_profile_to_cloud_group(conn):
         find_by_name=lambda name: [{"id": "OLD", "status": "Available"}],
         get_info=lambda pid: {},
         delete_by_name=lambda name, confirm=False: None,
-        create_profile=lambda cfg: "NEW",
+        create_profile=lambda cfg: cloud_calls.append((cfg.get("type"), cfg.get("group"))) or "NEW",
         to_cloud=lambda ids, group=None: cloud_calls.append((ids, group)),
         get_profile=lambda pid: {"cloud_id": "CID-NEW"},
         stop_profile=lambda pid: None,
     )
     assert res[0]["result"] == "created"
-    assert cloud_calls == [(["NEW"], "Default Group")]       # в облако ушёл НОВЫЙ профиль
+    assert cloud_calls == [("cloud", "Default Group")]       # НОВЫЙ профиль сразу в облаке
     assert db.get_account(conn, "vk-1")["cloud_id"] == "CID-NEW"
 
 
@@ -224,7 +226,7 @@ def test_create_uses_chosen_folder_over_default(conn):
     sp.process_actions(
         conn, apply=True, now="T2", cloud_group="Default Group",
         find_by_name=lambda name: [],                        # профиля нет — создаём
-        create_profile=lambda cfg: "PID",
+        create_profile=lambda cfg: cloud_calls.append(cfg.get("group")) or "PID",
         to_cloud=lambda ids, group=None: cloud_calls.append(group),
         get_profile=lambda pid: {"cloud_id": "CID"},
     )
@@ -245,7 +247,7 @@ def test_replace_keeps_old_profile_folder_over_stale_panel_folder(conn):
         get_info=lambda pid: {"proxy": "http://1.2.3.4:8080", "cloud_group": "Старая Папка"},
         delete_by_name=lambda name, confirm=False: None,
         stop_profile=lambda pid: None,
-        create_profile=lambda cfg: "NEW",
+        create_profile=lambda cfg: cloud_calls.append(cfg.get("group")) or "NEW",
         to_cloud=lambda ids, group=None: cloud_calls.append(group),
         get_profile=lambda pid: {"cloud_id": "CID"},
     )
@@ -262,7 +264,7 @@ def test_replace_uses_panel_folder_when_old_profile_is_local(conn):
         get_info=lambda pid: {"proxy": "http://1.2.3.4:8080", "cloud_group": ""},
         delete_by_name=lambda name, confirm=False: None,
         stop_profile=lambda pid: None,
-        create_profile=lambda cfg: "NEW",
+        create_profile=lambda cfg: cloud_calls.append(cfg.get("group")) or "NEW",
         to_cloud=lambda ids, group=None: cloud_calls.append(group),
         get_profile=lambda pid: {"cloud_id": "CID"},
     )
@@ -366,7 +368,8 @@ def test_replace_reuses_old_profile_proxy_when_db_empty(conn):
         to_cloud=lambda ids, group=None: seq.append(("cloud", group)),
         get_profile=lambda pid: {"cloud_id": "CID-2"},
     )
-    assert seq == ["del", "create", ("cloud", "GroupA")]      # та же группа, что у старого
+    assert seq == ["del", "create"]                           # сразу в облаке, без tocloud
+    assert created["group"] == "GroupA"                       # та же группа, что у старого
     assert res[0]["result"] == "replaced"
     assert created["proxy"] == "http://9.9.9.9:11223:pu:pp"   # прокси сохранён со старого
     assert db.get_account(conn, "vk-1")["cloud_id"] == "CID-2"
@@ -557,8 +560,208 @@ def test_replace_uses_panel_folder_when_its_move_failed(conn):
         get_info=lambda pid: {"proxy": "http://1.2.3.4:8080", "cloud_group": "Старая Папка"},
         delete_by_name=lambda name, confirm=False: None,
         stop_profile=lambda pid: None,
-        create_profile=lambda cfg: "NEW",
+        create_profile=lambda cfg: cloud_calls.append(cfg.get("group")) or "NEW",
         to_cloud=lambda ids, group=None: cloud_calls.append(group),
         get_profile=lambda pid: {"cloud_id": "CID"},
     )
     assert cloud_calls == ["Новая Папка"]
+
+
+
+# --- создание сразу облачным: откат и защита от дубля ------------------------------
+
+def _run_create(conn, create_profile, find_by_name=lambda name: [], get_profile=None,
+                update_profile=None):
+    db.upsert_account(conn, acc("vk-1", action="create"), now="T1")
+    cloud_calls = []
+    sp.process_actions(
+        conn, apply=True, now="T2", cloud_group="GroupX",
+        find_by_name=find_by_name,
+        create_profile=create_profile,
+        to_cloud=lambda ids, group=None: cloud_calls.append((ids, group)),
+        get_profile=get_profile or (lambda pid: {"cloud_id": "CID"}),
+        update_profile=update_profile or (lambda pid, cfg: None),
+        delete_by_name=lambda name, confirm=False: None,
+        stop_profile=lambda pid: None,
+        get_info=lambda pid: {},
+    )
+    return cloud_calls
+
+
+def test_cloud_create_refused_falls_back_to_local_then_tocloud(conn):
+    """Антик отказал облачному созданию (нет такой папки и т.п.) — профиль всё равно
+    создаётся: локальный, затем «в облако», как раньше."""
+    calls = []
+
+    def create(cfg):
+        calls.append(cfg.get("type"))
+        if cfg.get("type") == "cloud":
+            raise sp.undetectable.UndetectableError("Unknown group")
+        return "LOCAL"
+    cloud_calls = _run_create(conn, create, get_profile=lambda pid: {"id": pid, "name": "vk-1"})
+    assert calls == ["cloud", None]
+    assert cloud_calls == [(["LOCAL"], "GroupX")]
+    assert db.get_account(conn, "vk-1")["profile_id"] == "LOCAL"
+
+
+def test_cloud_create_error_after_creating_reuses_profile_not_duplicate(conn):
+    """Облачное создание вернуло ошибку, но профиль уже появился — берём его, а не
+    создаём второй с тем же именем."""
+    calls = []
+    found = []
+
+    def create(cfg):
+        calls.append(cfg.get("type"))
+        found.append({"id": "HALF", "name": "vk-1"})
+        raise sp.undetectable.UndetectableError("cloud timeout")
+    _run_create(conn, create, find_by_name=lambda name: list(found))
+    assert calls == ["cloud"]                                # второго create не было
+    assert db.get_account(conn, "vk-1")["profile_id"] == "HALF"
+
+
+def test_cloud_created_in_wrong_group_is_moved_by_update(conn):
+    """Создан облачным, но антик положил не в ту папку — переносим update {group}
+    (tocloud облачный профиль в другую группу не переносит)."""
+    moves = []
+    cloud_calls = _run_create(
+        conn, lambda cfg: "PID",
+        get_profile=lambda pid: {"cloud_id": "CID", "cloud_group": "Default"},
+        update_profile=lambda pid, cfg: moves.append((pid, cfg)))
+    assert moves == [("PID", {"group": "GroupX"})] and cloud_calls == []
+
+
+
+def test_cloud_create_fallback_never_reuses_old_profile(conn):
+    """Удаление старого профиля не прошло, облачное создание упало — старый профиль
+    (с сессией прежнего аккаунта) НЕ подхватываем, создаём новый."""
+    calls = []
+
+    def create(cfg):
+        calls.append(cfg.get("type"))
+        if cfg.get("type") == "cloud":
+            raise sp.undetectable.UndetectableError("cloud timeout")
+        return "FRESH"
+    _run_create(conn, create, find_by_name=lambda name: [{"id": "OLD", "status": "Available"}],
+                get_profile=lambda pid: {})
+    assert calls == ["cloud", None]
+    assert db.get_account(conn, "vk-1")["profile_id"] == "FRESH"
+
+
+
+def test_cloud_create_ignored_by_old_antik_still_sent_to_cloud(conn):
+    """Старый антик не понял type/group и создал ЛОКАЛЬНЫЙ профиль — всё равно
+    отправляем его в облако в нужную папку."""
+    cloud_calls = _run_create(conn, lambda cfg: "PID", get_profile=lambda pid: {"id": pid, "name": "vk-1"})
+    assert cloud_calls == [(["PID"], "GroupX")]
+
+
+def test_reused_half_created_profile_gets_config_again(conn):
+    """Подхватили профиль после сбоя облачного создания — прокси, логин и куки задаём
+    заново: могли не примениться."""
+    found, fixes = [], []
+
+    def create(cfg):
+        found.append({"id": "HALF", "name": "vk-1"})
+        raise sp.undetectable.UndetectableError("cloud timeout")
+    _run_create(conn, create, find_by_name=lambda name: list(found),
+                update_profile=lambda pid, cfg: fixes.append((pid, sorted(cfg))))
+    assert ("HALF", ["accounts", "proxy"]) in fixes
+
+
+def test_replace_without_cloud_id_clears_old_one(conn):
+    """Новый профиль ещё без cloud_id — старый (от удалённого профиля) в базе не держим."""
+    db.upsert_account(conn, acc("vk-1", action="replace"), now="T1")
+    db.set_cloud_id(conn, "vk-1", "CID-OLD", now="T1")
+    sp.process_actions(
+        conn, apply=True, now="T2", cloud_group="G",
+        find_by_name=lambda name: [{"id": "OLD"}],
+        get_info=lambda pid: {"cloud_group": "G"},
+        delete_by_name=lambda name, confirm=False: None,
+        stop_profile=lambda pid: None,
+        create_profile=lambda cfg: "NEW",
+        to_cloud=lambda ids, group=None: None,
+        get_profile=lambda pid: {},
+        update_profile=lambda pid, cfg: None,
+    )
+    assert db.get_account(conn, "vk-1")["cloud_id"] is None
+    assert db.get_account(conn, "vk-1")["profile_id"] == "NEW"
+
+
+def test_failed_recreate_leaves_no_ids_of_deleted_profile(conn):
+    """Старый профиль удалён, новый создать не вышло — в строке нет id удалённого."""
+    db.upsert_account(conn, acc("vk-1", action="replace"), now="T1")
+    db.set_cloud_id(conn, "vk-1", "CID-OLD", now="T1")
+    db.set_profile_id(conn, "vk-1", "OLD", now="T1")
+
+    def down(cfg):
+        raise sp.undetectable.UndetectableTransportError("refused", not_sent=True)
+    sp.process_actions(
+        conn, apply=True, now="T2", cloud_group="G",
+        find_by_name=lambda name: [{"id": "OLD"}],
+        get_info=lambda pid: {"cloud_group": "G"},
+        delete_by_name=lambda name, confirm=False: None,
+        stop_profile=lambda pid: None,
+        create_profile=down,
+        to_cloud=lambda ids, group=None: None,
+        get_profile=lambda pid: {},
+        update_profile=lambda pid, cfg: None,
+    )
+    a = db.get_account(conn, "vk-1")
+    assert a["cloud_id"] is None and a["profile_id"] is None and a["action"] == "replace"
+
+
+
+def test_cloud_profile_in_right_folder_is_not_moved_again(conn):
+    moves, cloud_calls = [], None
+    cloud_calls = _run_create(conn, lambda cfg: "PID",
+                              get_profile=lambda pid: {"cloud_id": "CID", "cloud_group": "GroupX"},
+                              update_profile=lambda pid, cfg: moves.append(cfg))
+    assert moves == [] and cloud_calls == []
+
+
+def test_local_profile_with_empty_cloud_group_is_sent_to_cloud(conn):
+    """Пустое поле папки не делает профиль облачным."""
+    cloud_calls = _run_create(conn, lambda cfg: "PID",
+                              get_profile=lambda pid: {"cloud_group": ""})
+    assert cloud_calls == [(["PID"], "GroupX")]
+
+
+def test_reused_profile_whose_config_fails_is_not_marked_done(conn):
+    """Полусозданному профилю не удалось заново задать прокси — действие не выполнено,
+    следующий проход пересоздаст профиль (а не пустит вход без прокси)."""
+    found = []
+
+    def create(cfg):
+        found.append({"id": "HALF", "name": "vk-1"})
+        raise sp.undetectable.UndetectableTransportError("read timed out")
+
+    def bad_update(pid, cfg):
+        raise sp.undetectable.UndetectableError("boom")
+    _run_create(conn, create, find_by_name=lambda name: list(found), update_profile=bad_update)
+    assert db.get_account(conn, "vk-1")["action"] == "create"
+
+
+
+def test_cloud_create_not_sent_does_not_wait(conn, monkeypatch):
+    """Антик не запущен (запрос не дошёл) — профиля точно нет: одна проверка, без пауз."""
+    looks = []
+
+    def create(cfg):
+        if cfg.get("type") == "cloud":
+            raise sp.undetectable.UndetectableTransportError("refused", not_sent=True)
+        return "LOCAL"
+    _run_create(conn, create, find_by_name=lambda name: looks.append(1) or [],
+                get_profile=lambda pid: {"id": pid, "name": "vk-1"})
+    assert len(looks) == 3      # поиск старого + удаление + ОДНА проверка после отказа
+
+
+def test_cloud_created_profile_waits_for_cloud_fields_before_tocloud(conn):
+    """Создан облачным, но в первом /list облачные поля ещё пустые — не шлём «в облако»
+    сразу, ждём; появились — ничего лишнего не делаем."""
+    reads = iter([{"id": "PID", "cloud_id": "", "cloud_group": ""},
+                  {"id": "PID", "cloud_id": "CID", "cloud_group": "GroupX"}])
+    cloud_calls = _run_create(conn, lambda cfg: "PID",
+                              get_profile=lambda pid: next(reads, {"id": "PID", "cloud_id": "CID",
+                                                                    "cloud_group": "GroupX"}))
+    assert cloud_calls == []
+    assert db.get_account(conn, "vk-1")["cloud_id"] == "CID"

@@ -381,3 +381,26 @@ def test_cdp_endpoint_prefers_debug_port():
 
 def test_cdp_endpoint_falls_back_to_ws():
     assert u.cdp_endpoint({"websocket_link": "ws://x/y"}) == "ws://x/y"
+
+
+
+def test_transport_error_not_sent_only_when_connection_refused(monkeypatch):
+    """«Запрос не дошёл» — только отказ соединения; обрыв после отправки — мог выполниться."""
+    import requests as rq
+
+    def boom(exc):
+        def f(*a, **k):
+            raise exc
+        return f
+    monkeypatch.setattr(u.requests, "request", boom(rq.ConnectionError("NewConnectionError: [WinError 10061] refused")))
+    with pytest.raises(u.UndetectableTransportError) as e:
+        u._request("POST", "/profile/create", {})
+    assert e.value.not_sent is True
+    monkeypatch.setattr(u.requests, "request", boom(rq.ConnectionError("('Connection aborted.', RemoteDisconnected())")))
+    with pytest.raises(u.UndetectableTransportError) as e:
+        u._request("POST", "/profile/create", {})
+    assert e.value.not_sent is False
+    monkeypatch.setattr(u.requests, "request", boom(rq.ReadTimeout("read timed out")))
+    with pytest.raises(u.UndetectableTransportError) as e:
+        u._request("POST", "/profile/create", {})
+    assert e.value.not_sent is False

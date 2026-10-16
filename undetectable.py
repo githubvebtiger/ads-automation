@@ -56,15 +56,21 @@ def _request(method: str, path: str, body: dict | None = None,
     try:
         resp = requests.request(method, url, json=body, params=params, timeout=timeout or TIMEOUT)
     except requests.RequestException as exc:
-        raise UndetectableError(
+        # не дошёл до антика ТОЛЬКО при отказе соединения или таймауте ПОДКЛЮЧЕНИЯ.
+        # Таймаут чтения и обрыв после отправки («Connection aborted», RemoteDisconnected)
+        # — запрос ушёл, антик мог его выполнить.
+        text = repr(exc)
+        not_sent = (isinstance(exc, requests.ConnectTimeout)
+                    or "NewConnectionError" in text or "refused" in text.lower())
+        raise UndetectableTransportError(
             f"Не удалось обратиться к Undetectable по {url}. "
-            f"Запущена ли программа и верный ли порт? Причина: {exc}"
+            f"Запущена ли программа и верный ли порт? Причина: {exc}", not_sent=not_sent
         ) from exc
 
     try:
         payload = resp.json()
     except ValueError as exc:
-        raise UndetectableError(f"Ответ {url} не является JSON: {resp.text[:200]}") from exc
+        raise UndetectableTransportError(f"Ответ {url} не является JSON: {resp.text[:200]}") from exc
 
     # API кладёт смысловой статус в поле "status"; ошибки приходят с status != "success".
     if str(payload.get("status")).lower() not in ("success", "ok"):
@@ -224,6 +230,15 @@ def find_profiles_by_folder(folder: str) -> list[dict]:
 # профиль (в /profile/create такого поля нет) — только открыть вкладку при запуске
 # через параметр start-pages. Пусто = не открывать (поведение по умолчанию антика).
 START_PAGES = os.environ.get("VK_START_URL", "https://vk.ru/")
+
+
+class UndetectableTransportError(UndetectableError):
+    """Сбой связи с Local API (таймаут, обрыв, не-JSON ответ). not_sent=True — запрос
+    до антика не дошёл (соединение отклонено: антик не запущен) — действие точно не
+    выполнено; иначе антик мог его выполнить, не успев ответить."""
+    def __init__(self, msg: str, not_sent: bool = False):
+        super().__init__(msg)
+        self.not_sent = not_sent
 
 
 class ProfileLockedError(UndetectableError):

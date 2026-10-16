@@ -16,6 +16,7 @@
 import os
 import random
 import sys
+import time
 
 import db
 import sheets
@@ -79,9 +80,13 @@ def _save_pid(conn, name: str, pid: str, now) -> None:
 def _do_create(acc, create_profile, to_cloud, get_profile, proxy_type,
                proxy_override: str | None = None,
                cloud_group: str | None = None,
-               on_created=None) -> tuple[str | None, str | None]:
-    """Создаёт профиль с прокси; если задана cloud_group — отправляет в неё.
-    Возвращает (profile_id, cloud_id).
+               on_created=None, update_profile=None,
+               find_by_name=None, old_ids=()) -> tuple[str | None, str | None]:
+    """Создаёт профиль с прокси; если задана cloud_group — СРАЗУ облачным в этой папке
+    (/profile/create {type: cloud, group}), а не локальным с последующим «в облако»:
+    так профиль ни секунды не локальный и не остаётся им, если второй шаг сорвался.
+    Антик отказал облачному созданию (нет такой папки и т.п.) — прежний путь: локальный
+    профиль, затем tocloud. Возвращает (profile_id, cloud_id).
 
     proxy_override (строка type://host:port:login:pass) важнее поля БД —
     при replace сохраняет прокси старого профиля. Без cloud_group в облако НЕ
@@ -115,7 +120,38 @@ def _do_create(acc, create_profile, to_cloud, get_profile, proxy_type,
     parsed = db.cookies_to_inject(acc)
     if parsed:
         config["cookies"] = parsed
-    pid = create_profile(config)
+    pid, reused, created_cloud = None, False, False
+    if cloud_group:
+        try:
+            pid = create_profile({**config, "type": "cloud", "group": cloud_group})
+            created_cloud = True
+        except Exception as exc:
+            print(f"   ⚠ {acc['name']}: облачное создание не прошло ({exc}) — создаю локальный")
+            # Ошибка могла прийти, когда профиль уже создан (таймаут ответа, 502, сбой
+            # выгрузки) — антик дозавершает создание и после ответа. Не плодим дубль:
+            # несколько раз с паузой смотрим, не появился ли он. Запрос не дошёл до антика
+            # (not_sent: антик не запущен) — профиля точно нет, ждать нечего. Только НОВЫЙ:
+            # старый профиль (old_ids), если его удаление не прошло, не подхватываем.
+            # Ждать имеет смысл только при сбое СВЯЗИ, когда запрос ушёл (таймаут ответа,
+            # обрыв): антик уже не уложился в таймаут — даём ему ~25 с. Явный отказ API
+            # («нет такой группы») или «антик не запущен» — профиля нет: одна проверка.
+            transient = (isinstance(exc, undetectable.UndetectableTransportError)
+                         and not exc.not_sent)
+            skip = {str(i) for i in old_ids}
+            for attempt in range(5 if transient else 1):
+                if attempt and undetectable.MOVE_VERIFY_PAUSE:
+                    time.sleep(undetectable.MOVE_VERIFY_PAUSE * 2)
+                try:
+                    hit = [h for h in (find_by_name or (lambda n: []))(acc["name"])
+                           if str(h.get("id")) not in skip]
+                except Exception:
+                    hit = []
+                if hit:
+                    # создавался облачным — ждём его облачных полей, а не шлём «в облако»
+                    pid, reused, created_cloud = str(hit[0].get("id")), True, True
+                    break
+    if pid is None:
+        pid = create_profile(config)
     if pid and on_created:
         try:
             # Коллбэк обязан ЗАКОММИТИТЬ запись: дальше идут облачные вызовы, а
@@ -124,19 +160,70 @@ def _do_create(acc, create_profile, to_cloud, get_profile, proxy_type,
             on_created(str(pid))     # зафиксировать profile_id немедленно (crash-safe)
         except Exception:
             pass
-    # Профиль уже создан. Облако и чтение cloud_id — best-effort: их сбой НЕ должен
-    # пробрасываться выше, иначе action не очистится и следующий прогон удалит+пересоздаст
-    # только что созданный профиль (бесконечный цикл при replace).
-    if cloud_group:
+    upd = update_profile or undetectable.update_profile
+    if reused:
+        # «полусозданный» профиль: прокси/логин/куки могли не примениться — задаём заново.
+        # Не вышло — действие НЕ считаем выполненным (исключение наверх): следующий проход
+        # пересоздаст профиль, а не пустит вход без прокси (реальный IP сервера).
+        fix = {k: config[k] for k in ("proxy", "accounts", "cookies") if k in config}
+        if fix:
+            upd(pid, fix)
+    # Дальше облако и cloud_id — best-effort: их сбой НЕ должен пробрасываться выше,
+    # иначе action не очистится и следующий прогон удалит+пересоздаст только что
+    # созданный профиль (бесконечный цикл при replace).
+    def read_info():
         try:
-            to_cloud([pid], group=cloud_group)
+            return get_profile(pid) or {}
         except Exception:
-            pass
-    try:
-        return pid, (get_profile(pid) or {}).get("cloud_id")
-    except Exception:
-        return pid, None
+            return {}
 
+    # Один цикл: читаем профиль (до 3 раз с паузой) и по нему решаем, нужен ли перенос.
+    # Созданный облачным, но ещё без облачных полей (выгрузка идёт) — ждём следующего
+    # чтения, а не шлём «в облако»; поля так и не появились — страхуемся tocloud (старый
+    # антик мог не понять type). Локальный (откат) — сразу «в облако». Облачный не в той
+    # папке — update {group}: tocloud облачный в другую группу не переносит.
+    info, decided = {}, not cloud_group
+    for attempt in range(3 if cloud_group else 1):
+        if attempt and undetectable.MOVE_VERIFY_PAUSE:
+            time.sleep(undetectable.MOVE_VERIFY_PAUSE)
+        info = read_info()
+        if not info:
+            continue
+        if not decided:
+            if info.get("cloud_group"):
+                # облачный и папка уже известна — переносим, только если не та
+                if undetectable._folder_of(info) != cloud_group:
+                    try:
+                        upd(pid, {"group": cloud_group})
+                    except Exception:
+                        pass
+                decided = True
+            elif info.get("cloud_id") and not created_cloud:
+                # облачный (тоcloud отката прошёл), папка ещё не заполнена — проверим позже
+                pass
+            elif not created_cloud and not info.get("cloud_id"):
+                try:
+                    to_cloud([pid], group=cloud_group)
+                except Exception:
+                    pass
+                decided = True
+                continue                       # перечитаем — за cloud_id
+        if decided and info.get("cloud_id"):
+            break
+    if not decided:
+        if not info.get("cloud_id"):
+            # облачные поля так и не появились (старый антик не понял type) — страхуемся
+            try:
+                to_cloud([pid], group=cloud_group)
+            except Exception:
+                pass
+        info = read_info() or info
+    elif cloud_group and not info.get("cloud_id"):
+        # tocloud отправили на последнем чтении — перечитываем за cloud_id
+        if undetectable.MOVE_VERIFY_PAUSE:
+            time.sleep(undetectable.MOVE_VERIFY_PAUSE)
+        info = read_info() or info
+    return pid, info.get("cloud_id")
 
 def _do_delete(acc, find_by_name, stop_profile, delete_by_name,
                ignore_missing=False, delete_by_id=None) -> bool:
@@ -193,6 +280,7 @@ def process_actions(conn, *, apply: bool = False, now=None,
                     delete_by_name=undetectable.delete_profile_by_name,
                     to_cloud=undetectable.to_cloud,
                     get_profile=undetectable.get_profile,
+                    update_profile=undetectable.update_profile,
                     find_by_name=undetectable.find_profiles_by_name,
                     stop_profile=undetectable.stop_profile,
                     get_info=undetectable.get_profile_info,
@@ -236,13 +324,19 @@ def process_actions(conn, *, apply: bool = False, now=None,
                         proxy_override = info.get("proxy") or None
                 _do_delete(acc, find_by_name, stop_profile, delete_by_name,
                            ignore_missing=True, delete_by_id=delete_by_id)
+                # id удалённого профиля не держим: прервётся создание — строка честно «без профиля»
+                db.set_cloud_id(conn, name, None, now)
+                db.set_profile_id(conn, name, None, now)
                 pid, cid = _do_create(
                     acc, create_profile, to_cloud, get_profile, proxy_type,
                     proxy_override=proxy_override, cloud_group=group,
-                    on_created=lambda p: _save_pid(conn, name, p, now))
+                    on_created=lambda p: _save_pid(conn, name, p, now),
+                    update_profile=update_profile, find_by_name=find_by_name,
+                    old_ids=[m.get("id") for m in matches or []])
                 res = "replaced" + ("" if cid else "_no_cloud_id")
-                if cid:
-                    db.set_cloud_id(conn, name, cid, now)
+                # нет cloud_id — стираем старый: он от удалённого профиля и сбивал бы
+                # сопоставление по cloud_id (сверка осколков, папок)
+                db.set_cloud_id(conn, name, cid or None, now)
                 _set_status_unless_paused(conn, name, res, now)
                 db.reset_attempts(conn, name, now)   # новые креды → бюджет ретраев заново
                 db.clear_action(conn, name, now)
@@ -266,13 +360,17 @@ def process_actions(conn, *, apply: bool = False, now=None,
                         proxy_override = info.get("proxy") or None
                 _do_delete(acc, find_by_name, stop_profile, delete_by_name,
                            ignore_missing=True, delete_by_id=delete_by_id)
+                # id удалённого профиля не держим: прервётся создание — строка честно «без профиля»
+                db.set_cloud_id(conn, name, None, now)
+                db.set_profile_id(conn, name, None, now)
                 pid, cid = _do_create(
                     acc, create_profile, to_cloud, get_profile, proxy_type,
                     proxy_override=proxy_override, cloud_group=group,
-                    on_created=lambda p: _save_pid(conn, name, p, now))  # _save_pid пишет profile_id
+                    on_created=lambda p: _save_pid(conn, name, p, now),
+                    update_profile=update_profile, find_by_name=find_by_name,
+                    old_ids=[m.get("id") for m in matches or []])  # _save_pid пишет profile_id
                 res = "created" + ("" if cid else "_no_cloud_id")
-                if cid:
-                    db.set_cloud_id(conn, name, cid, now)
+                db.set_cloud_id(conn, name, cid or None, now)   # без cloud_id — старый не держим
                 _set_status_unless_paused(conn, name, res, now)
                 db.reset_attempts(conn, name, now)
                 db.clear_action(conn, name, now)
