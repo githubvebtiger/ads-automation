@@ -123,6 +123,17 @@ NOTIFY_INTERVAL = int(os.environ.get("VK_NOTIFY_INTERVAL", "20"))        # ра�
 ORPHAN_INTERVAL = int(os.environ.get("VK_ORPHAN_INTERVAL", "21600"))     # сверка осколков (профиль удалён в антике), 6ч (0=выкл)
 DUP_INTERVAL = int(os.environ.get("VK_DUP_INTERVAL", "21600"))           # сверка дублей логинов, 6ч (0=выкл)
 NOTIFY_KEEP_DAYS = int(os.environ.get("VK_NOTIFY_KEEP_DAYS", "14"))      # сколько дней держим отправленные
+# Уборка диска (housekeeping.run) раз в сутки и проверка места раз в час: место на VPS
+# кончалось дважды — база переставала открываться, у сотрудников пропадал доступ.
+HOUSEKEEP_INTERVAL = int(os.environ.get("VK_HOUSEKEEP_INTERVAL", "86400"))   # 0=выкл
+DISK_CHECK_INTERVAL = int(os.environ.get("VK_DISK_CHECK_INTERVAL", "3600"))  # 0=выкл
+DISK_ALERT_GB = float(os.environ.get("VK_DISK_ALERT_GB", "15"))
+DISK_ALERT_EVERY_SEC = 12 * 3600               # пинг о месте — не чаще раза в 12 часов
+DISK_ALERT_KEY = "disk_alert_at"
+HOUSEKEEP_LOW_DISK_EVERY_SEC = 6 * 3600        # полная уборка «по нехватке» — не чаще
+_DISK_STATE = {"alert_at": 0.0, "housekeep_at": 0.0,   # запасная память: база при полном диске не пишет
+               "running": False}                        # уборка идёт или ждёт блокировку
+_BG_TASKS: set = set()      # сильные ссылки на фоновые задачи: loop держит их лишь слабо
 # Публичный HTTPS-адрес Mini App (из Cloudflare Tunnel). Пусто = веб-интерфейс выключен.
 WEBAPP_URL = os.environ.get("VK_WEBAPP_URL", "").strip()
 # Адрес ТЕСТОВОЙ копии сайта (второй uvicorn на другом порту за тем же Caddy).
@@ -2112,6 +2123,104 @@ def _dup_scan():
     return dups, {k: v for k, v in dups.items() if set(v) - set(prev.get(k) or [])}
 
 
+async def _housekeep(context, reason: str) -> dict | None:
+    """Уборка диска (housekeeping.run) — под _worker_lock: во время волны входа профиль
+    открыт, его папку трогать нельзя. Одна за раз: флаг ставим ДО ожидания блокировки."""
+    import housekeeping
+    import undetectable
+    import time as _time
+    if _DISK_STATE["running"]:
+        return None
+    _DISK_STATE["running"] = True
+    _DISK_STATE["housekeep_at"] = _time.time()   # и при сбое — не повторять каждый час
+    try:
+        # Папки удалённых профилей бот только считает (delete_orphans=False): при неполном
+        # ответе антика за ними могут быть живые профили с куками — удаляет человек.
+        async with _worker_lock:
+            res = await asyncio.to_thread(
+                housekeeping.run, housekeeping.PROFILES_DIR,
+                Path(__file__).parent / "logs", undetectable.list_profiles)
+    except Exception:
+        log.exception("уборка диска (%s): ошибка", reason)
+        return None
+    finally:
+        _DISK_STATE["running"] = False
+    log.info("уборка диска (%s): скриншотов %d (%.1f ГБ), профилей почищено %d (%.1f ГБ)",
+             reason, res["logs"], res["logs_bytes"] / 1e9, res["slimmed"], res["slim_bytes"] / 1e9)
+    for note in res.get("notes") or []:
+        log.warning("уборка диска: %s", note)
+    return res
+
+
+async def _job_housekeep(context):
+    await _housekeep(context, "по расписанию")
+
+
+def _disk_free_gb() -> float:
+    """Свободно на диске бота и на диске профилей антика — меньшее из двух."""
+    import housekeeping
+    paths = [str(Path(__file__).parent)]
+    if os.path.isdir(housekeeping.PROFILES_DIR):
+        paths.append(housekeeping.PROFILES_DIR)
+    return min(housekeeping.free_gb(p) for p in paths)
+
+
+def _disk_alert_due(now: float) -> bool:
+    """Пора ли пинговать о месте (не чаще раза в 12 ч). Отметка — в базе и в памяти:
+    при полном диске база может не писать, а пинг каждый час — спам."""
+    if now - _DISK_STATE["alert_at"] < DISK_ALERT_EVERY_SEC:
+        return False
+    try:
+        with db.connect() as conn:
+            last = float(db.get_setting(conn, DISK_ALERT_KEY, "0") or 0)
+            if now - last < DISK_ALERT_EVERY_SEC:
+                _DISK_STATE["alert_at"] = last   # помним НАСТОЯЩЕЕ время прошлого пинга
+                return False
+            db.set_setting(conn, DISK_ALERT_KEY, str(now), by="disk-check")
+    except Exception:
+        pass                                   # база могла не открыться — решает память
+    _DISK_STATE["alert_at"] = now
+    return True
+
+
+async def _job_disk(context):
+    """Раз в час — сколько свободно. Меньше DISK_ALERT_GB: сразу (без блокировки входов)
+    чистим старые скриншоты, полная уборка — не чаще раза в 6 ч (она ждёт конца волны
+    входа), и, если места всё равно мало, пинг админам (не чаще раза в 12 ч) — чтобы
+    узнать до того, как кончится место и встанет база."""
+    import housekeeping
+    import time as _time
+    try:
+        free = await asyncio.to_thread(_disk_free_gb)
+    except Exception:
+        log.exception("проверка места на диске: ошибка")
+        return
+    if free >= DISK_ALERT_GB:
+        return
+    log.warning("мало места на диске: %.1f ГБ — чищу", free)
+    try:
+        await asyncio.to_thread(housekeeping.prune_logs, Path(__file__).parent / "logs")
+    except Exception:
+        log.exception("уборка скриншотов: ошибка")
+    # Полная уборка ждёт конца волны входа (блокировка) — запускаем ФОНОМ, чтобы проверка
+    # места и пинг не висели за ней часами.
+    if (not _DISK_STATE["running"]
+            and _time.time() - _DISK_STATE["housekeep_at"] >= HOUSEKEEP_LOW_DISK_EVERY_SEC):
+        task = asyncio.create_task(_housekeep(context, "мало места"))
+        _BG_TASKS.add(task)
+        task.add_done_callback(_BG_TASKS.discard)
+    try:
+        free = await asyncio.to_thread(_disk_free_gb)
+    except Exception:
+        return
+    if free >= DISK_ALERT_GB or not await asyncio.to_thread(_disk_alert_due, _time.time()):
+        return
+    await _notify(context, _admin_all(),
+                  f"💾 На сервере мало места: свободно {free:.1f} ГБ (порог {DISK_ALERT_GB:.0f} ГБ), "
+                  "старые скриншоты удалены, полная уборка запущена. Когда место кончится, база перестанет открываться и у "
+                  "сотрудников пропадёт доступ. Нужно расширить диск или удалить лишнее.")
+
+
 async def _job_orphan(context):
     """Периодическая сверка осколков: профиль удалён в антике, а строка в БД осталась.
     Ничего не удаляем автоматически: помечаем (список в настройках) и пингуем админа
@@ -2242,6 +2351,10 @@ def main() -> None:
             app.job_queue.run_repeating(_job_orphan, interval=ORPHAN_INTERVAL, first=120)
         if DUP_INTERVAL > 0:
             app.job_queue.run_repeating(_job_dups, interval=DUP_INTERVAL, first=150)
+        if HOUSEKEEP_INTERVAL > 0:
+            app.job_queue.run_repeating(_job_housekeep, interval=HOUSEKEEP_INTERVAL, first=3600)
+        if DISK_CHECK_INTERVAL > 0:
+            app.job_queue.run_repeating(_job_disk, interval=DISK_CHECK_INTERVAL, first=300)
         try:
             with db.connect() as conn:
                 sched = login_schedule.load(conn)

@@ -995,3 +995,63 @@ def test_orphan_scan_threshold_ignores_deleted_rows(monkeypatch, tmp_path):
     monkeypatch.setattr(undetectable, "list_profiles",
                         lambda **k: [{"id": f"p{i}", "name": f"live{i}"} for i in range(20)])
     assert bot._orphan_scan() is None              # 20 из 40 живых — подозрительно, не метим
+
+
+
+def test_disk_alert_after_cleanup_not_more_than_twice_a_day(monkeypatch, tmp_path):
+    """Мало места и уборка не помогла — пинг админам; повторно — не чаще раза в 12 ч."""
+    import housekeeping
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db", raising=False)
+    monkeypatch.setattr(housekeeping, "free_gb", lambda path: 3.0)
+    monkeypatch.setattr(housekeeping, "prune_logs", lambda *a, **k: (0, 0))   # не трогаем настоящие logs/
+    runs, sent = [], []
+
+    async def fake_housekeep(context, reason):
+        runs.append(reason)
+        return {}
+
+    async def fake_notify(context, ids, text):
+        sent.append(text)
+    monkeypatch.setattr(bot, "_housekeep", fake_housekeep)
+    monkeypatch.setattr(bot, "_notify", fake_notify)
+    monkeypatch.setattr(bot, "_admin_all", lambda: {1})
+    monkeypatch.setitem(bot._DISK_STATE, "alert_at", 0.0)
+    monkeypatch.setitem(bot._DISK_STATE, "housekeep_at", 0.0)
+    asyncio.run(bot._job_disk(None))
+    asyncio.run(bot._job_disk(None))
+    assert runs == ["мало места", "мало места"]          # фейк не отмечает время уборки
+    assert len(sent) == 1 and "3.0 ГБ" in sent[0]        # пинг — один
+
+
+def test_disk_alert_survives_broken_database(monkeypatch, tmp_path):
+    """Диск полон, база не пишет — пинг всё равно не чаще раза в 12 ч (память)."""
+    import housekeeping
+    monkeypatch.setattr(housekeeping, "free_gb", lambda path: 0.5)
+    monkeypatch.setattr(housekeeping, "prune_logs", lambda *a, **k: (0, 0))
+    monkeypatch.setitem(bot._DISK_STATE, "alert_at", 0.0)
+    monkeypatch.setitem(bot._DISK_STATE, "housekeep_at", 10 ** 12)   # уборку не запускаем
+    sent = []
+
+    async def fake_notify(context, ids, text):
+        sent.append(text)
+
+    def broken():
+        raise RuntimeError("database or disk is full")
+    monkeypatch.setattr(bot, "_notify", fake_notify)
+    monkeypatch.setattr(bot, "_admin_all", lambda: {1})
+    monkeypatch.setattr(db, "connect", lambda *a, **k: broken())
+    asyncio.run(bot._job_disk(None))
+    asyncio.run(bot._job_disk(None))
+    assert len(sent) == 1
+
+
+def test_disk_ok_does_nothing(monkeypatch):
+    import housekeeping
+    monkeypatch.setattr(housekeeping, "free_gb", lambda path: 70.0)
+    called = []
+
+    async def fake_housekeep(context, reason):
+        called.append(reason)
+    monkeypatch.setattr(bot, "_housekeep", fake_housekeep)
+    asyncio.run(bot._job_disk(None))
+    assert called == []
