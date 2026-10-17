@@ -638,7 +638,10 @@ def _fill_first(page, selectors: list[str], value: str) -> bool:
 
     Поле телефона VK маскируется (само вставляет пробелы) и при посимвольном
     вводе иногда ПЕРЕСТАВЛЯЕТ цифры → 'Invalid request'. Поэтому после набора
-    сверяем цифры в поле с нужными и при несовпадении ставим значение целиком."""
+    сверяем цифры в поле с нужными и при несовпадении вводим заново ВСТАВКОЙ (как из
+    буфера: одно событие ввода, маска разбирает номер целиком). Прямая установка
+    (fill) — последний резерв: маска её не обрабатывает, номер остаётся «сырым»
+    («+947 051 487 81»), и VK не включает «Продолжить»."""
     el = _first_visible(page, selectors)
     if not el:
         return False
@@ -656,12 +659,82 @@ def _fill_first(page, selectors: list[str], value: str) -> bool:
     except Exception:
         got = None
     if got is not None and _digits(got) != _digits(value):
-        try:
-            el.fill("")
-            el.fill(value)      # прямая установка — маска не успевает переставить
-        except Exception:
-            pass
+        if not _paste_into(page, el, value):
+            try:
+                el.fill("")
+                el.fill(value)  # последний резерв — прямая установка
+            except Exception:
+                pass
     return True
+
+
+def _clear_field(el) -> str:
+    """Очищает поле (Ctrl+A, Backspace); возвращает, что в нём осталось — маска может
+    держать фиксированный «+» или код страны."""
+    try:
+        el.focus()
+    except Exception:
+        pass
+    el.press("Control+A")
+    el.press("Backspace")
+    try:
+        return el.input_value() or ""
+    except Exception:
+        return ""
+
+
+def _paste_into(page, el, value: str) -> bool:
+    """Очищает поле и вводит value одним событием ввода (keyboard.insert_text — как
+    вставка): маска разбирает номер целиком. Префикс, который маска оставила в поле
+    («+»), не дублируем. Возвращает True, если цифры в поле совпали с нужными."""
+    try:
+        left = _clear_field(el)
+        rest = value[len(left):] if left and value.startswith(left) else value
+        page.keyboard.insert_text(rest)
+        _pause(page, 200, 500)
+        return _digits(el.input_value()) == _digits(value)
+    except Exception:
+        return False
+
+
+def _retype_slowly(page, el, value: str) -> None:
+    """Последняя попытка: медленный посимвольный набор — маска успевает обработать
+    каждую цифру."""
+    try:
+        left = _clear_field(el)
+        rest = value[len(left):] if left and value.startswith(left) else value
+        for ch in rest:
+            el.type(ch, delay=random.randint(250, 400))
+        _pause(page, 300, 600)
+    except Exception:
+        pass
+
+
+# Кнопка отправки формы входа — только она (не «Войти по QR-коду» и т.п.): по ней
+# проверяем, принял ли VK введённое.
+SUBMIT_CHECK_SELECTORS = [
+    'button[type="submit"]',
+    'button:has-text("Продолжить")',
+    'button:has-text("Continue")',
+]
+
+
+def _submit_disabled(page, wait_ms: int = 2000) -> bool:
+    """Кнопка отправки видна и остаётся выключенной (VK не принял введённое). Ждём до
+    wait_ms: VK проверяет номер с задержкой и включает кнопку не сразу."""
+    waited = 0
+    while True:
+        el = _first_visible(page, SUBMIT_CHECK_SELECTORS)
+        if not el:
+            return False
+        try:
+            off = (not el.is_enabled()) or (el.get_attribute("aria-disabled") == "true")
+        except Exception:
+            return False
+        if not off or waited >= wait_ms:
+            return off
+        page.wait_for_timeout(250)
+        waited += 250
 
 
 def _click_first(page, selectors: list[str]) -> bool:
@@ -1333,6 +1406,18 @@ def _ensure_logged_in(context, page, vk_login: str, vk_password: str, tag: str =
         if not _fill_first(page, LOGIN_SELECTORS, vk_login):
             shot("02_no_login_field")
             return VkLoginResult.FAILED
+        # Кнопка не включилась — VK не принял номер (маска оставила его «сырым»):
+        # вводим заново вставкой, иначе клик по выключенной кнопке ничего не делает и
+        # вход падает по таймауту
+        if _submit_disabled(page):
+            shot("02a_submit_disabled")
+            el = _first_visible(page, LOGIN_SELECTORS)
+            if el:
+                _paste_into(page, el, vk_login)
+                if _submit_disabled(page):
+                    _retype_slowly(page, el, vk_login)
+                    if _submit_disabled(page):
+                        shot("02b_submit_still_disabled")   # что именно не принял VK
         _click_first(page, SUBMIT_SELECTORS)
         _pause(page, 1000, 1800)
 

@@ -1323,3 +1323,129 @@ def test_vk_id_start_screen_blocked_is_vk_blocked():
     """VK ID на стартовом экране сообщает о блокировке — vk_blocked, а не failed."""
     page = UrlPage("https://id.vk.ru/auth?app_id=1", body="ваша страница была заблокирована")
     assert v.ensure_logged_in(ctx_anon(), page, LOGIN, PWD) == v.VkLoginResult.BLOCKED
+
+
+
+# --- маска телефона: исправление вставкой, а не прямой установкой ----------------
+
+class _Kbd:
+    def __init__(self, el):
+        self.el = el
+
+    def insert_text(self, text):
+        self.el.value += text                 # вставка: маска разбирает номер целиком
+
+
+class MaskEl:
+    """Поле с маской: посимвольный ввод «перемешивает», вставка — корректна."""
+    def __init__(self, keep=""):
+        self.value, self.fills, self.presses, self.keep = "", [], [], keep
+
+    def is_visible(self):
+        return True
+
+    def is_enabled(self):
+        return True
+
+    def click(self, **k):
+        pass
+
+    def evaluate(self, s):
+        pass
+
+    def fill(self, v):
+        self.fills.append(v)
+        self.value = v
+
+    def press(self, key):
+        self.presses.append(key)
+        if key == "Backspace":
+            self.value = self.keep
+
+    def focus(self):
+        pass
+
+    def type(self, ch, delay=0):
+        self.value = "0" + self.value          # маска переставила цифры
+
+    def input_value(self):
+        return self.value
+
+    def get_attribute(self, name):
+        return None
+
+
+def _mask_page(el):
+    class P(FakePage):
+        def query_selector(self, sel):
+            return el if sel == 'input[name="login"]' else None
+    pg = P(visible={'input[name="login"]'})
+    pg.keyboard = _Kbd(el)
+    return pg
+
+
+def test_scrambled_phone_fixed_by_paste_not_raw_fill():
+    """Цифры перемешались — вводим вставкой (маска форматирует номер, VK включает
+    «Продолжить»), а не прямой установкой (номер «сырой», кнопка выключена)."""
+    el = MaskEl()
+    assert v._fill_first(_mask_page(el), v.LOGIN_SELECTORS, "+94705148781") is True
+    assert el.value == "+94705148781"
+    assert el.fills == [""]                    # только начальная очистка, без fill(value)
+
+
+def test_submit_disabled_detected():
+    class Btn(FakeElement):
+        def is_enabled(self):
+            return False
+
+        def get_attribute(self, name):
+            return None
+    btn = Btn()
+
+    class P(FakePage):
+        def query_selector(self, sel):
+            return btn if sel == 'button[type="submit"]' else None
+    assert v._submit_disabled(P(visible={'button[type="submit"]'})) is True
+
+
+
+def test_paste_does_not_double_prefix_kept_by_mask():
+    """Маска держит «+» после очистки — вставляем остаток, без «++»."""
+    el = MaskEl(keep="+")
+    pg = _mask_page(el)
+    assert v._paste_into(pg, el, "+94705148781") is True
+    assert el.value == "+94705148781"
+
+
+def test_disabled_submit_triggers_reentry_in_login_flow(monkeypatch):
+    """После ввода номера «Продолжить» выключена — номер вводится заново, и только
+    потом жмём кнопку. Цифры набраны верно (проверка цифр молчит), но VK номер не
+    принял — ловит только проверка кнопки."""
+    class RawEl(MaskEl):
+        def type(self, ch, delay=0):
+            self.value += ch                   # цифры верные, но формат «сырой»
+    el = RawEl()
+    calls = []
+
+    class Btn(FakeElement):
+        def is_enabled(self):
+            return el.value == "+94705148781" and calls.count("paste") > 0
+
+        def get_attribute(self, name):
+            return None
+    btn = Btn()
+
+    class P(FakePage):
+        def query_selector(self, sel):
+            if sel == 'input[name="login"]':
+                return el
+            if sel == 'button[type="submit"]':
+                return btn
+            return None
+    pg = P(visible={'input[name="login"]', 'button[type="submit"]'})
+    pg.keyboard = _Kbd(el)
+    real_paste = v._paste_into
+    monkeypatch.setattr(v, "_paste_into", lambda *a: calls.append("paste") or real_paste(*a))
+    monkeypatch.setattr(v, "_wait_for_next_step", lambda p, c: "timeout")
+    v.ensure_logged_in(ctx_anon(), pg, "+94705148781", "pw")
+    assert calls == ["paste"] and btn.clicked             # вставка — из проверки кнопки
