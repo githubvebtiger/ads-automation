@@ -213,6 +213,127 @@ def test_request_with_proxy_sets_account_proxy(client):
     assert acc["request"] == "requested" and acc["proxy_guess"] == 0   # указан явно
 
 
+@pytest.mark.parametrize("proxy,ok", [
+    ("1.2.3.4:8000", True), ("1.2.3.4:8000:u:p", True), ("proxy.example.com:8000:u:p", True),
+    ("1.2.3.4:8000:u:pa:ss", False),      # 5 полей не разберёт решатель капчи
+    ("1.2.3.4:8²", False), ("1.2.3.4:٨٠", False),   # не-ASCII «цифры» порта
+    ("79991234567:Passw0rd", False),      # логин:пароль от VK вместо прокси
+    ("10:30", False), ("1.2.3:8000:u:p", False), ("1.2.3.400:8000", False),
+    ("1.2.3.4:80000", False), ("1.2.3.4:8000:u", False), ("1.2.3.4:8000:u:", False),
+    ("http://1.2.3.4:8000", False)])
+def test_valid_proxy_format(proxy, ok):
+    assert webapp._valid_proxy(proxy) is ok
+
+
+def test_request_with_bad_proxy_is_rejected_whole(client):
+    """Последнее слово с двоеточием, но не прокси (здесь логин:пароль VK) — заявку не
+    принимаем целиком: иначе мусор лёг бы в БД вместо прокси, и профиль при замене
+    создался бы с ним. Сам «прокси» в ответ не повторяем."""
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        c.execute("INSERT INTO accounts(name, proxy) VALUES('1.1.1 Иван', '1.2.3.4:8000:u:p')")
+    r = client.post("/api/request",
+                    json={"names": "1.1.2 Пётр\n1.1.1 Иван 79991234567:Passw0rd",
+                          "reason": "ban_hook"}, headers=_hdr({"id": 777}))
+    assert r.status_code == 400 and "1.1.1 Иван" in r.json()["detail"]
+    assert "Passw0rd" not in r.json()["detail"]
+    with db.connect() as c:
+        assert db.get_account(c, "1.1.1 Иван")["proxy"] == "1.2.3.4:8000:u:p"
+        assert db.get_account(c, "1.1.2 Пётр") is None          # пачка не записана частично
+
+
+def test_request_preview_shows_change_and_shared(client):
+    """Предпросмотр: прокси сменится (было → станет) и такой же уже стоит у других —
+    и в базе, и в самой заявке. Ничего не пишет."""
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        c.execute("INSERT INTO accounts(name, proxy) VALUES('1.1.1 Иван', '1.1.1.1:80:a:b')")
+        c.execute("INSERT INTO accounts(name, proxy) VALUES('1.3.1 Олег', '9.9.9.9:80:x:y')")
+        c.execute("INSERT INTO accounts(name, proxy, status) VALUES('1.5.1 Снят', '9.9.9.9:80:x:y', 'deleted')")
+    r = client.post("/api/request/preview",
+                    json={"names": "1.1.1 Иван 9.9.9.9:80:x:y\n1.7.1 Пётр 9.9.9.9:80:x:y"},
+                    headers=_hdr({"id": 777}))
+    body = r.json()
+    assert body["bad"] == []
+    assert body["changes"] == [{"name": "1.1.1 Иван", "old": "1.1.1.1:80", "new": "9.9.9.9:80",
+                                "same_host": False}]
+    shared = {s["name"]: s for s in body["shared"]}
+    assert shared["1.1.1 Иван"]["with"] == ["1.7.1 Пётр", "1.3.1 Олег"]   # снятый не в счёт
+    assert shared["1.7.1 Пётр"]["with"] == ["1.1.1 Иван", "1.3.1 Олег"]
+    with db.connect() as c:
+        assert db.get_account(c, "1.1.1 Иван")["proxy"] == "1.1.1.1:80:a:b"
+
+
+def test_request_preview_hides_staff_data_from_employee(client):
+    """Сотруднику: прежний прокси не показываем, чужие аккаунты на том же прокси —
+    ни именем, ни счётом; свои (папка с его ником или закреплён за ним) — по имени."""
+    with db.connect() as c:
+        db.set_role(c, "900", "user")
+        db.set_nick(c, "900", "зевс")
+        c.execute("INSERT INTO accounts(name, proxy, folder) VALUES('1.1.1 Иван', '1.1.1.1:80:a:b', '[Декстер] Зевс 1')")
+        c.execute("INSERT INTO accounts(name, proxy, folder) VALUES('1.3.1 Свой', '9.9.9.9:80:x:y', '[Декстер] Зевс 3')")
+        c.execute("INSERT INTO accounts(name, proxy, folder) VALUES('4.4.4 Чужой', '9.9.9.9:80:x:y', 'Дарси 5 пачка')")
+        c.execute("INSERT INTO accounts(name, proxy, folder, requested_chat) "
+                  "VALUES('6.6.6 Закреплён', '9.9.9.9:80:x:y', 'Новые 2', '900')")
+        c.execute("INSERT INTO accounts(name, proxy, folder, requested_chat) "
+                  "VALUES('5.5.5 Чужой', '7.7.7.7:80:s:t', 'Дарси 5 пачка', '111')")
+    body = client.post("/api/request/preview",
+                       json={"names": "1.1.1 Иван 9.9.9.9:80:x:y\n5.5.5 Чужой 7.7.7.7:80:s:t"},
+                       headers=_hdr({"id": 900})).json()
+    # чужую строку не разбираем вовсе — по ответу не угадать чужой прокси
+    assert body["changes"] == [{"name": "1.1.1 Иван", "old": "", "new": "9.9.9.9:80",
+                                "same_host": False}]
+    assert body["shared"] == [{"name": "1.1.1 Иван", "proxy": "9.9.9.9:80",
+                               "with": ["1.3.1 Свой", "6.6.6 Закреплён"]}]
+
+
+def test_set_proxy_skips_bad_format_and_reports_shared(client, monkeypatch):
+    """Неверный формат не сохраняем (bad), правильные из той же пачки — сохраняем;
+    общий прокси — предупреждение с именами, не запрет."""
+    monkeypatch.setattr(undetectable, "resolve_profile_id",
+                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no api")))
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        c.execute("INSERT INTO accounts(name, proxy) VALUES('a', '1.1.1.1:80:a:b')")
+        c.execute("INSERT INTO accounts(name, proxy) VALUES('b', '2.2.2.2:80:a:b')")
+        c.execute("INSERT INTO accounts(name, proxy) VALUES('c', '3.3.3.3:80:a:b')")
+    h = _hdr({"id": 777})
+    r = client.post("/api/profiles/set_proxy", json={"items": [
+        {"name": "a", "proxy": "2.2.2.2:80:u:p"}, {"name": "c", "proxy": "10:30"}]}, headers=h)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["done"] == ["a"] and body["bad"] == ["c"]
+    assert body["shared"] == [{"name": "a", "proxy": "2.2.2.2:80", "with": ["b"]}]
+    with db.connect() as c:
+        assert db.get_account(c, "a")["proxy"] == "2.2.2.2:80:u:p"
+        assert db.get_account(c, "c")["proxy"] == "3.3.3.3:80:a:b"     # мусор не записали
+
+
+def test_set_proxy_swap_is_not_reported_as_shared(client, monkeypatch):
+    """Два аккаунта меняются прокси в одной пачке — после записи общих нет, и
+    предупреждать не о чем (их старые прокси в БД держателями не считаем)."""
+    monkeypatch.setattr(undetectable, "resolve_profile_id",
+                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no api")))
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        c.execute("INSERT INTO accounts(name, proxy) VALUES('a', '1.1.1.1:80:a:b')")
+        c.execute("INSERT INTO accounts(name, proxy) VALUES('b', '2.2.2.2:80:a:b')")
+    r = client.post("/api/profiles/set_proxy", json={"items": [
+        {"name": "a", "proxy": "2.2.2.2:80:a:b"}, {"name": "b", "proxy": "1.1.1.1:80:a:b"}]},
+        headers=_hdr({"id": 777}))
+    assert r.json()["shared"] == []
+
+
+def test_request_preview_marks_same_host_change(client):
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        c.execute("INSERT INTO accounts(name, proxy) VALUES('1.1.1 Иван', '1.1.1.1:80:a:b')")
+    body = client.post("/api/request/preview", json={"names": "1.1.1 Иван 1.1.1.1:80:a:c"},
+                       headers=_hdr({"id": 777})).json()
+    assert body["changes"] == [{"name": "1.1.1 Иван", "old": "1.1.1.1:80", "new": "1.1.1.1:80",
+                                "same_host": True}]
+
+
 def test_request_without_proxy_still_works(client):
     with db.connect() as c:
         db.set_role(c, "777", "issuer")

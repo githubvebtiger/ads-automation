@@ -878,11 +878,21 @@ function wireDetRows(box){
     inp.addEventListener("input",()=>{ clearTimeout(t); t=setTimeout(push,900); });
     inp.addEventListener("blur",()=>{ clearTimeout(t); push(); }); });
   // прокси — автосохранение по расфокусу/паузе (в БД + к живому профилю)
-  box.querySelectorAll(".px").forEach(inp=>{ let t, last=inp.value;
-    const push=()=>{ const v=inp.value.trim(); if(v===last.trim()) return; last=inp.value;
-      if(!v) return; api("/api/profiles/set_proxy",{method:"POST",body:JSON.stringify({items:[{name:inp.dataset.name,proxy:v}]})}).then(()=>toast("Прокси сохранён")).catch(err=>toast(err.message)); };
-    inp.addEventListener("input",()=>{ clearTimeout(t); t=setTimeout(push,900); });
-    inp.addEventListener("blur",()=>{ clearTimeout(t); push(); }); });
+  // Сохраняем по выходу из поля (Enter тоже уводит фокус), не по паузе: прокси не
+  // сохранится недопечатанным, и окно «Проверьте прокси» не выскочит посреди ввода.
+  // «Сохранено» запоминаем только после ответа сервера; inflight — значение в пути
+  // (второй blur его не шлёт), rejected — отклонённое сервером (не шлём его снова,
+  // поле красное, пока его не исправят).
+  box.querySelectorAll(".px").forEach(inp=>{ let last=inp.value, inflight=null, rejected=null;
+    const push=()=>{ const v=inp.value.trim(); if(!v||v===last.trim()||v===inflight||v===rejected) return;
+      inflight=v;
+      api("/api/profiles/set_proxy",{method:"POST",body:JSON.stringify({items:[{name:inp.dataset.name,proxy:v}]})}).then(r=>{
+        if((r.bad||[]).length){ rejected=v; inp.style.color="#b42318";
+          return toast("Неверный формат прокси — нужно ip:порт или ip:порт:логин:пароль"); }
+        last=v; inp.style.color="inherit"; toast("Прокси сохранён"); proxyNoticeModal(r); })
+        .catch(err=>toast(err.message)).finally(()=>{ inflight=null; }); };
+    inp.addEventListener("keydown",e=>{ if(e.key==="Enter") inp.blur(); });
+    inp.addEventListener("blur",push); });
 }
 // подпись под именем: облако · папка / выбранная папка (создастся тут) / нет профиля.
 // rows — массив аккаунтов (нужны name + folder — желаемая папка из БД). Ссылка «в папку…»
@@ -1011,7 +1021,11 @@ function openPaste(box){
     saveDraftsBulk(drafts);
     // прокси уже подставлены в поля выше; refresh() здесь НЕ делаем — он перерисовал бы
     // таблицу и стёр только что вставленные креды (черновик успевает не всегда)
-    if(pxItems.length) api("/api/profiles/set_proxy",{method:"POST",body:JSON.stringify({items:pxItems})}).catch(err=>toast(err.message));
+    if(pxItems.length) api("/api/profiles/set_proxy",{method:"POST",body:JSON.stringify({items:pxItems})}).then(r=>{
+      // неверные подсвечиваем в самих полях — иначе они выглядят сохранёнными
+      (r.bad||[]).forEach(n=>{ const pin=box.querySelector('.px[data-name="'+cssq(n)+'"]'); if(pin) pin.style.color="#b42318"; });
+      if((r.bad||[]).length) toast("Прокси НЕ сохранён (неверный формат) у: "+r.bad.join(", "));
+      proxyNoticeModal(r); }).catch(err=>toast(err.message));
     if(idItems.length) api("/api/vkid",{method:"POST",body:JSON.stringify({items:idItems})}).catch(err=>toast(err.message));
     o.remove(); toast("Заполнено: кредов "+n+(pxItems.length?", прокси "+pxItems.length:"")
       +(idItems.length?", ID "+idItems.length:"")); };
@@ -1060,6 +1074,43 @@ function requestResultModal(r, retry){
       done(); if(retry) retry(unknown); };
   });
 }
+// Предупреждения по прокси: смена уже стоящего (changes) и общий с другими аккаунтами
+// (shared). Общий прокси допустим — это не запрет, а «посмотри, у кого ещё такой».
+// ask=true — с выбором «Исправить / Всё верно» (перед отправкой заявки), иначе просто
+// «Понятно» (прокси уже сохранён). Возвращает Promise<boolean> — продолжать ли.
+function proxyNoticeModal(r, ask){
+  const changes=(r&&r.changes)||[], shared=(r&&r.shared)||[];
+  if(!changes.length&&!shared.length) return Promise.resolve(true);
+  const box=a=>'<div class="mono" style="margin:8px 0 12px;padding:10px 12px;background:var(--soft);border:1px solid var(--line);border-radius:8px;font-size:12.5px;line-height:1.7">'+a.join("<br>")+'</div>';
+  const chg=changes.map(c=>esc(c.name)+": "+(c.same_host?"тот же "+esc(c.new)+", другой логин/пароль"
+    :(c.old?esc(c.old)+" → ":"заменится на ")+esc(c.new)));
+  const shr=shared.map(s=>esc(s.name)+" ("+esc(s.proxy)+"): "+(s.with||[]).map(esc).join(", "));
+  return new Promise(resolve=>{
+    const o=document.createElement("div"); o.className="over";
+    o.innerHTML='<div class="modal" style="width:540px"><div style="padding:22px 24px;overflow-y:auto;min-height:0">'+
+      '<div style="font-size:16.5px;font-weight:700;margin-bottom:6px">Проверьте прокси</div>'+
+      (chg.length?'<div style="font-size:13.5px;font-weight:600;margin-top:10px">Прокси сменится ('+chg.length+'):</div>'+box(chg):"")+
+      (shr.length?'<div style="font-size:13.5px;font-weight:600;margin-top:10px">Такой же прокси уже стоит ('+shr.length+'):</div>'+box(shr):"")+
+      '</div><div style="flex:none;padding:14px 24px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap">'+
+      (ask?'<button class="btn" id="pnBack">Исправить</button><button class="btn pri" id="pnOk">Всё верно, отправить</button>':'<button class="btn pri" id="pnOk">Понятно</button>')+
+      '</div></div>';
+    const done=v=>{ document.removeEventListener("keydown",onKey); o.remove(); resolve(v); };
+    const onKey=e=>{ if(e.key==="Escape") done(!ask); };
+    document.addEventListener("keydown",onKey);
+    o.onclick=e=>{ if(e.target===o) done(!ask); };
+    document.body.appendChild(o);
+    o.querySelector("#pnOk").onclick=()=>done(true);
+    const bk=o.querySelector("#pnBack"); if(bk) bk.onclick=()=>done(false);
+  });
+}
+// Перед отправкой заявки: прокси в неверном формате — стоп; смена/общий прокси —
+// показать и спросить. Возвращает true, если можно отправлять.
+async function confirmRequestProxies(names, target){
+  if(!names.includes(":")) return true;          // ни одного прокси в заявке — проверять нечего
+  const p=await api("/api/request/preview",{method:"POST",body:JSON.stringify({names,target:target||""})});
+  if((p.bad||[]).length){ toast("Прокси в неверном формате у: "+p.bad.join(", ")+". Нужно ip:порт или ip:порт:логин:пароль."); return false; }
+  return proxyNoticeModal(p, true);
+}
 // модалка «Запросить замену» — по умолчанию НА СЕБЯ, с выбором другого заявителя
 function openRequest(person, prefill){
   const ppl=people();
@@ -1085,7 +1136,8 @@ function openRequest(person, prefill){
     if(!names.trim()) return toast("Впишите имена аккаунтов");
     const rr=readReason(o); if(!rr.ok) return toast(rr.need?("Впишите "+rr.need):"Выберите причину замены");
     ev.target.disabled=true;
-    try{ const r=await api("/api/request",{method:"POST",body:JSON.stringify({names,target,reason:rr.reason})}); o.remove();
+    try{ if(!(await confirmRequestProxies(names,target))){ ev.target.disabled=false; return; }
+      const r=await api("/api/request",{method:"POST",body:JSON.stringify({names,target,reason:rr.reason})}); o.remove();
       await requestResultModal(r, nms=>openRequest(person, nms)); refresh(); }catch(e){ toast(e.message); ev.target.disabled=false; } };
   document.body.appendChild(o); const rta=o.querySelector("#rta");
   if(prefill&&prefill.length) rta.value=prefill.join("\n");
@@ -1523,7 +1575,8 @@ function openProxyPaste(names){
     targets.forEach((name,i)=>{ if(lines[i]) items.push({name,proxy:lines[i]}); });
     if(!items.length) return toast("Впишите прокси"); ev.target.disabled=true;
     try{ const r=await api("/api/profiles/set_proxy",{method:"POST",body:JSON.stringify({items})});
-      toast("Прокси назначен: "+(r.done||[]).length+((r.failed||[]).length?", не удалось: "+r.failed.length:"")); o.remove(); ASEL.clear(); refresh(); }catch(e){ toast(e.message); ev.target.disabled=false; } };
+      toast("Прокси назначен: "+(r.done||[]).length+((r.failed||[]).length?", не удалось: "+r.failed.length:"")
+        +((r.bad||[]).length?". Неверный формат у: "+r.bad.join(", "):"")); o.remove(); ASEL.clear(); refresh(); proxyNoticeModal(r); }catch(e){ toast(e.message); ev.target.disabled=false; } };
   document.body.appendChild(o); ta.focus();
 }
 
@@ -2058,7 +2111,8 @@ async function userHome(){
       root.querySelector("#uta").value="";
       userScreen("list"); await drawMyRequests();
       toast("Демо: заявка добавлена только на экран"); ev.target.disabled=false; return; }
-    try{ const r=await api("/api/request",{method:"POST",body:JSON.stringify({names,reason:rr.reason})});
+    try{ if(!(await confirmRequestProxies(names))) return;   // кнопку вернёт finally
+      const r=await api("/api/request",{method:"POST",body:JSON.stringify({names,reason:rr.reason})});
       root.querySelector("#uta").value="";
       await requestResultModal(r, nms=>{ root.querySelector("#uta").value=nms.join("\n"); userScreen("new"); });
       if(USCREEN!=="new") userScreen("list");   // заявка ушла — сразу показываем её в списке

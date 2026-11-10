@@ -363,6 +363,102 @@ def _split_name_proxy(line: str):
     return line, ""
 
 
+_PROXY_HOST = re.compile(r"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$")
+
+
+def _valid_proxy(proxy: str) -> bool:
+    """Прокси в формате, который понимает создание профиля: ip:порт или
+    ip:порт:логин:пароль (хост может быть и доменом). Ровно 2 или 4 поля — как
+    разбирает решатель капчи (captcha_solver.parse_proxy). Без проверки в БД уходил
+    любой токен с двоеточием — «логин:пароль» от VK, «10:30» — и профиль при замене
+    создавался с ним вместо прокси. Схему (http://) не принимаем: её добавляет
+    создание профиля, вышло бы http://http://."""
+    parts = (proxy or "").strip().split(":")
+    if len(parts) not in (2, 4) or not all(parts):
+        return False
+    host, port = parts[0], parts[1]
+    if not _PROXY_HOST.match(host) or not re.fullmatch(r"[0-9]{1,5}", port) or not 0 < int(port) < 65536:
+        return False
+    if host.replace(".", "").isdigit():              # IP — ровно 4 числа до 255
+        octets = host.split(".")
+        return len(octets) == 4 and all(int(o) <= 255 for o in octets)
+    return True
+
+
+def _proxy_key(proxy) -> str:
+    """ip:порт прокси без логина/пароля — по нему узнаём один и тот же прокси."""
+    p = (proxy or "").strip().split("://")[-1]
+    if "@" in p:
+        a, b = p.rsplit("@", 1)
+        p = b if re.match(r"^[\w.-]+:\d+$", b) else a
+    return ":".join(p.split(":")[:2]).lower()
+
+
+def _request_proxies(raw: str):
+    """Прокси из текста заявки: ([(имя, прокси)], [имена с прокси в неверном формате]).
+    Повтор имени не учитываем — как и сама заявка (берёт первую строку)."""
+    pairs, bad, seen = [], [], set()
+    for line in (raw or "").split("\n"):
+        name, proxy = _split_name_proxy(line)
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        if proxy:
+            (pairs.append((name, proxy)) if _valid_proxy(proxy) else bad.append(name))
+    return pairs, bad
+
+
+def _bad_proxy_error(names) -> HTTPException:
+    return HTTPException(
+        status_code=400,
+        detail="Прокси в неверном формате у: " + ", ".join(names)
+               + ". Нужно ip:порт или ip:порт:логин:пароль.")
+
+
+def _proxy_shared(conn, pairs, viewer=None) -> list[dict]:
+    """Кто ещё сидит на тех же прокси (ip:порт), включая совпадения внутри самой
+    пачки. Общий прокси допустим (по схеме один прокси на номер в пачках одной
+    чётности) — это только предупреждение, чтобы человек увидел, у кого такой же.
+    viewer=(chat, ник) — смотрит сотрудник: показываем только его аккаунты (его
+    папка или закреплён за ним), о чужих — ни имён, ни счёта (прокси — данные штата)."""
+    if not pairs:
+        return []
+    batch: dict = {}
+    for n, p in pairs:
+        batch.setdefault(_proxy_key(p), []).append(n)
+    moving = {n for n, _ in pairs}            # их прокси в БД сейчас сменится — не держатели
+    holders: dict = {}
+    for a in conn.execute("SELECT name, proxy, folder, status, action, requested_chat "
+                          "FROM accounts WHERE proxy IS NOT NULL AND proxy != ''"):
+        a = dict(a)
+        k = _proxy_key(a["proxy"])
+        if k in batch and a["name"] not in moving and not db.is_removed(a):
+            if viewer is None or str(a["requested_chat"] or "") == viewer[0] \
+                    or _folder_is_mine(a["folder"], viewer[1]):
+                holders.setdefault(k, []).append(a["name"])
+    out = []
+    for n, p in pairs:
+        k = _proxy_key(p)
+        names = [m for m in batch[k] if m != n] + holders.get(k, [])
+        if names:
+            out.append({"name": n, "proxy": k, "with": names})
+    return out
+
+
+def _proxy_creds(proxy) -> list:
+    """Логин и пароль прокси — в любом из форматов, что понимает _proxy_key."""
+    p = (proxy or "").strip().split("://")[-1]
+    if "@" in p:
+        a, b = p.rsplit("@", 1)
+        return (a if re.match(r"^[\w.-]+:\d+$", b) else b).split(":")
+    return p.split(":")[2:]
+
+
+def _same_proxy(a: str, b: str) -> bool:
+    """Тот же прокси: ip:порт без учёта регистра, логин/пароль — точно."""
+    return _proxy_key(a) == _proxy_key(b) and _proxy_creds(a) == _proxy_creds(b)
+
+
 def _names_of(raw: str) -> list:
     """Имена профилей из текста заявки (без прокси) — для предварительных проверок."""
     out = []
@@ -393,6 +489,9 @@ def api_request(body: RequestBody, u: dict = Depends(require("admin", "issuer", 
     reason = _norm_reason(body.reason)
     if not reason:
         raise HTTPException(status_code=400, detail="Укажите причину замены.")
+    _, bad_proxy = _request_proxies(body.names)
+    if bad_proxy:                                   # до записи: заявка целиком или никак
+        raise _bad_proxy_error(bad_proxy)
     target = (body.target or "").strip()
     if u["role"] == "user":                         # сотрудник — всегда на себя
         target = ""
@@ -446,6 +545,41 @@ def api_request(body: RequestBody, u: dict = Depends(require("admin", "issuer", 
     # да и профиль иногда создаётся позже; просто предупреждаем.
     unknown = sorted(bot._unknown_profiles(names_made)) if names_made else []
     return {"created": created, "foreign": foreign, "unknown": unknown}
+
+
+@app.post("/api/request/preview")
+def api_request_preview(body: RequestBody, u: dict = Depends(require("admin", "issuer", "user"))):
+    """Проверка прокси заявки ДО отправки, ничего не пишет: bad — прокси в неверном
+    формате; changes — у аккаунта уже стоит другой прокси, заявка его заменит
+    (было → станет); shared — такой прокси уже стоит у других аккаунтов.
+    Сотруднику прежний прокси не показываем (прокси — данные штата), в shared — только
+    его аккаунты, а чужие строки заявки (их api_request всё равно пропустит) не
+    разбираем вовсе. «Свой» — по тем же правилам, что в api_request (папка из БД,
+    а если её нет — из живого профиля).
+    same_host — у аккаунта тот же ip:порт, меняются только логин/пароль."""
+    pairs, bad = _request_proxies(body.names)
+    staff = u["role"] in ("admin", "issuer")
+    chat = str(u["chat_id"])
+    live_folders = _live_folders([n for n, _ in pairs]) if pairs and not staff else {}
+    with db.connect() as conn:
+        nick = None if staff else _nick_of(conn, chat)
+        accs = {n: db.get_account(conn, n) or {} for n, _ in pairs}
+        if not staff:
+            def _mine(name):
+                acc = accs[name]
+                owner = str(acc.get("requested_chat") or "")
+                folder = (acc.get("folder") or "").strip() or live_folders.get(name, "")
+                return not owner or owner == chat or _folder_is_mine(folder, nick)
+            pairs = [(n, p) for n, p in pairs if _mine(n)]
+        changes = []
+        for name, proxy in pairs:
+            old = (accs[name].get("proxy") or "").strip()
+            if old and not _same_proxy(old, proxy):
+                changes.append({"name": name, "old": _proxy_key(old) if staff else "",
+                                "new": _proxy_key(proxy),
+                                "same_host": _proxy_key(old) == _proxy_key(proxy)})
+        shared = _proxy_shared(conn, pairs, None if staff else (chat, nick))
+    return {"bad": bad, "changes": changes, "shared": shared}
 
 
 def _no_profile(conn, acc: dict) -> bool:
@@ -1427,21 +1561,28 @@ def api_set_proxy(body: ProxyBody, u: dict = Depends(require("admin", "issuer"))
     БД (применится и при пересоздании). Если профиль не нашли — прокси всё равно
     сохраняем в БД. proxy — строка host:port:login:pass."""
     ptype = os.environ.get("VK_PROXY_TYPE", "http")
-    done, failed, to_apply = [], [], []
+    # Прокси в неверном формате не сохраняем (bad), остальные — да: здесь прокси
+    # назначают построчно, и одна опечатка не должна терять всю вставленную пачку.
+    bad, failed, good = [], [], []
+    for it in body.items:
+        n, p = (it.name or "").strip(), (it.proxy or "").strip()
+        if p and not _valid_proxy(p):
+            bad.append(n or "(без имени)")
+        elif not (n and p):
+            failed.append(n or "(без имени)")
+        else:
+            good.append((n, p))
+    done, to_apply = [], []
     with db.connect() as conn:
-        for it in body.items:
-            name = (it.name or "").strip()
-            proxy = (it.proxy or "").strip()
-            if not (name and proxy):
-                failed.append(name or "(без имени)")
-                continue
+        shared = _proxy_shared(conn, good)
+        for name, proxy in good:
             db.set_proxy(conn, name, proxy)                 # в БД — всегда
             db.log_event(conn, name, "proxy", "назначен прокси")
             done.append(name)
             to_apply.append((name, proxy))
     for name, proxy in to_apply:                            # и к живому профилю — без транзакции
         _set_profile_proxy_quietly(name, proxy, ptype)
-    return {"done": done, "failed": failed}
+    return {"done": done, "failed": failed, "bad": bad, "shared": shared}
 
 
 @app.post("/api/handoff")
