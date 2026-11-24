@@ -56,6 +56,82 @@ def test_slim_profile_keeps_login_data_and_latest_crl(tmp_path):
     assert [v.name for v in (d / "CertificateRevocation").iterdir()] == ["102"]   # свежая осталась
 
 
+def _snapshots(d, kinds=("Session", "Tabs"), n=5, size=100):
+    """Снимки вкладок антика: чем больше номер, тем свежее файл."""
+    out = {}
+    for kind in kinds:
+        out[kind] = [_touch(d / "Default" / "Sessions_Encrypted" / f"{kind}_{1000 + i}", b"s" * size,
+                            age_days=10 - i) for i in range(n)]
+    return out
+
+
+def test_old_session_snapshots_are_pruned_but_two_newest_of_each_kind_stay(tmp_path):
+    d = _profile(tmp_path, "P1", sessions=False)
+    _snapshots(d)
+    default_mtime = (d / "Default").stat().st_mtime
+    freed = hk.prune_session_snapshots(d)
+    assert freed == 600                                         # по 3 старых каждого вида
+    left = sorted(f.name for f in (d / "Default" / "Sessions_Encrypted").iterdir())
+    assert left == ["Session_1003", "Session_1004", "Tabs_1003", "Tabs_1004"]
+    assert (d / "Default").stat().st_mtime == default_mtime    # профиль не выглядит открытым
+    assert hk.prune_session_snapshots(d) == 0                   # повторный прогон ничего не трогает
+
+
+def test_session_snapshots_newest_is_chosen_by_number_in_name_not_by_file_date(tmp_path):
+    """Браузер восстанавливает снимок с наибольшим временем в имени; дата файла после
+    выгрузки профиля из облака может быть любой. Сравниваем числа, а не строки."""
+    d = _profile(tmp_path, "P1", sessions=False)
+    se = d / "Default" / "Sessions_Encrypted"
+    _touch(se / "Session_9", age_days=1)                        # файл свежее всех, но снимок старый
+    _touch(se / "Session_10", age_days=8)
+    _touch(se / "Session_11", age_days=9)
+    hk.prune_session_snapshots(d, keep=1)
+    assert [f.name for f in se.iterdir()] == ["Session_11"]
+
+
+def test_session_snapshots_with_unknown_names_are_left_alone(tmp_path):
+    d = _profile(tmp_path, "P1", sessions=False)
+    se = d / "Default" / "Sessions_Encrypted"
+    _snapshots(d, kinds=("Session",), n=4)
+    odd = [_touch(se / n, age_days=20) for n in ("key", "Session_backup", "123_Session", "Session_12.tmp")]
+    _touch(se / "sub" / "Session_1", age_days=20)               # вложенные папки не разбираем
+    hk.prune_session_snapshots(d)
+    assert all(f.exists() for f in odd) and (se / "sub" / "Session_1").exists()
+    assert sorted(f.name for f in se.iterdir() if f.name.startswith("Session_1")) == [
+        "Session_1002", "Session_1003", "Session_12.tmp"]
+
+
+def test_session_snapshots_keep_at_least_one_and_ignore_missing_dir(tmp_path):
+    d = _profile(tmp_path, "P1", sessions=False)
+    assert hk.prune_session_snapshots(d) == 0                   # папки нет — не падаем
+    _snapshots(d, kinds=("Session",), n=3)
+    hk.prune_session_snapshots(d, keep=0)                       # ноль не стирает всё
+    assert len(list((d / "Default" / "Sessions_Encrypted").iterdir())) == 1
+
+
+def test_slim_profile_prunes_session_snapshots_and_keeps_login_data(tmp_path):
+    d = _profile(tmp_path, "P1")
+    _snapshots(d)
+    hk.slim_profile(d)
+    assert len(list((d / "Default" / "Sessions_Encrypted").iterdir())) == 4
+    assert (d / "Default" / "Cookies").exists()
+    assert (d / "Default" / "Local Storage" / "x.ldb").exists()
+
+
+def test_run_prunes_snapshots_only_in_idle_profiles(tmp_path):
+    root = tmp_path / "profiles"
+    for pid, age in (("IDLE", 5), ("RUN", 5), ("RECENT", 0)):
+        _snapshots(_profile(root, pid, age_days=age, sessions=False))
+        _age(root / pid / "Default", age)
+    for i in range(4):
+        _profile(root, f"L{i}", age_days=5)
+    profiles = [{"id": f"L{i}"} for i in range(4)] + [
+        {"id": "IDLE"}, {"id": "RUN", "status": "Started"}, {"id": "RECENT"}]
+    hk.run(root, tmp_path / "logs", lambda: profiles, sleep=lambda s: None)
+    count = lambda pid: len(list((root / pid / "Default" / "Sessions_Encrypted").iterdir()))
+    assert count("IDLE") == 4 and count("RUN") == 10 and count("RECENT") == 10
+
+
 def test_orphan_dirs_need_two_snapshots_and_age(tmp_path):
     for i in range(10):
         _profile(tmp_path, f"LIVE{i}")

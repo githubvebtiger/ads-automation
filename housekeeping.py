@@ -6,7 +6,10 @@
   * скриншоты и дампы страниц входа в logs/ — нужны только для разбора свежих ошибок;
   * у живых НЕзапущенных профилей — снимки вкладок (Default\\Sessions), кэш шейдеров
     видеокарты и старые версии списков отозванных сертификатов. Куки, Local Storage,
-    IndexedDB и сохранённые пароли НЕ трогаем.
+    IndexedDB и сохранённые пароли НЕ трогаем;
+  * там же — старые снимки вкладок антика (Default\\Sessions_Encrypted): антик их не
+    удаляет, и они росли на ~1,5 ГБ в сутки (41 тыс. файлов на 10 ГБ за месяц). Два
+    самых свежих каждого вида оставляем — вкладки при открытии восстановятся.
 
 Папки профилей, которых в антике уже нет (удалённые/пересозданные), автоматически НЕ
 удаляем: при неполном ответе антика (не дочитал облако, другой workspace) за ними
@@ -17,6 +20,7 @@
 """
 
 import os
+import re
 import shutil
 import time
 from pathlib import Path
@@ -41,6 +45,10 @@ SLIM_RECHECK_EVERY = 25
 # Что внутри профиля можно удалять без вреда для входа (пересоздаётся браузером).
 SLIM_DIRS = ("Default/Sessions", "Default/DawnGraphiteCache", "Default/DawnWebGPUCache",
              "Default/GrShaderCache", "Default/ShaderCache", "GrShaderCache", "ShaderCache")
+# Снимки вкладок антика (Session_<время>, Tabs_<время>): сколько свежих каждого вида оставляем.
+SESSION_SNAPSHOTS_DIR = "Default/Sessions_Encrypted"
+SESSION_SNAPSHOTS_KEEP = 2
+_SNAPSHOT_NAME = re.compile(r"^([A-Za-z]+)_(\d+)$")
 
 
 def free_gb(path: str) -> float:
@@ -149,11 +157,41 @@ def orphan_profile_dirs(root, first_ids: set, second_ids: set, min_age_days: flo
     return out[:ORPHAN_MAX_PER_RUN]
 
 
+def prune_session_snapshots(path, keep: int = SESSION_SNAPSHOTS_KEEP) -> int:
+    """Удаляет старые снимки вкладок антика в Default/Sessions_Encrypted, оставляя keep
+    самых свежих каждого вида (Session_<время>, Tabs_<время>). Свежесть — по числу в
+    имени: по нему же браузер выбирает, какой снимок восстанавливать, а дата файла после
+    выгрузки профиля из облака может не отражать порядок. Файлы с другими именами не
+    трогаем. Возвращает освобождённые байты."""
+    groups: dict[str, list] = {}
+    try:
+        entries = list((Path(path) / SESSION_SNAPSHOTS_DIR).iterdir())
+    except OSError:
+        return 0
+    for f in entries:
+        m = _SNAPSHOT_NAME.match(f.name)
+        try:
+            if m and f.is_file():
+                groups.setdefault(m.group(1), []).append((int(m.group(2)), f.stat().st_size, f))
+        except OSError:
+            pass
+    freed = 0
+    for snaps in groups.values():
+        snaps.sort(key=lambda s: s[0], reverse=True)
+        for _stamp, size, f in snaps[max(keep, 1):]:       # хотя бы один снимок остаётся всегда
+            try:
+                f.unlink()
+                freed += size
+            except OSError:
+                pass                                       # занят браузером — в следующий раз
+    return freed
+
+
 def slim_profile(path) -> int:
     """Чистит у одного профиля снимки вкладок, кэш шейдеров и старые версии списков
     отозванных сертификатов (свежую оставляем). Возвращает освобождённые байты."""
     p = Path(path)
-    freed = 0
+    freed = prune_session_snapshots(p)
     for rel in SLIM_DIRS:
         t = p / rel
         if t.is_dir():
