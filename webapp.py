@@ -15,6 +15,7 @@ import json
 import asyncio
 import os
 import re
+import threading
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse
@@ -802,8 +803,67 @@ def api_accounts(u: dict = Depends(require("admin", "issuer"))):
         accs = db.list_accounts(conn)
         names = db.list_names(conn)
         req = db.latest_requests(conn)
+        synced = db.setting_updated_at(conn, worker.ORPHAN_SETTING_KEY)
     folders = _live_folders([a["name"] for a in accs])  # облачные папки сразу
-    return {"items": [_acc_view(a, names, req, folders) for a in accs]}
+    # antik_at — когда панель последний раз сверялась с антиком (папки, удалённые профили)
+    return {"items": [_acc_view(a, names, req, folders) for a in accs], "antik_at": synced}
+
+
+# Одна сверка за раз: /list большого облака идёт десятки секунд, а нетерпеливые нажатия
+# подряд только заняли бы антик одинаковыми запросами.
+_antik_sync_lock = threading.Lock()
+
+
+class AntikSyncBody(BaseModel):
+    confirm: list[str] = []         # аккаунты без профиля, чьи логины оператор освобождает
+
+
+def _antik_sync_refusal(info: dict) -> str:
+    """Почему сверка по кнопке ничего не изменила — словами для оператора."""
+    reason = info.get("reason")
+    if reason == "suspicious":
+        return (f"Антик не показал профили у {info.get('found')} из {info.get('candidates')} "
+                "аккаунтов. Так бывает, когда он ещё не дочитал облако, поэтому ничего не "
+                "меняем — попробуйте через пару минут. Если профили действительно удалили "
+                "пачкой, снимите эти аккаунты через «🗑 Убрать из очереди» в боте.")
+    if reason == "empty":
+        return "Антик вернул пустой список профилей — сверка отменена."
+    return "Антик не отвечает — сверить не удалось. Попробуйте через минуту."
+
+
+@app.post("/api/antik/sync")
+def api_antik_sync(body: AntikSyncBody | None = None,
+                   u: dict = Depends(require("admin", "issuer"))):
+    """Сверка с антиком по кнопке (сама она идёт раз в несколько часов, bot._orphan_scan):
+    папки в панели ← папки живых профилей, плюс аккаунты, чей профиль в антике удалён.
+    Такой аккаунт перестаёт держать свой логин — без сверки повторная выдача этого логина
+    упиралась в «логин уже занят» до следующего фонового прогона.
+
+    В два шага, чтобы один неполный /list не освободил логины живых аккаунтов: первый
+    вызов только показывает, у кого профиля нет (pending); второй — с confirm=[имена] —
+    отмечает тех из них, кого нет и в новом, свежем /list. Итого два ответа антика и
+    человек, который видел имена. Пустой или подозрительно короткий /list не меняет
+    ничего. О новых отметках админам уходит то же сообщение, что от фоновой сверки."""
+    if not _antik_sync_lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="Сверка уже идёт — подождите.")
+    try:
+        confirm = {n for n in (body.confirm if body else []) if n}
+        admins = bot._admin_all() if confirm else set()    # читает роли — до транзакции сверки
+        info: dict = {}
+        res = bot._orphan_scan(info, only=confirm, notify=admins)
+        if res is None:
+            return {"ok": False, "reason": info.get("reason") or "unavailable",
+                    "message": _antik_sync_refusal(info)}
+        marked, new = res
+        return {"ok": True, "profiles": info.get("profiles") or 0,
+                "moved": [{"name": n, "old": old, "new": cur}
+                          for n, old, cur in info.get("moved") or []],
+                "orphans": sorted(marked),                 # логин не держат (отмечены)
+                "pending": info.get("pending") or [],      # профиля нет, ждут подтверждения
+                "freed": sorted(new),                      # отмечены этим вызовом
+                "antik_at": db._now()}
+    finally:
+        _antik_sync_lock.release()
 
 
 @app.get("/api/account_log")

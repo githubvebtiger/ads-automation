@@ -2048,22 +2048,39 @@ ORPHAN_SUSPICIOUS_FRACTION = worker.ORPHAN_SUSPICIOUS_FRACTION   # один по
 ORPHAN_SETTING_KEY = worker.ORPHAN_SETTING_KEY   # последний список осколков (JSON): дедуп пингов и подтверждение осколков
 
 
-def _orphan_scan():
+def _orphan_scan(info: dict | None = None, only=None, notify=None):
     """Сверяет БД с антиком и находит осколки (профиль удалён, строка осталась).
     Возвращает (все_осколки, новые_осколки) или None, если сверку делать нельзя
     (антик пуст/недоступен или подозрительно много осколков — вероятно неполный /list).
+
+    only — режим кнопки «Сверить с антиком» в панели. Отметка осколка освобождает его
+    логин для выдачи другому аккаунту, а кнопку жмут за секунды до такой выдачи: один
+    неполный /list снял бы защиту от дублей. Поэтому НОВЫЕ осколки по кнопке отмечаются
+    только из only — имён, которые человек увидел и подтвердил (и лишь если их нет и в
+    этом, свежем /list). Остальные найденные уходят в info["pending"] и ждут
+    подтверждения или фоновой сверки. only=None — фоновая сверка: отмечает всех.
+    notify — chat_id админов: сообщение о новых осколках ставится в очередь в той же
+    транзакции, что и отметка (иначе при сбое о них не узнал бы никто — «новыми» они
+    уже не будут).
+    info — подробности для панели: reason — почему сверка не состоялась
+    (unavailable/empty/suspicious; для suspicious ещё found и candidates), profiles —
+    сколько профилей отдал антик, moved — обновлённые папки [(имя, было, стало)].
 
     Сеть (/list) ДО транзакции БД — внутри `with db.connect()` только чтение и одна
     запись настройки, без сетевых вызовов (иначе держали бы единственный слот
     писателя SQLite во время сети и роняли панель)."""
     import undetectable
+    info = {} if info is None else info
     try:
         profiles = undetectable.list_profiles()
     except Exception:
         log.warning("сверка осколков: /list недоступен — пропускаю")
+        info["reason"] = "unavailable"
         return None
     if not profiles:
+        info["reason"] = "empty"
         return None
+    info["profiles"] = len(profiles)
     with db.connect() as conn:
         accounts = db.list_accounts(conn)
         orphans = set(worker.find_orphans(accounts, profiles))
@@ -2074,10 +2091,17 @@ def _orphan_scan():
         if candidates and len(orphans) > len(candidates) * ORPHAN_SUSPICIOUS_FRACTION:
             log.warning("сверка осколков: подозрительно много (%d из %d) — /list, видимо, "
                         "неполный, не метим", len(orphans), len(candidates))
+            info.update(reason="suspicious", found=len(orphans), candidates=len(candidates))
             return None
         prev = set(json.loads(db.get_setting(conn, ORPHAN_SETTING_KEY, "[]") or "[]"))
+        marked = orphans if only is None else orphans & (prev | set(only))
+        info["pending"] = sorted(orphans - marked)
+        new = marked - prev
         db.set_setting(conn, ORPHAN_SETTING_KEY,
-                       json.dumps(sorted(orphans), ensure_ascii=False), by="orphan-scan")
+                       json.dumps(sorted(marked), ensure_ascii=False), by="orphan-scan")
+        if new:
+            for chat in sorted(notify or ()):
+                db.enqueue_notify(conn, chat, _orphan_text(new))
         # Тот же живой /list — сверяем и папки: в панели — где профиль реально лежит
         # (его перекладывают/переименовывают папки прямо в антике).
         try:
@@ -2087,7 +2111,19 @@ def _orphan_scan():
             moved = []
         if moved:
             log.info("сверка папок: обновлено в панели %d", len(moved))
-    return orphans, (orphans - prev)
+        info["moved"] = moved
+    return marked, new
+
+
+def _orphan_text(names) -> str:
+    """Сообщение админам о новых осколках — одно для фоновой сверки и кнопки в панели."""
+    return ("⚠ В антике нет профиля у аккаунтов, которые числятся в базе: "
+            + _cap_list(sorted(names), 30, ", ")
+            + "\nБот по ним не войдёт. Если аккаунт нужен — в панели «Заменить "
+            "пачкой» строкой «имя логин:пароль» с теми же кредами: профиль "
+            "создастся заново (нужен прокси в строке). Если не нужен (например, его "
+            "перенесли в другую папку под новым именем) — «🗑 Убрать из очереди» в "
+            "боте: строка уйдёт из базы, антик не трогается.")
 
 
 DUP_SETTING_KEY = "dup_logins"           # последний набор логинов-дублей (JSON), чтобы не пинговать повторно
@@ -2236,15 +2272,7 @@ async def _job_orphan(context):
     if orphans:
         log.info("сверка осколков: всего %d, новых %d", len(orphans), len(new))
     if new:
-        names = sorted(new)
-        await _notify(context, _admin_all(),
-                      "⚠ В антике нет профиля у аккаунтов, которые числятся в базе: "
-                      + _cap_list(names, 30, ", ")
-                      + "\nБот по ним не войдёт. Если аккаунт нужен — в панели «Заменить "
-                      "пачкой» строкой «имя логин:пароль» с теми же кредами: профиль "
-                      "создастся заново (нужен прокси в строке). Если не нужен (например, его "
-                      "перенесли в другую папку под новым именем) — «🗑 Убрать из очереди» в "
-                      "боте: строка уйдёт из базы, антик не трогается.")
+        await _notify(context, _admin_all(), _orphan_text(new))
 
 
 async def _job_dups(context):

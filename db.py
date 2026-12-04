@@ -297,6 +297,12 @@ def get_setting(conn, key: str, default: str | None = None) -> str | None:
     return row["value"] if row and row["value"] is not None else default
 
 
+def setting_updated_at(conn, key: str) -> str:
+    """Когда настройку последний раз записывали (ISO-время) или '' — если ни разу."""
+    row = conn.execute("SELECT updated_at FROM settings WHERE key=?", (key,)).fetchone()
+    return (row["updated_at"] if row else "") or ""
+
+
 def set_setting(conn, key: str, value: str, by: str = "", now: str | None = None) -> None:
     conn.execute(
         "INSERT INTO settings(key, value, updated_at, updated_by) VALUES(?,?,?,?) "

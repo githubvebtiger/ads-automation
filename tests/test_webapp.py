@@ -2124,6 +2124,144 @@ def test_replace_still_refused_when_holder_profile_exists(client, monkeypatch):
     assert body["done"] == [] and len(body["taken"]) == 1      # живой профиль — дубль
 
 
+# --- кнопка «Сверить с антиком» -------------------------------------------------
+
+def _sync(client, confirm=None, uid=777):
+    return client.post("/api/antik/sync", headers=_hdr({"id": uid}),
+                       json={"confirm": confirm or []})
+
+
+def test_antik_sync_button_frees_login_only_after_confirmation(client, monkeypatch):
+    """Профиль прежнего владельца удалён в антике, фоновой сверки ещё не было — выдача
+    упирается в «логин занят». Первое нажатие только показывает, у кого профиля нет;
+    логин освобождается после подтверждения — и та же выдача проходит."""
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        _antik_with_orphan(c, monkeypatch, "1.7.1 A", "+79990000000", extra_live=["1.3.1 B"])
+        c.execute("DELETE FROM settings WHERE key='orphan_names'")   # сверки ещё не было
+    item = {"items": [{"name": "1.3.1 B", "login": "79990000000", "password": "x"}]}
+    replace = lambda: client.post("/api/replace", headers=_hdr({"id": 777}), json=item).json()
+    assert replace()["done"] == []
+
+    r = _sync(client).json()
+    assert r["ok"] is True and r["profiles"] == 7 and r["antik_at"]
+    assert r["pending"] == ["1.7.1 A"] and r["orphans"] == [] and r["freed"] == []
+    assert len(replace()["taken"]) == 1                 # показали, но ещё не освободили
+
+    r = _sync(client, ["1.7.1 A"]).json()
+    assert r["freed"] == ["1.7.1 A"] and r["orphans"] == ["1.7.1 A"] and r["pending"] == []
+    after = replace()
+    assert after["done"] == ["1.3.1 B"] and after["taken"] == []
+
+
+def test_antik_sync_button_confirms_only_what_fresh_list_lacks(client, monkeypatch):
+    """Подтверждение перепроверяется по свежему /list: имя, чей профиль на месте (или
+    которого нет в базе), не отмечается; уже отмеченные раньше отметку сохраняют."""
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        _antik_with_orphan(c, monkeypatch, "1.7.1 A", "+79990000000", extra_live=["1.3.1 B"])
+    r = _sync(client, ["1.3.1 B", "9.9.0 Живой", "нет такого"]).json()
+    assert r["freed"] == [] and r["orphans"] == ["1.7.1 A"] and r["pending"] == []
+    with db.connect() as c:
+        assert db.get_setting(c, "orphan_names") == '["1.7.1 A"]'
+        assert db.take_unsent(c) == []                   # новых отметок нет — и пинга нет
+
+
+def test_antik_sync_button_updates_folders_and_reports_them(client, monkeypatch):
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        for i in range(3):
+            db.upsert_account(c, {"name": f"2.4.{i} К", "vk_login": f"+7111{i}", "vk_password": "p",
+                                  "proxy": "", "action": "", "sheet": "s"})
+            c.execute("UPDATE accounts SET profile_id=?, folder='Старая' WHERE name=?",
+                      (f"p{i}", f"2.4.{i} К"))
+    profiles = [{"id": f"p{i}", "name": f"2.4.{i} К",
+                 "cloud_group": "Новая" if i == 0 else "Старая"} for i in range(3)]
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: profiles)
+    r = client.post("/api/antik/sync", headers=_hdr({"id": 777})).json()   # и без тела запроса
+    assert r["ok"] is True and r["orphans"] == [] and r["pending"] == []
+    assert r["moved"] == [{"name": "2.4.0 К", "old": "Старая", "new": "Новая"}]
+    with db.connect() as c:
+        assert db.get_account(c, "2.4.0 К")["folder"] == "Новая"
+        assert db.get_account(c, "2.4.1 К")["folder"] == "Старая"
+    acc = client.get("/api/accounts", headers=_hdr({"id": 777})).json()
+    assert acc["antik_at"]                               # в панели видно, когда сверялись
+
+
+def test_antik_sync_button_changes_nothing_on_incomplete_or_dead_antik(client, monkeypatch):
+    """Неполный /list (пропала большая часть профилей) и недоступный антик: кнопка ничего
+    не метит даже с подтверждением и объясняет почему — защита та же, что у фоновой."""
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+        db.set_role(c, "777", "issuer")
+        for i in range(4):
+            db.upsert_account(c, {"name": f"a{i}", "vk_login": f"+7222{i}", "vk_password": "p",
+                                  "proxy": "", "action": "", "sheet": "s"})
+            c.execute("UPDATE accounts SET profile_id=? WHERE name=?", (f"p{i}", f"a{i}"))
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: [{"id": "p0", "name": "a0"}])
+    r = _sync(client, ["a1", "a2", "a3"]).json()
+    assert r["ok"] is False and r["reason"] == "suspicious"
+    assert "у 3 из 4" in r["message"]                    # сколько пропало — словами
+
+    def _down(**k):
+        raise RuntimeError("antik down")
+    monkeypatch.setattr(undetectable, "list_profiles", _down)
+    r = _sync(client, ["a1"]).json()
+    assert r["ok"] is False and r["reason"] == "unavailable" and r["message"]
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: [])
+    assert _sync(client, ["a1"]).json()["reason"] == "empty"
+    with db.connect() as c:
+        assert db.get_setting(c, "orphan_names") is None       # ничего не записано
+        assert db.take_unsent(c) == []
+    assert client.get("/api/accounts", headers=_hdr({"id": 777})).json()["antik_at"] == ""
+
+
+def test_antik_sync_button_pings_admins_about_confirmed_orphans_once(client, monkeypatch):
+    """Показ без подтверждения никого не пингует и фоновой сверке не мешает (для неё
+    осколок всё ещё новый). После подтверждения сообщение админам ставит сама кнопка —
+    фоновая сверка «новым» этот осколок уже не посчитает."""
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+        db.set_role(c, "777", "issuer")
+        _antik_with_orphan(c, monkeypatch, "1.7.1 A", "+79990000000")
+        c.execute("DELETE FROM settings WHERE key='orphan_names'")
+    assert _sync(client).json()["pending"] == ["1.7.1 A"]
+    with db.connect() as c:
+        assert db.take_unsent(c) == []
+    assert _sync(client, ["1.7.1 A"]).json()["freed"] == ["1.7.1 A"]
+    with db.connect() as c:
+        sent = db.take_unsent(c)
+    assert [n["chat_id"] for n in sent] == ["555"]              # админу, а не нажавшему
+    assert "1.7.1 A" in sent[0]["text"]
+    assert _sync(client, ["1.7.1 A"]).json()["freed"] == []
+    with db.connect() as c:
+        assert db.take_unsent(c) == []                           # повторно не пишем
+    assert bot._orphan_scan() == ({"1.7.1 A"}, set())            # и фоновая не продублирует
+
+
+def test_background_scan_still_marks_and_reports_what_button_only_showed(client, monkeypatch):
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        _antik_with_orphan(c, monkeypatch, "1.7.1 A", "+79990000000")
+        c.execute("DELETE FROM settings WHERE key='orphan_names'")
+    assert _sync(client).json()["pending"] == ["1.7.1 A"]
+    assert bot._orphan_scan() == ({"1.7.1 A"}, {"1.7.1 A"})
+
+
+def test_antik_sync_button_is_for_staff_and_one_at_a_time(client, monkeypatch):
+    with db.connect() as c:
+        db.set_role(c, "111", "user")
+        db.set_role(c, "777", "issuer")
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: [])
+    assert _sync(client, uid=111).status_code == 403
+    assert webapp._antik_sync_lock.acquire(blocking=False)       # сверка «уже идёт»
+    try:
+        assert _sync(client).status_code == 409
+    finally:
+        webapp._antik_sync_lock.release()
+    assert _sync(client).status_code == 200
+
+
 def test_cookies_skip_orphan_copy_and_report_no_conflict(client, monkeypatch):
     """Куки по логину ложатся только в живую копию; осколок (профиля нет) не получает
     куки и не даёт ложного «дубля»."""

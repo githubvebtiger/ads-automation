@@ -118,6 +118,7 @@ function esc(s){ return String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;",
 function ago(iso){ if(!iso) return ""; const t=Date.parse(iso); if(isNaN(t)) return "";
   let s=(Date.now()-t)/1000; if(s<60) return "только что"; if(s<3600) return Math.floor(s/60)+" мин";
   if(s<86400) return Math.floor(s/3600)+" ч"; return Math.floor(s/86400)+" дн"; }
+function agoText(iso){ const a=ago(iso); return !a||a==="только что"?a:a+" назад"; }
 function plural(n,one,few,many){ const d=n%10,h=n%100;
   if(d===1&&h!==11) return one; if(d>=2&&d<=4&&(h<12||h>14)) return few; return many; }
 // естественная сортировка: «5.6.2» < «11.6.1» (числа как числа, а не как строки) —
@@ -240,7 +241,7 @@ function readReason(root){ const sel=root.querySelector("#rreason"), oth=root.qu
   return {ok:true,reason:v}; }
 
 // --- данные ------------------------------------------------------------------
-async function loadAccounts(force){ if(force||!CACHE.accounts){ CACHE.accounts=(await api("/api/accounts")).items; CACHE.at=Date.now(); } ACC=CACHE.accounts; return ACC; }
+async function loadAccounts(force){ if(force||!CACHE.accounts){ const r=await api("/api/accounts"); CACHE.accounts=r.items; CACHE.antikAt=r.antik_at||""; CACHE.at=Date.now(); } ACC=CACHE.accounts; return ACC; }
 async function refresh(){ await loadAccounts(true); go(); }
 function stopPoll(){ if(POLL){ clearInterval(POLL); POLL=null; } }
 // пока есть аккаунты «в работе» — тихо обновляем доску, чтобы статус сам перещёлкнулся
@@ -763,11 +764,12 @@ function confirmModal(opt){ return new Promise(resolve=>{
   o.innerHTML='<div class="modal" style="width:420px"><div style="padding:22px 24px">'+
     '<div style="display:flex;align-items:center;gap:11px;margin-bottom:8px"><span style="width:34px;height:34px;border-radius:9px;background:'+(opt.danger?"#fdecec":"var(--accent-bg)")+';display:flex;align-items:center;justify-content:center;font-size:18px;flex:none">'+(opt.icon||(opt.danger?"⏹":"▶"))+'</span><div style="font-size:16.5px;font-weight:700">'+esc(opt.title||"Подтверждение")+'</div></div>'+
     '<div style="font-size:13.5px;color:var(--muted);line-height:1.55;padding-left:45px">'+(opt.message||"")+'</div></div>'+
-    '<div style="padding:14px 24px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:8px">'+(opt.noCancel?'':'<button class="btn" id="cmNo">'+esc(opt.cancelText||"Отмена")+'</button>')+'<button class="btn" id="cmYes" style="background:'+acc+';border-color:transparent;color:#fff">'+esc(opt.okText||"Подтвердить")+'</button></div></div>';
+    '<div style="padding:14px 24px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:8px">'+(opt.extraText?'<button class="btn" id="cmExtra" style="margin-right:auto">'+esc(opt.extraText)+'</button>':'')+(opt.noCancel?'':'<button class="btn" id="cmNo">'+esc(opt.cancelText||"Отмена")+'</button>')+'<button class="btn" id="cmYes" style="background:'+acc+';border-color:transparent;color:#fff">'+esc(opt.okText||"Подтвердить")+'</button></div></div>';
   const done=v=>{ document.removeEventListener("keydown",onKey); o.remove(); resolve(v); };
   const onKey=e=>{ if(e.key==="Escape") done(false); if(e.key==="Enter") done(true); };
   o.onclick=e=>{ if(e.target===o) done(false); };
   const no=o.querySelector("#cmNo"); if(no) no.onclick=()=>done(false);
+  const ex=o.querySelector("#cmExtra"); if(ex) ex.onclick=()=>done("extra");   // доп. действие: только кликом
   o.querySelector("#cmYes").onclick=()=>done(true);
   document.addEventListener("keydown",onKey);
   document.body.appendChild(o); o.querySelector("#cmYes").focus();
@@ -815,8 +817,45 @@ async function issueItems(items){
 // Логин уже выдан другому аккаунту — сервер такие строки не выдал. Показываем окном,
 // а не тостом: это ошибка в кредах, её надо заметить и исправить.
 function showTaken(list){ if(!list||!list.length) return;
-  confirmModal({noCancel:true, danger:true, icon:"⚠", title:"Не выдано: логин уже занят", okText:"Понятно",
-    message:"Эти логины уже стоят у других аккаунтов — один VK-аккаунт нельзя выдать в два профиля. Проверьте креды:<br><br>"+list.slice(0,30).map(esc).join("<br>")+(list.length>30?"<br>… и ещё "+(list.length-30):"")}); }
+  confirmModal({noCancel:true, danger:true, icon:"⚠", title:"Не выдано: логин уже занят", okText:"Понятно", extraText:"⟳ Сверить с антиком",
+    message:"Эти логины уже стоят у других аккаунтов — один VK-аккаунт нельзя выдать в два профиля. Проверьте креды:<br><br>"+list.slice(0,30).map(esc).join("<br>")+(list.length>30?"<br>… и ещё "+(list.length-30):"")+
+      "<br><br>Если профиль прежнего владельца в антике уже удалён — нажмите «Сверить с антиком» и выдайте ещё раз."}).then(v=>{ if(v==="extra") antikSync(); }); }
+// Сверка с антиком по кнопке (сама она идёт раз в несколько часов): папки в панели берутся
+// из антика, а аккаунты с удалённым профилем перестают держать свой логин. Логины
+// освобождаем только после подтверждения: человек видит имена, а сервер перепроверяет их
+// по свежему списку антика — один неполный ответ антика не должен разрешить дубль.
+let ANTIK_BUSY=false;
+function antikBtnInner(){ return '⟳ Сверить с антиком'+(CACHE.antikAt?' <span style="font-size:12px;color:var(--faint);font-weight:500">'+esc(agoText(CACHE.antikAt))+'</span>':''); }
+async function antikSync(btn){
+  if(ANTIK_BUSY) return; ANTIK_BUSY=true;
+  const tst=document.getElementById("toast");
+  if(btn){ btn.disabled=true; btn.textContent="Сверяю…"; } else toast("Сверяю с антиком…",120000);
+  const post=names=>api("/api/antik/sync",{method:"POST",body:JSON.stringify({confirm:names||[]})});
+  const cut=(a,f)=>a.slice(0,15).map(f).join("<br>")+(a.length>15?"<br>… и ещё "+(a.length-15):"");
+  const fail=r=>confirmModal({noCancel:true,danger:true,icon:"⚠",title:"Сверка не прошла",okText:"Понятно",message:esc(r.message||"")});
+  try{
+    let r=await post(); if(!btn) tst.classList.remove("show");
+    if(!r.ok){ await fail(r); return; }
+    const moved=r.moved||[]; let pend=r.pending||[], freed=[];
+    if(pend.length&&await confirmModal({danger:true,icon:"⚠",title:"Профиля в антике нет",okText:"Освободить логины",cancelText:"Не трогать",
+        message:"Антик не показал профиль у <b>"+pend.length+"</b>:<br>"+cut(pend,esc)+"<br><br>Если эти профили действительно удалили — освободите их логины, тогда их можно выдать другим аккаунтам. Если профили на месте — не трогайте: антик мог не дочитать облако."})){
+      if(!btn) toast("Проверяю ещё раз…",120000);
+      const r2=await post(pend); if(!btn) tst.classList.remove("show");
+      if(!r2.ok){ await fail(r2); return; }
+      freed=r2.freed||[]; pend=r2.pending||[]; r=r2;
+    }
+    const m="Профилей в антике: <b>"+r.profiles+"</b>.<br><br>"+
+      (moved.length?"Папка обновлена у <b>"+moved.length+"</b>:<br>"+cut(moved,x=>esc(x.name)+" → "+esc(x.new)):"Папки без изменений.")+"<br><br>"+
+      (freed.length?"Логины освобождены у <b>"+freed.length+"</b>:<br>"+cut(freed,esc)+"<br>Теперь их можно выдать заново."
+        :(pend.length?"Без профиля в антике: <b>"+pend.length+"</b> — логины не освобождены.":"Новых аккаунтов без профиля нет."));
+    await confirmModal({noCancel:true,icon:"⟳",title:"Сверено с антиком",okText:"Понятно",message:m});
+    await loadAccounts(true);
+    // как фоновый опрос: не перерисовываем экран под руками (открыто окно или идёт ввод)
+    const ae=document.activeElement;
+    if(!document.querySelector(".over")&&!(ae&&(ae.tagName==="INPUT"||ae.tagName==="TEXTAREA"))) go();
+  }catch(e){ toast(e.message,5000); }
+  finally{ ANTIK_BUSY=false; const b=document.getElementById("antikSync"); if(b){ b.disabled=false; b.innerHTML=antikBtnInner(); } }
+}
 function cssq(s){ return String(s).replace(/["\\]/g,"\\$&"); }
 async function doRetry(name){ try{ const r=await api("/api/retry",{method:"POST",body:JSON.stringify({names:[name]})}); toast(r.retried.length?"Повтор запущен":((r.no_profile||[]).length?"Нет профиля — впишите прокси и нажмите «Заменить»":"Нечего повторять")); refresh(); }catch(e){ toast(e.message); } }
 async function doStop(name){ if(!await confirmModal({danger:true,title:"Остановить вход?",okText:"Остановить",message:"Попытки входа и авто-повтор для «"+esc(name)+"» будут остановлены. Вернуть — «Продолжить»."})) return;
@@ -1582,10 +1621,11 @@ function openProxyPaste(names){
 
 // --- ЭКРАН: Аккаунты ---------------------------------------------------------
 async function renderAccounts(){
-  shell('<header style="flex:none;display:flex;align-items:center;justify-content:space-between;gap:20px;padding:20px 32px;border-bottom:1px solid var(--line);background:var(--bg)"><div style="display:flex;align-items:center;gap:18px;flex:1"><h1 style="margin:0;font-size:21px;font-weight:700;letter-spacing:-.02em">Аккаунты</h1>'+searchField("accq",ACCQ,"поиск по профилю","flex:1;max-width:380px","width:100%;padding:10px 14px 10px 34px;background:#fff")+'</div><div style="display:flex;align-items:center;gap:16px"><span class="lnk" id="legendBtn" style="font-size:13px;color:var(--muted)">легенда статусов</span><span style="font-size:13px;color:var(--muted)">обновлено '+esc(ago(new Date(CACHE.at||Date.now()).toISOString())||"только что")+'</span><button class="btn pri" id="bulkRepl" style="padding:11px 18px;font-size:14px"><span style="font-size:16px;line-height:1">+</span> Заменить пачкой</button></div></header><div id="accbody" style="flex:1;overflow-y:auto;padding:22px 32px 40px"></div>');
+  shell('<header style="flex:none;display:flex;align-items:center;justify-content:space-between;gap:20px;padding:20px 32px;border-bottom:1px solid var(--line);background:var(--bg)"><div style="display:flex;align-items:center;gap:18px;flex:1"><h1 style="margin:0;font-size:21px;font-weight:700;letter-spacing:-.02em">Аккаунты</h1>'+searchField("accq",ACCQ,"поиск по профилю","flex:1;max-width:380px","width:100%;padding:10px 14px 10px 34px;background:#fff")+'</div><div style="display:flex;align-items:center;gap:16px"><span class="lnk" id="legendBtn" style="font-size:13px;color:var(--muted)">легенда статусов</span><span style="font-size:13px;color:var(--muted)">обновлено '+esc(ago(new Date(CACHE.at||Date.now()).toISOString())||"только что")+'</span><button class="btn" id="antikSync" style="padding:11px 16px;font-size:14px" title="Обновить папки из антика и найти аккаунты, чей профиль там удалён (их логины можно освободить для повторной выдачи). Само это происходит раз в несколько часов.">'+antikBtnInner()+'</button><button class="btn pri" id="bulkRepl" style="padding:11px 18px;font-size:14px"><span style="font-size:16px;line-height:1">+</span> Заменить пачкой</button></div></header><div id="accbody" style="flex:1;overflow-y:auto;padding:22px 32px 40px"></div>');
   try{ await loadAccounts(); }catch(e){ document.getElementById("accbody").innerHTML='<div class="empty">'+esc(e.message)+'</div>'; return; }
   const q=document.getElementById("accq"); q.oninput=()=>{ ACCQ=q.value; const s=q.selectionStart; drawAcc(); const ni=document.getElementById("accq"); if(ni){ ni.focus(); ni.setSelectionRange(s,s); } };
   document.getElementById("bulkRepl").onclick=openBulkReplace;
+  const sy=document.getElementById("antikSync"); if(sy){ sy.innerHTML=antikBtnInner(); sy.onclick=()=>antikSync(sy); }
   const lg=document.getElementById("legendBtn"); if(lg) lg.onclick=openLegend;
   drawAcc();
 }
