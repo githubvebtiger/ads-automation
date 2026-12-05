@@ -28,12 +28,16 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import re
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+# Общий разбор JSON и прокси лежит в корне проекта — скрипт запускается из ops/.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import tg_config  # noqa: E402
+import tg_lock  # noqa: E402
 
 try:
     from telethon import TelegramClient
@@ -55,89 +59,31 @@ class ScriptError(Exception):
 def load_account_config(
     session_path: Path,
     json_path: Path | None = None,
-    *,
-    required: bool = True,
 ) -> dict[str, Any]:
     """
-    Загружает JSON-конфиг.
-    Если json_path задан — берёт его.
-    Иначе ищет файл с тем же именем, что и сессия, но с суффиксом .json.
+    Загружает и проверяет JSON-конфиг (правила — в tg_config, общие для всех скриптов).
+    Если json_path не задан, ищет файл с тем же именем, что и сессия, но .json.
     """
     if json_path is None:
         json_path = session_path.with_suffix(".json")
-
-    if not json_path.exists():
-        if required:
-            raise ScriptError(
-                f"{session_path.name}: JSON-конфиг не найден ({json_path}), файл обязателен."
-            )
-        return {}
-
     try:
-        with json_path.open("r", encoding="utf-8") as f:
-            cfg = json.load(f)
-    except json.JSONDecodeError as e:
-        raise ScriptError(f"{session_path.name}: ошибка чтения JSON – {e}") from e
-
-    if not isinstance(cfg, dict):
-        raise ScriptError(f"{session_path.name}: JSON должен содержать объект")
-
-    # Нормализация алиасов
-    field_aliases = {
-        "device": ("device", "device_model"),
-        "lang_pack": ("lang_pack", "lang_code"),
-        "system_lang_pack": ("system_lang_pack", "system_lang_code"),
-    }
-    for canonical, aliases in field_aliases.items():
-        if canonical not in cfg or not cfg[canonical]:
-            for alias in aliases:
-                if alias != canonical and cfg.get(alias):
-                    cfg[canonical] = cfg[alias]
-                    break
-    return cfg
+        return tg_config.load(json_path)
+    except tg_config.ConfigError as e:
+        raise ScriptError(f"{session_path.name}: {e}") from e
 
 
-def build_client_kwargs(cfg: dict[str, Any]) -> dict[str, Any]:
-    """Строит kwargs для TelegramClient из конфига."""
-    required = ["device", "app_version", "sdk", "lang_pack", "system_lang_pack"]
-    missing = [k for k in required if not cfg.get(k)]
-    if missing:
-        raise ScriptError(f"В JSON отсутствуют или пустые параметры: {', '.join(missing)}")
-
-    return {
-        "device_model": cfg["device"],
-        "app_version": cfg["app_version"],
-        "system_version": cfg["sdk"],
-        "lang_code": cfg["lang_pack"],
-        "system_lang_code": cfg["system_lang_pack"],
-    }
+def self_request():
+    """Запрос «кто я» — самый дешёвый из тех, что требуют авторизации."""
+    from telethon import functions, types
+    return functions.users.GetUsersRequest([types.InputUserSelf()])
 
 
-def parse_proxy(proxy_str: str) -> tuple:
-    """Парсит строку прокси вида host:port или host:port:user:pass."""
-    if not proxy_str or not str(proxy_str).strip():
-        raise ScriptError("Строка прокси пуста")
-
-    parts = str(proxy_str).strip().split(":")
-    if len(parts) == 2:
-        host, port_s = parts
-        try:
-            port = int(port_s)
-        except ValueError:
-            raise ScriptError(f"Неверный порт в прокси: {proxy_str}")
-        return ("socks5", host, port, True)
-    if len(parts) == 4:
-        host, port_s, user, passw = parts
-        try:
-            port = int(port_s)
-        except ValueError:
-            raise ScriptError(f"Неверный порт в прокси: {proxy_str}")
-        return ("socks5", host, port, True, user, passw)
-
-    raise ScriptError(
-        f"Неверный формат прокси: {proxy_str}. "
-        "Ожидается host:port или host:port:user:pass"
-    )
+def _unauthorized(exc: BaseException, prefix: str) -> ScriptError | None:
+    """Общий «401» от Telegram: сессия не авторизована. По ИМЕНИ класса — так это
+    проверяется и без установленной библиотеки."""
+    if "UnauthorizedError" in {cls.__name__ for cls in type(exc).__mro__}:
+        return ScriptError(f"{prefix}сессия не авторизована, требуется вход")
+    return None
 
 
 def map_telethon_error(exc: BaseException, label: str = "") -> ScriptError:
@@ -155,7 +101,7 @@ def map_telethon_error(exc: BaseException, label: str = "") -> ScriptError:
             UserDeactivatedError,
         )
     except ImportError:
-        return ScriptError(f"{prefix}{exc}")
+        return _unauthorized(exc, prefix) or ScriptError(f"{prefix}{exc}")
 
     if isinstance(exc, FloodWaitError):
         return ScriptError(f"{prefix}FloodWait {getattr(exc, 'seconds', '?')} сек")
@@ -170,7 +116,8 @@ def map_telethon_error(exc: BaseException, label: str = "") -> ScriptError:
     if isinstance(exc, SessionPasswordNeededError):
         return ScriptError(f"{prefix}требуется пароль 2FA")
 
-    return ScriptError(f"{prefix}{exc}")
+    # после частных случаев выше: бан, отзыв и 2FA — тоже «401»
+    return _unauthorized(exc, prefix) or ScriptError(f"{prefix}{exc}")
 
 
 # ---------------------------------------------------------------------------
@@ -191,7 +138,7 @@ class RunSettings:
 async def get_code_from_telegram(settings: RunSettings) -> str | None:
     """
     Подключается к Telegram, ищет код в сообщениях от 777000.
-    Возвращает код (строка из 5 цифр) или None, если не найден за отведённое время.
+    Возвращает код (строка из 5–6 цифр) или None, если не найден за отведённое время.
     """
     if TelegramClient is None:
         raise ScriptError(
@@ -199,26 +146,16 @@ async def get_code_from_telegram(settings: RunSettings) -> str | None:
         )
 
     session_path = settings.session_path
-    cfg = load_account_config(session_path, settings.json_path, required=True)
+    cfg = load_account_config(session_path, settings.json_path)
 
-    api_id = cfg.get("app_id")
-    api_hash = cfg.get("app_hash")
-    if not api_id or not api_hash:
-        raise ScriptError(f"{session_path.name}: отсутствуют api_id или api_hash в JSON")
+    # Прокси обязателен (tg_config.load без него не пропустит): без него все
+    # аккаунты выходят с одного адреса.
     try:
-        api_id = int(api_id)
-    except (ValueError, TypeError):
-        raise ScriptError(
-            f"{session_path.name}: api_id должен быть числом, получено '{api_id}'"
-        )
-
-    # Прокси обязателен: без него все аккаунты выходят с одного адреса.
-    proxy_str = cfg.get("proxy_attach")
-    if not proxy_str:
-        raise ScriptError(f"{session_path.name}: не указан proxy_attach")
-
-    client_kwargs = build_client_kwargs(cfg)
-    client_kwargs["proxy"] = parse_proxy(str(proxy_str))
+        api_id, api_hash = tg_config.credentials(cfg)
+        client_kwargs = tg_config.client_kwargs(cfg)
+        client_kwargs["proxy"] = tg_config.parse_proxy(cfg["proxy_attach"])
+    except tg_config.ConfigError as e:
+        raise ScriptError(f"{session_path.name}: {e}") from e
 
     # Имя сессии = путь без расширения (обычно это номер телефона).
     # Номер из имени нигде не парсится и не используется как параметр.
@@ -240,15 +177,18 @@ async def get_code_from_telegram(settings: RunSettings) -> str | None:
                 f"{session_path.name}: таймаут подключения ({settings.connect_timeout} сек)"
             )
 
-        if not await asyncio.wait_for(
-            client.is_user_authorized(), timeout=settings.connect_timeout
-        ):
-            await client.disconnect()
-            raise ScriptError(
-                f"{session_path.name}: сессия не авторизована, требуется вход"
+        # Профиль — одним прямым запросом, а не через is_user_authorized(): тот любую
+        # ошибку Telegram (флуд, бан, сбой сервера) превращает в «не авторизована»,
+        # и человеку сказали бы, что рабочая сессия мертва.
+        try:
+            users = await asyncio.wait_for(
+                client(self_request()), timeout=settings.connect_timeout
             )
-
-        me = await asyncio.wait_for(client.get_me(), timeout=settings.connect_timeout)
+        except asyncio.TimeoutError:
+            raise ScriptError(f"{session_path.name}: нет ответа от Telegram (таймаут)")
+        if not users:
+            raise ScriptError(f"{session_path.name}: Telegram не вернул профиль аккаунта")
+        me = users[0]
         label = f"{session_path.name} (@{me.username or me.id})"
 
         # Получаем сущность 777000
@@ -268,8 +208,7 @@ async def get_code_from_telegram(settings: RunSettings) -> str | None:
                 if age > settings.max_code_age:
                     return None
         
-            match = re.search(r"\b\d{5}\b", msg.text)
-            return match.group(0) if match else None
+            return tg_config.find_code(msg.text)
 
         # Запоминаем id последнего сообщения на момент старта
         messages = await asyncio.wait_for(client.get_messages(entity, limit=1), timeout=15)
@@ -401,33 +340,19 @@ def main() -> int:
             )
             return 1
 
-    # Загрузка и валидация конфига (один раз)
-    try:
-        cfg = load_account_config(session_path, json_path, required=True)
-    except ScriptError as e:
-        print(json.dumps({"status": "error", "message": str(e)}))
+    # С сессией может работать другой процесс: проверка, второй запрос кода или
+    # скрипт, переживший перезапуск сайта. Вторым её не открываем (см. tg_lock).
+    session_lock = tg_lock.session_lock(session_path)   # держим до выхода из процесса
+    if not session_lock.acquire():
+        print(json.dumps({"status": "error", "message":
+                          "аккаунт занят другим запросом — подождите полминуты и повторите"}))
         return 1
 
-    required_cfg_fields = [
-        "app_id",
-        "app_hash",
-        "device",
-        "app_version",
-        "sdk",
-        "lang_pack",
-        "system_lang_pack",
-        "proxy_attach",
-    ]
-    missing = [f for f in required_cfg_fields if not cfg.get(f)]
-    if missing:
-        print(
-            json.dumps(
-                {
-                    "status": "error",
-                    "message": f"В JSON отсутствуют поля: {', '.join(missing)}",
-                }
-            )
-        )
+    # Конфиг проверяем до подключения: ошибка в файле не должна стоить сетевой попытки.
+    try:
+        load_account_config(session_path, json_path)
+    except ScriptError as e:
+        print(json.dumps({"status": "error", "message": str(e)}))
         return 1
 
     settings = RunSettings(

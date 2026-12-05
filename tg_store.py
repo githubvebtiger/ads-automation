@@ -29,6 +29,8 @@ import re
 import shutil
 from pathlib import Path
 
+import tg_config
+
 STORAGE = Path(os.environ.get("VK_TG_STORAGE",
                               Path(__file__).parent / "storage_tg")).resolve()
 
@@ -152,12 +154,20 @@ def client_files(path: Path) -> dict[str, bool]:
 
 
 def client_state(path: Path) -> tuple[str, str]:
-    """(статус, текст проблемы) по наличию файлов."""
+    """(статус, текст проблемы): есть ли оба файла и годен ли JSON для работы.
+
+    JSON проверяем сразу, а не при первом запросе кода: о пустом языке или битом
+    прокси лучше узнать в момент загрузки, пока файл под рукой.
+    """
     have = client_files(path)
     missing = [k for k, ok in have.items() if not ok]
-    if not missing:
-        return "ready", ""
-    return "error", "не хватает файлов: " + ", ".join(missing)
+    if missing:
+        return "error", "не хватает файлов: " + ", ".join(missing)
+    try:
+        found = tg_config.problems(tg_config.read(file_path(path, "json")))
+    except tg_config.ConfigError as exc:
+        return "error", str(exc)
+    return ("error", "; ".join(found)) if found else ("ready", "")
 
 
 def save_client_files(owner, number: int, name: str, files: dict[str, bytes],
@@ -180,6 +190,9 @@ def save_client_files(owner, number: int, name: str, files: dict[str, bytes],
         tmp = dst.with_name(dst.name + ".part")
         tmp.write_bytes(blob)
         os.replace(tmp, dst)
+    # Поле под другим названием (system_lang_code вместо system_lang_pack) дописываем
+    # сразу — тогда тот же файл пройдёт и в сторонних программах.
+    tg_config.fill_file_quiet(file_path(path, "json"))
     return client_state(path)
 
 

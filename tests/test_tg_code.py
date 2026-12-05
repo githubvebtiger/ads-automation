@@ -132,3 +132,26 @@ def test_unknown_errors_pass_through_untouched(tmp_path):
     out = '{"status":"error","message":"номер телефона забанен"}'
     with pytest.raises(tg_code.CodeError, match="номер телефона забанен"):
         tg_code.request_code(tmp_path / "s.session", run=_run(out, 1))
+
+
+def test_missing_field_name_is_written_before_the_script_runs(tmp_path):
+    """Файл положили в папку руками: название поля дописываем и здесь, под замком."""
+    import json
+    cfg = tmp_path / "s.json"
+    cfg.write_text(json.dumps({"system_lang_code": "en-US", "lang_code": "en"}), encoding="utf-8")
+    seen = {}
+
+    def fake(cmd, **kw):
+        seen.update(json.loads(cfg.read_text(encoding="utf-8")))
+        return subprocess.CompletedProcess(cmd, 0, '{"status":"ok","code":"11111"}', "")
+
+    assert tg_code.request_code(tmp_path / "s.session", run=fake) == "11111"
+    assert seen["system_lang_pack"] == "en-US" and seen["lang_pack"] == "en"
+
+
+def test_unreadable_json_does_not_stop_the_request(tmp_path):
+    """Дописать поле — удобство. Что не так с файлом, скажет сам скрипт."""
+    (tmp_path / "s.json").write_text("{oops", encoding="utf-8")
+    with pytest.raises(tg_code.CodeError, match="JSON повреждён"):
+        tg_code.request_code(tmp_path / "s.session",
+                             run=_run('{"status":"error","message":"s.session: JSON повреждён"}', 1))

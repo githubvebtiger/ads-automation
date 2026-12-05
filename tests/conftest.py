@@ -29,3 +29,10 @@ def _no_live_undetectable(monkeypatch):
     monkeypatch.setattr(undetectable.requests, "request", _refuse)
     # проверка переноса в группу перечитывает /list с паузой — в тестах без пауз
     monkeypatch.setattr(undetectable, "MOVE_VERIFY_PAUSE", 0)
+
+
+@pytest.fixture(autouse=True)
+def _tg_locks_in_tmp(monkeypatch, tmp_path):
+    """Замки Telegram-аккаунтов (tg_lock) — в папку теста, а не в общую системную:
+    иначе параллельный прогон или живой сайт на этой машине мешали бы тестам."""
+    monkeypatch.setenv("VK_TG_LOCK_DIR", str(tmp_path / "tg-locks"))

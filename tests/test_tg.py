@@ -4,12 +4,20 @@
 """
 
 import importlib
+import json
 import sqlite3
 
 import pytest
 
 import db
 import tg_store
+
+
+# Конфиг, с которым аккаунт считается готовым (правила — в tg_config).
+GOOD_CONFIG = {"app_id": 2040, "app_hash": "0123456789abcdef", "device": "PC",
+               "app_version": "5.0 x64", "sdk": "Windows 10", "lang_pack": "en",
+               "system_lang_pack": "en-US", "proxy_attach": "10.0.0.1:8000:login:secret"}
+GOOD_JSON = json.dumps(GOOD_CONFIG).encode()
 
 
 @pytest.fixture
@@ -105,11 +113,28 @@ def test_my_groups_are_filtered_by_employee(conn):
     assert [g["number"] for g in db.tg_groups(conn, "рилликс")] == [2]
 
 
+def test_group_counts_problem_accounts(conn):
+    """В списке групп видно, сколько аккаунтов требуют внимания: файлы не в порядке
+    или проверка сессии не прошла. Живые и ещё не проверенные проблемой не считаются."""
+    gid = db.tg_add_group(conn, 2, "рилликс")
+    db.tg_upsert_client(conn, gid, "1.2.1 Жив", "ready", "")
+    db.tg_upsert_client(conn, gid, "1.2.2 Новый", "ready", "")
+    db.tg_upsert_client(conn, gid, "1.2.3 Мёртв", "ready", "")
+    db.tg_upsert_client(conn, gid, "1.2.4 Сеть", "ready", "")
+    db.tg_upsert_client(conn, gid, "1.2.5 Файлы", "error", "не хватает файлов: json")
+    ids = {c["name"]: c["id"] for c in db.tg_clients(conn, gid)}
+    db.tg_set_check(conn, ids["1.2.1 Жив"], "alive")
+    db.tg_set_check(conn, ids["1.2.3 Мёртв"], "dead", "сессия отозвана")
+    db.tg_set_check(conn, ids["1.2.4 Сеть"], "network", "прокси не ответил")
+    g = db.tg_groups(conn)[0]
+    assert (g["clients"], g["problems"]) == (5, 3)
+
+
 # --- файлы --------------------------------------------------------------------
 
 def test_save_files_makes_client_ready(storage):
     status, error = tg_store.save_client_files(
-        "рилликс", 2, "1.2.3 Иван", {"session": b"S", "json": b"{}"})
+        "рилликс", 2, "1.2.3 Иван", {"session": b"S", "json": GOOD_JSON})
     assert (status, error) == ("ready", "")
     assert tg_store.session_file("рилликс", 2, "1.2.3 Иван").read_bytes() == b"S"
 
@@ -131,13 +156,13 @@ def test_oversized_file_rejected(storage):
 
 
 def test_no_part_files_left_behind(storage):
-    tg_store.save_client_files("рилликс", 2, "1.2.3 Иван", {"session": b"S", "json": b"{}"})
+    tg_store.save_client_files("рилликс", 2, "1.2.3 Иван", {"session": b"S", "json": GOOD_JSON})
     left = [p.name for p in tg_store.client_dir("рилликс", 2, "1.2.3 Иван").iterdir()]
     assert sorted(left) == ["1.2.3 Иван.json", "1.2.3 Иван.session"]
 
 
 def test_move_group_carries_the_files(storage):
-    tg_store.save_client_files("рилликс", 2, "1.2.3 Иван", {"session": b"S", "json": b"{}"})
+    tg_store.save_client_files("рилликс", 2, "1.2.3 Иван", {"session": b"S", "json": GOOD_JSON})
     tg_store.move_group("рилликс", "эссенс", 2)
     assert tg_store.session_file("эссенс", 2, "1.2.3 Иван").is_file()
     assert not tg_store.group_dir("рилликс", 2).exists()
@@ -157,7 +182,7 @@ def test_move_group_without_old_folder_just_creates(storage):
 
 def test_delete_group_moves_to_trash_not_oblivion(storage):
     """Сессия это доступ к аккаунту — удаление не должно быть безвозвратным."""
-    tg_store.save_client_files("рилликс", 2, "1.2.3 Иван", {"session": b"S", "json": b"{}"})
+    tg_store.save_client_files("рилликс", 2, "1.2.3 Иван", {"session": b"S", "json": GOOD_JSON})
     tg_store.delete_group("рилликс", 2)
     assert not tg_store.group_dir("рилликс", 2).exists()
     trash = list((tg_store.STORAGE / "_deleted").rglob("*.session"))
@@ -166,14 +191,14 @@ def test_delete_group_moves_to_trash_not_oblivion(storage):
 
 def test_second_delete_does_not_clobber_the_first(storage):
     for blob in (b"first", b"second"):
-        tg_store.save_client_files("рилликс", 2, "1.2.3 Иван", {"session": blob, "json": b"{}"})
+        tg_store.save_client_files("рилликс", 2, "1.2.3 Иван", {"session": blob, "json": GOOD_JSON})
         tg_store.delete_client("рилликс", 2, "1.2.3 Иван")
     kept = sorted(p.read_bytes() for p in (tg_store.STORAGE / "_deleted").rglob("*.session"))
     assert kept == [b"first", b"second"]
 
 
 def test_scan_group_reports_what_is_on_disk(storage):
-    tg_store.save_client_files("рилликс", 2, "1.2.3 Иван", {"session": b"S", "json": b"{}"})
+    tg_store.save_client_files("рилликс", 2, "1.2.3 Иван", {"session": b"S", "json": GOOD_JSON})
     tg_store.save_client_files("рилликс", 2, "1.2.4 Пётр", {"session": b"S"})
     scan = {c["name"]: c["status"] for c in tg_store.scan_group("рилликс", 2)}
     assert scan == {"1.2.3 Иван": "ready", "1.2.4 Пётр": "error"}
@@ -215,7 +240,9 @@ def _hdr(chat):
 
 
 def _files(*names):
-    return [("files", (n, b"BODY", "application/octet-stream")) for n in names]
+    """Пары для загрузки. В .json кладём годный конфиг: сайт проверяет его содержимое."""
+    return [("files", (n, GOOD_JSON if n.endswith(".json") else b"BODY",
+                       "application/octet-stream")) for n in names]
 
 
 def test_employee_cannot_manage_groups(client):
@@ -397,14 +424,14 @@ def test_folder_name_rejects_slashes_in_title(storage):
 
 
 def test_files_land_in_the_named_folder(storage):
-    tg_store.save_client_files("рилликс", 4, "1.4.1 Иван", {"session": b"S", "json": b"{}"},
+    tg_store.save_client_files("рилликс", 4, "1.4.1 Иван", {"session": b"S", "json": GOOD_JSON},
                                "Рилликс")
     assert tg_store.session_file("рилликс", 4, "1.4.1 Иван", "Рилликс").is_file()
     assert not tg_store.group_dir("рилликс", 4).exists()      # безымянной папки не появилось
 
 
 def test_rename_moves_the_folder_with_its_files(storage):
-    tg_store.save_client_files("рилликс", 4, "1.4.1 Иван", {"session": b"S", "json": b"{}"})
+    tg_store.save_client_files("рилликс", 4, "1.4.1 Иван", {"session": b"S", "json": GOOD_JSON})
     tg_store.rename_group("рилликс", 4, "", "Рилликс")
     assert tg_store.session_file("рилликс", 4, "1.4.1 Иван", "Рилликс").read_bytes() == b"S"
     assert not tg_store.group_dir("рилликс", 4).exists()
@@ -535,3 +562,143 @@ def test_client_names_differing_only_by_case_are_one_account(client):
                     files=_files(f"{nm}.session", f"{nm}.json"), headers=_hdr(999))
     items = client.get(f"/api/tg/clients?group_id={gid}", headers=_hdr(999)).json()["items"]
     assert len(items) == 1
+
+
+# --- содержимое JSON: проверка при загрузке и дописывание названий полей ---------
+
+def _seller_json(**change):
+    """Конфиг в виде «от продавца»: язык системы назван system_lang_code."""
+    data = {k: v for k, v in GOOD_CONFIG.items() if k != "system_lang_pack"}
+    data.update(system_lang_code="en-US", spamblock="free", username=None)
+    data.update(change)
+    return json.dumps({k: v for k, v in data.items() if v != "<нет>"}).encode()
+
+
+def _upload(client, json_body, name="1.2.3 Иван"):
+    gid = client.post("/api/tg/groups", json={"number": 2, "owner": "рилликс"},
+                      headers=_hdr(999)).json()["id"]
+    r = client.post("/api/tg/upload", data={"group_id": gid}, headers=_hdr(999),
+                    files=[("files", (name + ".session", b"S", "application/octet-stream")),
+                           ("files", (name + ".json", json_body, "application/octet-stream"))])
+    item = client.get(f"/api/tg/clients?group_id={gid}", headers=_hdr(999)).json()["items"][0]
+    return r.json(), item
+
+
+def test_upload_writes_the_missing_field_name_into_the_json(client):
+    """Тот случай, на котором падала сторонняя проверка: поле есть, но названо иначе."""
+    answer, item = _upload(client, _seller_json())
+    assert answer["errors"] == [] and item["status"] == "ready"
+    on_disk = json.loads(tg_store.file_path(
+        tg_store.client_dir("рилликс", 2, "1.2.3 Иван"), "json").read_text(encoding="utf-8"))
+    assert on_disk["system_lang_pack"] == "en-US"
+    assert on_disk["system_lang_code"] == "en-US" and on_disk["spamblock"] == "free"
+
+
+def test_upload_flags_json_without_system_language(client, monkeypatch):
+    """Языка нет ни под одним названием: не подставляем, а сразу говорим об этом."""
+    import tg_code
+    answer, item = _upload(client, _seller_json(system_lang_code="<нет>"))
+    assert item["status"] == "error" and "язык системы" in item["error"]
+    assert any("язык системы" in e for e in answer["errors"])
+    monkeypatch.setattr(tg_code, "request_code", lambda *a, **k: pytest.fail("скрипт не зовём"))
+    r = client.post(f"/api/tg/code/{item['id']}", headers=_hdr(999))
+    assert r.status_code == 400 and "язык системы" in r.json()["detail"]
+
+
+def test_upload_flags_broken_json(client):
+    answer, item = _upload(client, b"{oops")
+    assert item["status"] == "error" and "повреждён" in item["error"]
+
+
+def test_upload_flags_bad_proxy_without_showing_it(client):
+    answer, item = _upload(client, _seller_json(proxy_attach="login:TOPSECRET:10.0.0.1:8000"))
+    assert item["status"] == "error" and item["error"].startswith("прокси:")
+    assert "TOPSECRET" not in json.dumps(answer, ensure_ascii=False) + item["error"]
+
+
+def test_reupload_of_a_fixed_json_clears_the_problem(client):
+    answer, item = _upload(client, _seller_json(system_lang_code="<нет>"))
+    assert item["status"] == "error"
+    gid = client.get("/api/tg/groups", headers=_hdr(999)).json()["items"][0]["id"]
+    client.post("/api/tg/upload", data={"group_id": gid}, headers=_hdr(999),
+                files=[("files", ("1.2.3 Иван.json", _seller_json(), "application/octet-stream"))])
+    item = client.get(f"/api/tg/clients?group_id={gid}", headers=_hdr(999)).json()["items"][0]
+    assert item["status"] == "ready" and not item["error"]
+
+
+# --- сверка уже загруженных аккаунтов (ops/tg_json_audit.py) ---------------------
+
+def _audit_module():
+    import importlib.util
+    import pathlib
+    path = pathlib.Path(__file__).resolve().parent.parent / "ops" / "tg_json_audit.py"
+    spec = importlib.util.spec_from_file_location("tg_json_audit_under_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _old_account(conn, gid, name, json_body):
+    """Аккаунт, загруженный ДО проверки JSON: файлы на диске, в базе «ready»."""
+    folder = tg_store.client_dir("рилликс", 2, name)
+    folder.mkdir(parents=True, exist_ok=True)
+    tg_store.file_path(folder, "session").write_bytes(b"S")
+    tg_store.file_path(folder, "json").write_bytes(json_body)
+    db.tg_upsert_client(conn, gid, name, "ready", "")
+    return tg_store.file_path(folder, "json")
+
+
+def test_audit_only_counts_until_told_to_apply(client):
+    audit = _audit_module()
+    with db.connect() as conn:
+        gid = db.tg_add_group(conn, 2, "рилликс")
+        good = _old_account(conn, gid, "1.2.1 Готов", GOOD_JSON)
+        seller = _old_account(conn, gid, "1.2.2 Продавец", _seller_json())
+        nolang = _old_account(conn, gid, "1.2.3 Без языка", _seller_json(system_lang_code="<нет>"))
+        before = {p: p.read_bytes() for p in (good, seller, nolang)}
+
+        res = audit.audit(conn)
+        assert res["total"] == 3 and res["clean"] == 1
+        assert [f for _, f in res["to_fill"]] == [["system_lang_pack"]]
+        assert len(res["broken"]) == 1 and "язык системы" in res["broken"][0][1]
+        assert [(w, s) for _, w, s in res["status_changes"]] == [("ready", "error")]
+        assert {p: p.read_bytes() for p in before} == before          # диск не тронут
+        assert {c["status"] for c in db.tg_clients(conn, gid)} == {"ready"}   # и база
+
+        text = audit.report(res, apply=False, names=True)
+        assert "Ничего не изменено" in text and "1.2.2 Продавец" in text
+        assert "secret" not in text                                    # прокси не печатаем
+
+        audit.audit(conn, apply=True)
+        assert json.loads(seller.read_text(encoding="utf-8"))["system_lang_pack"] == "en-US"
+        assert good.read_bytes() == before[good] and nolang.read_bytes() == before[nolang]
+        by_name = {c["name"]: c for c in db.tg_clients(conn, gid)}
+        assert by_name["1.2.2 Продавец"]["status"] == "ready"
+        assert by_name["1.2.3 Без языка"]["status"] == "error"
+        assert "язык системы" in by_name["1.2.3 Без языка"]["error"]
+
+        again = audit.audit(conn)                                      # второй проход пуст
+        assert again["to_fill"] == [] and again["status_changes"] == []
+
+
+def test_audit_apply_reports_what_it_could_not_write_and_skips_busy(client, monkeypatch):
+    import tg_config
+    audit = _audit_module()
+    with db.connect() as conn:
+        gid = db.tg_add_group(conn, 2, "рилликс")
+        locked = _old_account(conn, gid, "1.2.1 Занят файл", _seller_json())
+        in_job = _old_account(conn, gid, "1.2.2 В задаче", _seller_json())
+        busy_id = next(c["id"] for c in db.tg_clients(conn, gid) if c["name"] == "1.2.2 В задаче")
+        db.tg_job_create(conn, "check", [(busy_id, "1.2.2 В задаче")])
+        before = {p: p.read_bytes() for p in (locked, in_job)}
+
+        def boom(path):
+            raise PermissionError("файл открыт сайтом")
+
+        monkeypatch.setattr(tg_config, "fill_file", boom)
+        res = audit.audit(conn, apply=True)
+        assert res["to_fill"] == [] and res["busy"] == 1
+        assert [name for name, _ in res["write_failed"]] == ["рилликс / группа 2 / 1.2.1 Занят файл"]
+        assert {p: p.read_bytes() for p in before} == before
+        text = audit.report(res, apply=True, names=False)
+        assert "не удалось записать" in text and "идёт фоновая задача" in text

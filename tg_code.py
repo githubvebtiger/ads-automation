@@ -25,6 +25,8 @@ import threading
 import time
 from pathlib import Path
 
+import tg_config
+
 SCRIPT = Path(os.environ.get(
     "VK_TG_CODE_SCRIPT", Path(__file__).parent / "ops" / "get_code.py"))
 
@@ -51,7 +53,13 @@ def _lock_for(key: str) -> threading.Lock:
         return _locks.setdefault(key, threading.Lock())
 
 
-def _parse(stdout: str) -> dict:
+def lock_for(session_path) -> threading.Lock:
+    """Замок на аккаунт по пути к его сессии — общий для всех, кто трогает файл:
+    и для выдачи кода, и для фоновых задач (tg_jobs)."""
+    return _lock_for(str(Path(session_path)).lower())
+
+
+def parse_answer(stdout: str) -> dict:
     """Последняя непустая строка stdout — это JSON-ответ скрипта."""
     for line in reversed((stdout or "").strip().splitlines()):
         line = line.strip()
@@ -87,7 +95,7 @@ def request_code(session_path, json_path=None, *, now=time.monotonic,
                  run=subprocess.run) -> str:
     """Возвращает пятизначный код или бросает CodeError с понятным текстом."""
     session = Path(session_path)
-    key = str(session).lower()
+    key = str(session).lower()          # тот же ключ, что в lock_for
     if not SCRIPT.is_file():
         raise CodeError(f"Скрипт получения кода не найден: {SCRIPT}")
 
@@ -99,6 +107,11 @@ def request_code(session_path, json_path=None, *, now=time.monotonic,
         if waited < COOLDOWN:
             raise CodeError(f"Слишком часто — подождите {int(COOLDOWN - waited) + 1} с")
         _last_run[key] = now()
+
+        # Файл могли положить в папку руками, минуя загрузку: недостающие названия
+        # полей дописываем и здесь. Под замком — чтобы не писать JSON, пока его
+        # читает скрипт.
+        tg_config.fill_file_quiet(json_path or session.with_suffix(".json"))
 
         cmd = [sys.executable, str(SCRIPT), "--session", str(session),
                "--timeout", str(CONNECT_TIMEOUT),
@@ -119,7 +132,7 @@ def request_code(session_path, json_path=None, *, now=time.monotonic,
         except OSError as exc:
             raise CodeError(f"Не удалось запустить скрипт: {exc}")
 
-        data = _parse(p.stdout)
+        data = parse_answer(p.stdout)
         if data.get("status") == "ok" and str(data.get("code") or "").strip():
             return str(data["code"]).strip()      # строкой: ведущий ноль терять нельзя
         raise CodeError(_humanize(str(data.get("message") or "Код получить не удалось")))

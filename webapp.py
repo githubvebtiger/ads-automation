@@ -17,6 +17,8 @@ import os
 import re
 import threading
 
+from contextlib import asynccontextmanager, contextmanager
+
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -29,6 +31,8 @@ import worker
 import db
 import login_schedule
 import tg_code
+import tg_jobs
+import tg_lock
 import tg_store
 import undetectable
 import webauth
@@ -42,7 +46,22 @@ LINK_MAX_AGE = int(os.environ.get("VK_WEBAPP_LINK_MAX_AGE", "300"))
 BOT_USERNAME = os.environ.get("VK_BOT_USERNAME", "").lstrip("@")
 COOKIE = "session"
 
-app = FastAPI(title="ads-automation webapp")
+
+
+@asynccontextmanager
+async def _lifespan(_app):
+    """Исполнитель фоновых задач Telegram живёт в этом же процессе (почему — см.
+    tg_jobs). VK_TG_JOBS=0 его отключает: второй экземпляр сайта, поднятый для
+    отладки на той же базе, не должен разбирать чужую очередь."""
+    if os.environ.get("VK_TG_JOBS", "1") != "0":
+        tg_jobs.runner.start()
+    try:
+        yield
+    finally:
+        tg_jobs.runner.stop()
+
+
+app = FastAPI(title="ads-automation webapp", lifespan=_lifespan)
 
 _token_cache = {"v": None}
 
@@ -1898,7 +1917,87 @@ class TgTitleBody(BaseModel):
 
 def _tg_group_view(g: dict) -> dict:
     return {"id": g["id"], "number": g["number"], "title": g.get("title") or "",
-            "owner": g.get("owner") or "", "clients": g.get("clients", 0)}
+            "owner": g.get("owner") or "", "clients": g.get("clients", 0),
+            "problems": g.get("problems", 0)}
+
+
+def _tg_client_view(c: dict, busy=frozenset()) -> dict:
+    """Аккаунт для страницы: итог проверки разобран, занятость фоновой задачей видна."""
+    d = dict(c)
+    try:
+        d["tg_info"] = json.loads(d.get("tg_info") or "null")
+    except ValueError:
+        d["tg_info"] = None
+    d["busy"] = d["id"] in busy
+    return d
+
+
+TG_BUSY = "По этим аккаунтам идёт фоновая задача — дождитесь её окончания или отмените."
+
+
+def _tg_refuse_if_busy(conn, group_id: int | None = None, client_id: int | None = None) -> None:
+    """Файлы аккаунта, над которым работает задача, нельзя двигать и удалять:
+    сессия открыта скриптом, и перенос папки оставил бы половину файлов на месте."""
+    busy = db.tg_busy_clients(conn, group_id)
+    if client_id is not None:
+        busy &= {int(client_id)}
+    if busy:
+        raise HTTPException(status_code=409, detail=TG_BUSY)
+
+
+TG_IN_USE = ("С аккаунтом сейчас работают (запрос кода или проверка) — "
+             "подождите минуту и повторите.")
+
+
+def _tg_try_hold(sessions) -> list | None:
+    """Занимает аккаунты на время работы с их файлами — теми же замками, что берут
+    выдача кода (в памяти процесса) и скрипты (замок-файл, см. tg_lock). Вернёт,
+    чем их отпустить, или None, если хоть один сейчас занят: не ждём, а отказываем."""
+    held: list = []
+    for session in sessions:
+        mem = tg_code.lock_for(session)
+        if not mem.acquire(blocking=False):
+            _tg_release(held)
+            return None
+        held.append(mem.release)
+        proc = tg_lock.session_lock(session)
+        if not proc.acquire():
+            _tg_release(held)
+            return None
+        held.append(proc.release)
+    return held
+
+
+def _tg_release(held: list) -> None:
+    for release in reversed(held):
+        try:
+            release()
+        except Exception:
+            pass
+
+
+@contextmanager
+def _tg_hold(sessions):
+    """Блок, в котором файлы этих аккаунтов наши. Заняты — ответ 409. Сбой диска
+    (файл открыт кем-то мимо замков) — тоже понятный ответ, а не «500»."""
+    held = _tg_try_hold(sessions)
+    if held is None:
+        raise HTTPException(status_code=409, detail=TG_IN_USE)
+    try:
+        yield
+    except OSError as exc:
+        raise HTTPException(status_code=409,
+                            detail=f"Не удалось изменить файлы аккаунта: {exc}")
+    finally:
+        _tg_release(held)
+
+
+def _tg_group_sessions(conn, g: dict) -> list[Path]:
+    """Файлы сессий всех аккаунтов группы (у ничьей группы папки нет)."""
+    if not g.get("owner"):
+        return []
+    return [tg_store.session_file(g["owner"], g["number"], c["name"], g.get("title") or "")
+            for c in db.tg_clients(conn, g["id"])]
 
 
 @app.get("/api/tg/groups")
@@ -1936,12 +2035,14 @@ def api_tg_group_title(group_id: int, body: TgTitleBody,
         g = db.tg_get_group(conn, group_id)
         if not g:
             raise HTTPException(status_code=404, detail="Группа не найдена")
-        try:
-            tg_store.rename_group(g.get("owner"), g["number"],
-                                  g.get("title") or "", body.title)
-        except tg_store.TgStoreError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
-        db.tg_set_title(conn, group_id, body.title)
+        _tg_refuse_if_busy(conn, group_id)
+        with _tg_hold(_tg_group_sessions(conn, g)):
+            try:
+                tg_store.rename_group(g.get("owner"), g["number"],
+                                      g.get("title") or "", body.title)
+            except tg_store.TgStoreError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+            db.tg_set_title(conn, group_id, body.title)
         return {"ok": True}
 
 
@@ -1958,16 +2059,18 @@ def api_tg_group_assign(group_id: int, body: TgOwnerBody,
         new = db.tg_norm_owner(body.owner)
         if (old or "") == (new or ""):
             return {"ok": True, "unchanged": True}
-        try:
-            db.tg_assign_group(conn, group_id, new)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
-        if new:
+        _tg_refuse_if_busy(conn, group_id)
+        with _tg_hold(_tg_group_sessions(conn, g)):
             try:
-                tg_store.move_group(old, new, g["number"], g.get("title") or "")
-            except tg_store.TgStoreError as exc:
-                db.tg_assign_group(conn, group_id, old)     # откат: БД не должна врать про диск
+                db.tg_assign_group(conn, group_id, new)
+            except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc))
+            if new:
+                try:
+                    tg_store.move_group(old, new, g["number"], g.get("title") or "")
+                except (tg_store.TgStoreError, OSError) as exc:
+                    db.tg_assign_group(conn, group_id, old)  # откат: БД не должна врать про диск
+                    raise HTTPException(status_code=400, detail=str(exc))
         return {"ok": True}
 
 
@@ -1977,8 +2080,10 @@ def api_tg_group_delete(group_id: int, u: dict = Depends(require("admin", "issue
         g = db.tg_get_group(conn, group_id)
         if not g:
             raise HTTPException(status_code=404, detail="Группа не найдена")
-        tg_store.delete_group(g.get("owner"), g["number"], g.get("title") or "")
-        db.tg_delete_group(conn, group_id)
+        _tg_refuse_if_busy(conn, group_id)
+        with _tg_hold(_tg_group_sessions(conn, g)):
+            tg_store.delete_group(g.get("owner"), g["number"], g.get("title") or "")
+            db.tg_delete_group(conn, group_id)
         return {"ok": True}
 
 
@@ -1988,7 +2093,8 @@ def api_tg_clients(group_id: int, u: dict = Depends(require("admin", "issuer")))
         g = db.tg_get_group(conn, group_id)
         if not g:
             raise HTTPException(status_code=404, detail="Группа не найдена")
-        return {"items": db.tg_clients(conn, group_id)}
+        busy = db.tg_busy_clients(conn, group_id)
+        return {"items": [_tg_client_view(c, busy) for c in db.tg_clients(conn, group_id)]}
 
 
 @app.post("/api/tg/upload")
@@ -2027,14 +2133,39 @@ async def api_tg_upload(group_id: int = Form(...), files: list[UploadFile] = Fil
                 continue
             picked.setdefault(name, {})[kind] = await f.read()
         saved = 0
+        # Аккаунт, над которым идёт фоновая задача, не перезаписываем: файл сессии
+        # сейчас открыт скриптом. Остальные из той же пачки загружаются как обычно.
+        busy_ids = db.tg_busy_clients(conn, group_id)
+        known = db.tg_clients(conn, group_id)
+        busy_names = {c["name"].casefold() for c in known if c["id"] in busy_ids}
+        checked = {c["name"].casefold(): c.get("check_state") for c in known}
         for name, blobs in picked.items():
+            if name.casefold() in busy_names:
+                errors.append(f"{name}: идёт фоновая задача — файлы не заменены")
+                continue
+            # И тот, по которому прямо сейчас берут код или идёт проверка в другом
+            # процессе: сессия открыта, заменить файл под ней нельзя.
+            held = _tg_try_hold([tg_store.session_file(
+                g["owner"], g["number"], name, g.get("title") or "")])
+            if held is None:
+                errors.append(f"{name}: с аккаунтом сейчас работают — файлы не заменены")
+                continue
             try:
                 status, error = tg_store.save_client_files(
                     g["owner"], g["number"], name, blobs, g.get("title") or "")
             except tg_store.TgStoreError as exc:
                 errors.append(f"{name}: {exc}")
                 continue
-            db.tg_upsert_client(conn, group_id, name, status, error)
+            except OSError as exc:
+                errors.append(f"{name}: не удалось записать файлы ({exc})")
+                continue
+            finally:
+                _tg_release(held)
+            # Заменили файл сессии — итог прошлой проверки к нему уже не относится.
+            # Заменили только JSON — не относится тот итог, что был про JSON или связь
+            # (прокси берётся из JSON); «жива» и «не действует» — про сессию, они в силе.
+            stale = "session" in blobs or checked.get(name.casefold()) in ("config", "network")
+            db.tg_upsert_client(conn, group_id, name, status, error, reset_check=stale)
             saved += 1
             if status != "ready":
                 errors.append(f"{name}: {error}")
@@ -2047,9 +2178,14 @@ def api_tg_client_delete(client_id: int, u: dict = Depends(require("admin", "iss
         c = db.tg_get_client(conn, client_id)
         if not c:
             raise HTTPException(status_code=404, detail="Клиент не найден")
-        tg_store.delete_client(c["group_owner"], c["group_number"], c["name"],
-                               c.get("group_title") or "")
-        db.tg_delete_client(conn, client_id)
+        _tg_refuse_if_busy(conn, client_id=client_id)
+        session = (tg_store.session_file(c["group_owner"], c["group_number"], c["name"],
+                                         c.get("group_title") or "")
+                   if c.get("group_owner") else None)
+        with _tg_hold([session] if session else []):
+            tg_store.delete_client(c["group_owner"], c["group_number"], c["name"],
+                                   c.get("group_title") or "")
+            db.tg_delete_client(conn, client_id)
         return {"ok": True}
 
 
@@ -2066,7 +2202,7 @@ def api_tg_my(u: dict = Depends(require("admin", "issuer", "user"))):
         for g in db.tg_groups(conn, nick):
             out.append({"id": g["id"], "number": g["number"],
                         "title": g.get("title") or "",
-                        "items": db.tg_clients(conn, g["id"])})
+                        "items": [_tg_client_view(c) for c in db.tg_clients(conn, g["id"])]})
         return {"groups": out}
 
 
@@ -2098,6 +2234,97 @@ def api_tg_code(client_id: int, u: dict = Depends(require("admin", "issuer", "us
     with db.connect() as conn:
         db.log_event(conn, c["name"], "tg_code", "код запросил " + str(u["chat_id"]))
     return {"ok": True, "code": code}
+
+
+# --- Телеграм: фоновые задачи ---------------------------------------------------
+# Сайт только ставит задачу и показывает её ход; исполняет tg_jobs.runner. Доступ —
+# админ и выдающие: сотруднику остаётся одно действие, «получить код».
+
+class TgJobBody(BaseModel):
+    kind: str
+    group_id: int | None = None       # вся группа…
+    client_ids: list[int] = []        # …или конкретные аккаунты
+
+
+TG_JOB_MAX = 500      # потолок на одну задачу: дальше это уже ошибка, а не пачка
+
+
+def _tg_job_view(job: dict) -> dict:
+    kind = tg_jobs.KINDS.get(job["kind"])
+    return {"id": job["id"], "kind": job["kind"],
+            "title": kind.title if kind else job["kind"],
+            "status": job["status"], "cancelling": bool(job.get("cancel")),
+            "total": job.get("total", 0), "counts": job.get("counts", {}),
+            "created_at": job.get("created_at"), "started_at": job.get("started_at"),
+            "finished_at": job.get("finished_at")}
+
+
+@app.post("/api/tg/jobs")
+def api_tg_job_add(body: TgJobBody, u: dict = Depends(require("admin", "issuer"))):
+    """Ставит задачу в очередь. В неё попадают только готовые и свободные аккаунты;
+    сколько осталось за бортом и почему — в ответе, чтобы это не прошло молча."""
+    if body.kind not in tg_jobs.KINDS:
+        raise HTTPException(status_code=400, detail="Неизвестный вид задачи")
+    with db.connect() as conn:
+        if body.client_ids:
+            found = [db.tg_get_client(conn, i) for i in dict.fromkeys(body.client_ids)]
+            clients = [c for c in found if c]
+        elif body.group_id is not None:
+            if not db.tg_get_group(conn, body.group_id):
+                raise HTTPException(status_code=404, detail="Группа не найдена")
+            clients = db.tg_clients(conn, body.group_id)
+        else:
+            raise HTTPException(status_code=400, detail="Не выбраны аккаунты")
+        busy = db.tg_busy_clients(conn)
+        not_ready = [c for c in clients if c.get("status") != "ready"]
+        in_work = [c for c in clients if c.get("status") == "ready" and c["id"] in busy]
+        take = [c for c in clients if c.get("status") == "ready" and c["id"] not in busy]
+        if not take:
+            why = ("все выбранные аккаунты уже в очереди" if in_work else
+                   "у выбранных аккаунтов не готовы файлы" if not_ready else "аккаунтов нет")
+            raise HTTPException(status_code=400, detail="Нечего запускать: " + why)
+        if len(take) > TG_JOB_MAX:
+            raise HTTPException(status_code=400,
+                                detail=f"Слишком много аккаунтов в одной задаче (больше {TG_JOB_MAX})")
+        job_id = db.tg_job_create(conn, body.kind, [(c["id"], c["name"]) for c in take],
+                                  by=str(u["chat_id"]))
+    tg_jobs.runner.wake()
+    return {"ok": True, "id": job_id, "total": len(take),
+            "skipped_not_ready": len(not_ready), "skipped_busy": len(in_work)}
+
+
+@app.get("/api/tg/jobs")
+def api_tg_jobs(u: dict = Depends(require("admin", "issuer"))):
+    with db.connect() as conn:
+        items = [_tg_job_view(j) for j in db.tg_jobs_recent(conn)]
+    return {"items": items,
+            "active": any(j["status"] in db.TG_JOB_ACTIVE for j in items)}
+
+
+@app.get("/api/tg/jobs/{job_id}")
+def api_tg_job(job_id: int, u: dict = Depends(require("admin", "issuer"))):
+    with db.connect() as conn:
+        job = db.tg_job_get(conn, job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Задача не найдена")
+        rows = db.tg_job_items(conn, job_id)
+    return {"job": _tg_job_view(job),
+            "items": [{"client_id": r["client_id"], "name": r["name"], "status": r["status"],
+                       "result": r["result"], "finished_at": r["finished_at"]} for r in rows]}
+
+
+@app.post("/api/tg/jobs/{job_id}/cancel")
+def api_tg_job_cancel(job_id: int, u: dict = Depends(require("admin", "issuer"))):
+    """Отмена. Идущая задача остановится после текущего аккаунта — операцию над
+    аккаунтом посередине не обрываем."""
+    with db.connect() as conn:
+        if not db.tg_job_get(conn, job_id):
+            raise HTTPException(status_code=404, detail="Задача не найдена")
+        state = db.tg_job_cancel(conn, job_id)
+    if not state:
+        raise HTTPException(status_code=400, detail="Задача уже завершена")
+    tg_jobs.runner.wake()
+    return {"ok": True, "status": state}
 
 
 # --- статика (фронтенд Mini App) ----------------------------------------------

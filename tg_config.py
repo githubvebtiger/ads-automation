@@ -1,0 +1,352 @@
+"""Конфиг Telegram-аккаунта (JSON рядом с сессией) и строка прокси — один разбор на всё.
+
+Раньше каждый скрипт читал JSON по-своему, и один и тот же файл проходил в одном
+месте и падал в другом: кто-то знал только `system_lang_pack`, кто-то только
+`app_id`, а прокси в виде `socks5://…` понимал один модуль из четырёх. Здесь
+правила записаны один раз, и ими пользуются и сайт, и все скрипты в ops/.
+
+Модуль намеренно «чистый»: ни Telethon, ни сети, ни базы. Его можно звать из
+веб-приложения при загрузке файла и проверять тестами без единой заглушки.
+
+Три правила, ради которых он написан:
+
+* **Поле ищем под всеми известными названиями.** Продавцы пишут `lang_code` и
+  `system_lang_code`, наши программы — `lang_pack` и `system_lang_pack`; встречаются
+  и `api_id`/`api_hash` вместо `app_id`/`app_hash`.
+* **Недостающее название дописываем в файл, чужое не трогаем.** Тогда тот же JSON
+  начинает проходить и в сторонних программах. Существующие поля не меняются и не
+  удаляются — это чужие данные (`spamblock`, `register_time` и т.п.).
+* **Значение не выдумываем.** Языка нет ни под одним названием — это ошибка, а не
+  повод подставить `en`: сессия создавалась с каким-то другим, и угадывать отпечаток
+  устройства наугад хуже, чем остановиться.
+
+В текст ошибок никогда не попадает содержимое полей: строка прокси — это логин и
+пароль, а ошибку увидит сотрудник.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from pathlib import Path
+from urllib.parse import unquote
+
+
+class ConfigError(Exception):
+    """Проблема с JSON или прокси, которую можно показать человеку как есть."""
+
+
+# Каноническое название → под какими ещё названиями это поле встречается.
+ALIASES: dict[str, tuple[str, ...]] = {
+    "app_id": ("api_id",),
+    "app_hash": ("api_hash",),
+    "device": ("device_model",),
+    "lang_pack": ("lang_code",),
+    "system_lang_pack": ("system_lang_code",),
+}
+
+# У части продавцов `lang_pack` — не язык, а ТИП ПРИЛОЖЕНИЯ, а язык лежит в
+# `lang_code`. Отправить такое в Telegram как язык значит сообщить ему, что
+# интерфейс на языке «tdesktop».
+APP_PACKS = frozenset({"tdesktop", "android", "android_x", "ios", "macos",
+                       "weba", "webk", "webz", "web"})
+
+# Без этих полей к Telegram не подключиться. Прокси обязателен наравне с ключами:
+# выход с адреса сервера сводит все аккаунты к одному отпечатку.
+REQUIRED = ("app_id", "app_hash", "device", "app_version", "sdk",
+            "lang_pack", "system_lang_pack", "proxy_attach")
+
+LABELS = {
+    "app_id": "app_id (или api_id)",
+    "app_hash": "app_hash (или api_hash)",
+    "device": "device (или device_model)",
+    "app_version": "app_version",
+    "sdk": "sdk",
+    "lang_pack": "язык приложения (lang_pack или lang_code)",
+    "system_lang_pack": "язык системы (system_lang_pack или system_lang_code)",
+    "proxy_attach": "прокси (proxy_attach)",
+}
+
+PROXY_SCHEMES = ("socks5", "socks4", "http")
+_SCHEME_ALIASES = {"socks5h": "socks5", "socks": "socks5", "socks4a": "socks4"}
+
+_USERINFO_TAIL = re.compile(r"@[^:@/]+:\d+/?$")
+
+# Код входа: 5 цифр, у части аккаунтов 6. Отдельным числом: не часть более длинного
+# числа и не цифры внутри слова — иначе за код сошла бы модель телефона из
+# уведомления о входе («Xiaomi 23021RAAEG», «SM-A51234»).
+_CODE_RE = re.compile(r"(?<!\w)\d{5,6}(?!\w)")
+
+
+def filled(value) -> bool:
+    """Есть ли в поле что-то осмысленное. `null`, пустая строка и пробелы — нет."""
+    if value is None or isinstance(value, bool):
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    return True
+
+
+def _is_app_pack(value) -> bool:
+    return isinstance(value, str) and value.strip().lower() in APP_PACKS
+
+
+def resolve(raw: dict) -> dict:
+    """Копия конфига, где каждое поле лежит под каноническим названием.
+
+    Только в памяти: файл не меняется. Этим результатом пользуются скрипты.
+    """
+    cfg = dict(raw)
+    for canon, aliases in ALIASES.items():
+        if filled(cfg.get(canon)):
+            continue
+        for alias in aliases:
+            if filled(cfg.get(alias)):
+                cfg[canon] = cfg[alias]
+                break
+    # Тип приложения в lang_pack: язык берём из lang_code, если он там есть. Если
+    # нет — оставляем как было: аккаунт с таким JSON уже работал, и отказать ему
+    # теперь значило бы сломать работающее (см. warnings).
+    code = raw.get("lang_code")
+    if _is_app_pack(cfg.get("lang_pack")) and filled(code) and not _is_app_pack(code):
+        cfg["lang_pack"] = code
+    return cfg
+
+
+def warnings(raw: dict) -> list[str]:
+    """Что в конфиге подозрительно, но работать не мешает."""
+    if _is_app_pack(resolve(raw).get("lang_pack")):
+        return ["в lang_pack записан тип приложения, а языка (lang_code) нет — "
+                "в Telegram уходит он вместо языка"]
+    return []
+
+
+def additions(raw: dict) -> dict:
+    """Что дописать в файл: канонические поля, которых нет, но есть их двойник.
+
+    Заполненное поле не перезаписываем никогда — даже `lang_pack: "tdesktop"`:
+    это значение положил продавец, и другая программа может на него рассчитывать.
+    """
+    out = {}
+    for canon, aliases in ALIASES.items():
+        if filled(raw.get(canon)):
+            continue
+        for alias in aliases:
+            value = raw.get(alias)
+            if filled(value) and not (canon == "lang_pack" and _is_app_pack(value)):
+                out[canon] = value
+                break
+    return out
+
+
+def problems(raw: dict) -> list[str]:
+    """Что мешает работать с аккаунтом. Пустой список — конфиг годен."""
+    cfg = resolve(raw)
+    out = []
+    missing = [LABELS[k] for k in REQUIRED if not filled(cfg.get(k))]
+    if missing:
+        out.append("в JSON нет: " + ", ".join(missing))
+    if filled(cfg.get("app_id")):
+        try:
+            if int(cfg["app_id"]) <= 0:
+                raise ValueError
+        except (TypeError, ValueError, OverflowError):
+            out.append("app_id должен быть положительным числом")
+    if filled(cfg.get("proxy_attach")):
+        try:
+            parse_proxy(cfg["proxy_attach"])
+        except ConfigError as exc:
+            out.append(f"прокси: {exc}")
+    return out
+
+
+def read(json_path) -> dict:
+    """JSON с диска как есть. BOM в начале файла — не ошибка."""
+    path = Path(json_path)
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        raise ConfigError("JSON-файл не найден") from None
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ConfigError(f"JSON не читается ({type(exc).__name__})") from None
+    return parse(text)
+
+
+def parse(text: str) -> dict:
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        raise ConfigError(f"JSON повреждён: {exc}") from None
+    if not isinstance(data, dict):
+        raise ConfigError("JSON должен быть объектом {…}")
+    return data
+
+
+def load(json_path) -> dict:
+    """Готовый к работе конфиг (см. resolve) или ConfigError с перечнем проблем."""
+    raw = read(json_path)
+    found = problems(raw)
+    if found:
+        raise ConfigError("; ".join(found))
+    return resolve(raw)
+
+
+def write(json_path, data: dict) -> None:
+    """Пишет JSON через временный файл: полузаписанный конфиг никто не увидит."""
+    path = Path(json_path)
+    tmp = path.with_name(path.name + ".part")
+    try:
+        try:
+            text = json.dumps(data, ensure_ascii=False, indent=2)
+            text.encode("utf-8")
+        except UnicodeEncodeError:
+            # Оборванный эмодзи в имени (одиночный суррогат) в UTF-8 не пишется.
+            # Оставляем его таким же экранированным, каким он пришёл в файле.
+            text = json.dumps(data, ensure_ascii=True, indent=2)
+        tmp.write_text(text + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    except Exception:
+        tmp.unlink(missing_ok=True)       # недописанный файл за собой не оставляем
+        raise
+
+
+def fill_file(json_path) -> list[str]:
+    """Дописывает в файл недостающие названия полей. Возвращает, что дописано.
+
+    Новые поля встают в конец, порядок и значения остальных сохраняются.
+    """
+    raw = read(json_path)
+    add = additions(raw)
+    if not add:
+        return []
+    raw.update(add)
+    write(json_path, raw)
+    return sorted(add)
+
+
+def fill_file_quiet(json_path) -> list[str]:
+    """То же, но без исключений: дописать поля — удобство, а не условие работы.
+
+    Скрипты читают конфиг через resolve() и обойдутся без дописанных полей, так что
+    занятый другим процессом файл — не повод отменять операцию.
+    """
+    try:
+        return fill_file(json_path)
+    except (ConfigError, OSError, ValueError):
+        return []
+
+
+def credentials(cfg: dict) -> tuple[int, str]:
+    """(api_id, api_hash) из готового конфига."""
+    try:
+        api_id = int(cfg.get("app_id"))
+    except (TypeError, ValueError, OverflowError):
+        raise ConfigError("app_id должен быть положительным числом") from None
+    if api_id <= 0 or not filled(cfg.get("app_hash")):
+        raise ConfigError("app_id должен быть положительным числом, app_hash — непустым")
+    return api_id, str(cfg["app_hash"]).strip()
+
+
+def client_kwargs(cfg: dict) -> dict:
+    """Отпечаток устройства в тех названиях, которые принимает TelegramClient."""
+    return {
+        "device_model": str(cfg["device"]),
+        "system_version": str(cfg["sdk"]),
+        "app_version": str(cfg["app_version"]),
+        "lang_code": str(cfg["lang_pack"]),
+        "system_lang_code": str(cfg["system_lang_pack"]),
+    }
+
+
+# --- прокси --------------------------------------------------------------------
+
+def _proxy(scheme: str, host, port, username=None, password=None) -> dict:
+    scheme = _SCHEME_ALIASES.get(scheme, scheme)
+    if scheme not in PROXY_SCHEMES:
+        raise ConfigError("неподдерживаемый тип (нужен socks5, socks4 или http)")
+    if not host:
+        raise ConfigError("не указан хост")
+    try:
+        port = int(port)
+    except (TypeError, ValueError):
+        raise ConfigError("порт не является числом") from None
+    if not 1 <= port <= 65535:
+        raise ConfigError("порт вне диапазона 1–65535")
+    out = {"proxy_type": scheme, "addr": str(host), "port": port, "rdns": True}
+    if username:
+        out["username"] = username
+    if password not in (None, ""):
+        out["password"] = password
+    return out
+
+
+def _proxy_from_address(scheme: str, rest: str, decode: bool) -> dict:
+    """«логин:пароль@хост:порт» или «хост:порт». Делим по ПОСЛЕДНЕЙ «@» и последнему
+    двоеточию руками: urlparse спотыкается о «#», «/» и «?» в пароле."""
+    creds, at, hostport = rest.strip().rstrip("/").rpartition("@")
+    host, sep, port = hostport.rpartition(":")
+    if not sep:
+        raise ConfigError("в адресе нет хоста или порта")
+    user = password = None
+    if at:
+        user, has_password, password = creds.partition(":")
+        if decode:                      # в настоящем URL спецсимволы закодированы
+            user, password = unquote(user), unquote(password)
+        user = user or None
+        password = password if has_password else None
+    return _proxy(scheme, host.strip("[] "), port.strip(), user, password)
+
+
+def _proxy_from_colons(text: str) -> dict:
+    parts = text.split(":")
+    scheme = "socks5"
+    head = parts[0].strip().lower()
+    if head in PROXY_SCHEMES or head in _SCHEME_ALIASES:
+        scheme, parts = head, parts[1:]
+    if len(parts) < 2:
+        raise ConfigError("ожидается хост:порт или хост:порт:логин:пароль")
+    host, port, rest = parts[0].strip(), parts[1].strip(), parts[2:]
+    user = (rest[0] or None) if rest else None
+    # В пароле может быть двоеточие — всё после логина считаем паролем.
+    password = ":".join(rest[1:]) if len(rest) > 1 else None
+    return _proxy(scheme, host, port, user, password)
+
+
+def parse_proxy(value) -> dict:
+    """Строка прокси → словарь для TelegramClient(proxy=…).
+
+    Понимает всё, что встречается в `proxy_attach`:
+
+        хост:порт                          хост:порт:логин:пароль
+        socks5:хост:порт:логин:пароль      логин:пароль@хост:порт
+        socks5://логин:пароль@хост:порт    socks4://…   http://…
+
+    Тип по умолчанию — socks5. Имена резолвит прокси (rdns), а не сервер.
+    """
+    text = str(value if value is not None else "").strip()
+    if not text:
+        raise ConfigError("строка пустая")
+    if "://" in text:
+        scheme, _, rest = text.partition("://")
+        return _proxy_from_address(scheme.strip().lower(), rest, decode=True)
+    # «логин:пароль@хост:порт» узнаём по двум признакам сразу: после последней «@»
+    # ровно хост и числовой порт, а до неё — не больше одного двоеточия. Иначе «@»
+    # это символ пароля в записи через двоеточия («хост:порт:логин:па@роль:123»),
+    # и принять её за адрес значило бы молча подключаться не к тому прокси.
+    if _USERINFO_TAIL.search(text) and text.rpartition("@")[0].count(":") <= 1:
+        return _proxy_from_address("socks5", text, decode=False)
+    return _proxy_from_colons(text)
+
+
+def proxy_label(proxy: dict) -> str:
+    """Прокси для журнала и экрана: тип и адрес, без логина и пароля."""
+    return f"{proxy.get('proxy_type')} {proxy.get('addr')}:{proxy.get('port')}"
+
+
+# --- код входа -----------------------------------------------------------------
+
+def find_code(text) -> str | None:
+    """Код подтверждения в тексте сообщения от Telegram (5 или 6 цифр)."""
+    m = _CODE_RE.search(str(text or ""))
+    return m.group(0) if m else None

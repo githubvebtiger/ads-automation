@@ -139,7 +139,40 @@ CREATE TABLE IF NOT EXISTS tg_clients (
     updated_at TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_tgclient_name ON tg_clients(group_id, name COLLATE NOCASE);
+-- Фоновые задачи над Telegram-аккаунтами (проверка сессий, настройка и т.п.).
+-- Задача — это список аккаунтов и что с ними сделать; исполняет её поток внутри
+-- веб-приложения, по одному аккаунту за раз. Секреты (пароль 2FA) сюда не пишем.
+CREATE TABLE IF NOT EXISTS tg_jobs (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind        TEXT NOT NULL,   -- check | ...
+    status      TEXT NOT NULL,   -- queued | running | done | cancelled | interrupted
+    params      TEXT,            -- JSON с настройками задачи (без секретов)
+    cancel      INTEGER NOT NULL DEFAULT 0,   -- просьба остановиться после текущего аккаунта
+    created_by  TEXT,
+    created_at  TEXT,
+    started_at  TEXT,
+    finished_at TEXT
+);
+CREATE TABLE IF NOT EXISTS tg_job_items (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id      INTEGER NOT NULL,
+    client_id   INTEGER,
+    name        TEXT,            -- имя аккаунта на момент постановки (аккаунт могут удалить)
+    status      TEXT NOT NULL,   -- queued | running | ok | failed | skipped
+    result      TEXT,            -- JSON: что получилось или почему нет
+    started_at  TEXT,
+    finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_tgjobitem_job ON tg_job_items(job_id);
 """
+
+# Колонки tg_clients, добавленные позже: итог последней проверки сессии.
+_LATER_COLUMNS_TGCLIENT = (
+    ("check_state", "TEXT"),   # alive | dead | banned | flood | network | config | error
+    ("check_text", "TEXT"),    # пояснение человеческим языком
+    ("checked_at", "TEXT"),
+    ("tg_info", "TEXT"),       # JSON: user_id, username, имя — что вернул Telegram
+)
 
 # Колонки notifications, добавленные позже — миграция старых БД.
 _LATER_COLUMNS_NOTIF = (
@@ -257,6 +290,10 @@ def init(conn) -> None:
     # Номер уникален в пределах сотрудника: у разных владельцев группа 2 своя.
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_tggroup_owner "
                  "ON tg_groups(owner, number)")
+    ccols = {r[1] for r in conn.execute("PRAGMA table_info(tg_clients)").fetchall()}
+    for col, coltype in _LATER_COLUMNS_TGCLIENT:
+        if col not in ccols:
+            conn.execute(f"ALTER TABLE tg_clients ADD COLUMN {col} {coltype}")
 
 
 def upsert_account(conn, account: dict, now: str | None = None) -> None:
@@ -1418,9 +1455,17 @@ def tg_get_group(conn, group_id: int) -> dict | None:
     return dict(row) if row else None
 
 
+# Итоги проверки, при которых аккаунт считается проблемным (страница делит так же).
+TG_CHECK_BAD = ("dead", "banned", "config", "files", "network", "flood", "error")
+
+
 def tg_groups(conn, owner=None) -> list[dict]:
-    """Группы: все, либо только этого сотрудника (по нику). С числом клиентов."""
-    sql = ("SELECT g.*, (SELECT COUNT(*) FROM tg_clients c WHERE c.group_id=g.id) AS clients "
+    """Группы: все, либо только этого сотрудника (по нику). С числом клиентов и
+    числом проблемных среди них: файлы не в порядке или проверка сессии не прошла."""
+    bad = ",".join("'%s'" % s for s in TG_CHECK_BAD)
+    sql = ("SELECT g.*, (SELECT COUNT(*) FROM tg_clients c WHERE c.group_id=g.id) AS clients, "
+           "(SELECT COUNT(*) FROM tg_clients c WHERE c.group_id=g.id "
+           f" AND (c.status!='ready' OR c.check_state IN ({bad}))) AS problems "
            "FROM tg_groups g")
     args: tuple = ()
     who = tg_norm_owner(owner)
@@ -1455,8 +1500,12 @@ def tg_delete_group(conn, group_id: int) -> None:
 
 
 def tg_upsert_client(conn, group_id: int, name: str, status: str = "ready",
-                     error: str = "", now: str | None = None) -> int:
-    """Заводит клиента или обновляет его состояние. Вернёт id."""
+                     error: str = "", now: str | None = None,
+                     reset_check: bool = False) -> int:
+    """Заводит клиента или обновляет его состояние. Вернёт id.
+
+    reset_check — забыть итог прошлой проверки сессии: файл сессии заменили, и
+    «жива, проверено вчера» относилось бы уже не к нему."""
     now = now or _now()
     name = (name or "").strip()
     # Сравниваем без учёта регистра: на диске Windows «Васич» и «ВасИч» — одна и та
@@ -1470,6 +1519,9 @@ def tg_upsert_client(conn, group_id: int, name: str, status: str = "ready",
     if row:
         conn.execute("UPDATE tg_clients SET name=?, status=?, error=?, updated_at=? WHERE id=?",
                      (name, status, error or None, now, row["id"]))
+        if reset_check:
+            conn.execute("UPDATE tg_clients SET check_state=NULL, check_text=NULL, "
+                         "checked_at=NULL, tg_info=NULL WHERE id=?", (row["id"],))
         conn.commit()
         return int(row["id"])
     cur = conn.execute(
@@ -1498,3 +1550,180 @@ def tg_get_client(conn, client_id: int) -> dict | None:
 def tg_delete_client(conn, client_id: int) -> None:
     conn.execute("DELETE FROM tg_clients WHERE id=?", (int(client_id),))
     conn.commit()
+
+
+def tg_set_check(conn, client_id: int, state: str, text: str = "", info: dict | None = None,
+                 now: str | None = None) -> None:
+    """Запоминает итог проверки сессии. info — что вернул Telegram (без телефона)."""
+    conn.execute(
+        "UPDATE tg_clients SET check_state=?, check_text=?, checked_at=?, "
+        "tg_info=COALESCE(?, tg_info) WHERE id=?",
+        (state, text or None, now or _now(),
+         json.dumps(info, ensure_ascii=False) if info else None, int(client_id)))
+    conn.commit()
+
+
+# --- Телеграм: фоновые задачи ---------------------------------------------------
+# Постановка и учёт. Исполняет задачи tg_jobs.Runner — БД не знает, что именно
+# делается с аккаунтом, она хранит очередь и итог по каждому.
+
+TG_JOB_ACTIVE = ("queued", "running")
+
+
+def _tg_job_view(row) -> dict:
+    d = dict(row)
+    try:
+        d["params"] = json.loads(d.get("params") or "{}")
+    except ValueError:
+        d["params"] = {}
+    return d
+
+
+def _tg_item_view(row) -> dict:
+    d = dict(row)
+    try:
+        d["result"] = json.loads(d.get("result") or "{}")
+    except ValueError:
+        d["result"] = {}
+    return d
+
+
+def tg_job_create(conn, kind: str, items: list[tuple[int, str]], params: dict | None = None,
+                  by: str = "", now: str | None = None) -> int:
+    """Ставит задачу в очередь. items — [(id аккаунта, имя)]. Вернёт id задачи."""
+    if not items:
+        raise ValueError("в задаче нет аккаунтов")
+    now = now or _now()
+    cur = conn.execute(
+        "INSERT INTO tg_jobs(kind, status, params, created_by, created_at) VALUES(?,?,?,?,?)",
+        (kind, "queued", json.dumps(params or {}, ensure_ascii=False), str(by or ""), now))
+    job_id = int(cur.lastrowid)
+    conn.executemany(
+        "INSERT INTO tg_job_items(job_id, client_id, name, status) VALUES(?,?,?,'queued')",
+        [(job_id, int(cid), name) for cid, name in items])
+    conn.commit()
+    return job_id
+
+
+def tg_job_get(conn, job_id: int) -> dict | None:
+    row = conn.execute("SELECT * FROM tg_jobs WHERE id=?", (int(job_id),)).fetchone()
+    if not row:
+        return None
+    job = _tg_job_view(row)
+    job["counts"] = {r["status"]: r["n"] for r in conn.execute(
+        "SELECT status, COUNT(*) AS n FROM tg_job_items WHERE job_id=? GROUP BY status",
+        (int(job_id),))}
+    job["total"] = sum(job["counts"].values())
+    return job
+
+
+def tg_jobs_recent(conn, limit: int = 20) -> list[dict]:
+    """Последние задачи, новые сверху, со счётчиками по аккаунтам."""
+    ids = [r["id"] for r in conn.execute(
+        "SELECT id FROM tg_jobs ORDER BY id DESC LIMIT ?", (int(limit),))]
+    return [tg_job_get(conn, i) for i in ids]
+
+
+def tg_job_items(conn, job_id: int) -> list[dict]:
+    return [_tg_item_view(r) for r in conn.execute(
+        "SELECT * FROM tg_job_items WHERE job_id=? ORDER BY id", (int(job_id),))]
+
+
+def tg_job_next(conn) -> dict | None:
+    """Самая старая задача в очереди — задачи идут строго по одной."""
+    row = conn.execute(
+        "SELECT * FROM tg_jobs WHERE status='queued' ORDER BY id LIMIT 1").fetchone()
+    return _tg_job_view(row) if row else None
+
+
+def tg_job_start(conn, job_id: int, now: str | None = None) -> bool:
+    """queued → running. False, если задачу успели отменить."""
+    cur = conn.execute("UPDATE tg_jobs SET status='running', started_at=? "
+                       "WHERE id=? AND status='queued'", (now or _now(), int(job_id)))
+    conn.commit()
+    return cur.rowcount == 1
+
+
+def tg_job_finish(conn, job_id: int, status: str, now: str | None = None) -> None:
+    """Закрывает задачу, не оставляя в ней ничего «в работе» и «в очереди».
+
+    Что не успели начать — пропущено, с причиной. Аккаунт, оставшийся «в работе»
+    (исполнитель упал или сайт остановили посреди операции), помечается отдельно:
+    по нему исход НЕИЗВЕСТЕН — операция могла и пройти, и человек должен это видеть.
+    """
+    now = now or _now()
+    reason = {"cancelled": "задача отменена",
+              "interrupted": "задача прервана до этого аккаунта"}.get(status, "не выполнялось")
+    conn.execute(
+        "UPDATE tg_job_items SET status='failed', result=?, finished_at=? "
+        "WHERE job_id=? AND status='running'",
+        (json.dumps({"state": "interrupted",
+                     "message": "операция оборвалась — исход неизвестен, проверьте аккаунт"},
+                    ensure_ascii=False), now, int(job_id)))
+    conn.execute(
+        "UPDATE tg_job_items SET status='skipped', result=?, finished_at=? "
+        "WHERE job_id=? AND status='queued'",
+        (json.dumps({"message": reason}, ensure_ascii=False), now, int(job_id)))
+    conn.execute("UPDATE tg_jobs SET status=?, finished_at=? WHERE id=?",
+                 (status, now, int(job_id)))
+    conn.commit()
+
+
+def tg_job_cancel(conn, job_id: int, now: str | None = None) -> str:
+    """Отмена. Задача в очереди отменяется сразу; идущая — после текущего аккаунта
+    (операцию над аккаунтом посередине не рвём). Вернёт новое состояние или ""."""
+    # Обе правки — условные UPDATE, а не «прочитал статус, потом записал»: между
+    # чтением и записью исполнитель мог взять задачу в работу, и мы бы ответили
+    # «отменена» про задачу, которая спокойно дошла бы до конца.
+    cur = conn.execute("UPDATE tg_jobs SET status='cancelled' WHERE id=? AND status='queued'",
+                       (int(job_id),))
+    if cur.rowcount == 1:
+        tg_job_finish(conn, job_id, "cancelled", now)
+        return "cancelled"
+    cur = conn.execute("UPDATE tg_jobs SET cancel=1 WHERE id=? AND status='running'",
+                       (int(job_id),))
+    conn.commit()
+    return "cancelling" if cur.rowcount == 1 else ""
+
+
+def tg_job_cancel_requested(conn, job_id: int) -> bool:
+    row = conn.execute("SELECT cancel FROM tg_jobs WHERE id=?", (int(job_id),)).fetchone()
+    return bool(row and row["cancel"])
+
+
+def tg_job_item_start(conn, item_id: int, now: str | None = None) -> None:
+    conn.execute("UPDATE tg_job_items SET status='running', started_at=? WHERE id=?",
+                 (now or _now(), int(item_id)))
+    conn.commit()
+
+
+def tg_job_item_finish(conn, item_id: int, status: str, result: dict | None = None,
+                       now: str | None = None) -> None:
+    conn.execute("UPDATE tg_job_items SET status=?, result=?, finished_at=? WHERE id=?",
+                 (status, json.dumps(result or {}, ensure_ascii=False), now or _now(),
+                  int(item_id)))
+    conn.commit()
+
+
+def tg_jobs_recover(conn, now: str | None = None) -> int:
+    """После перезапуска сайта: задачи, оставшиеся «идущими», исполнять уже некому.
+
+    Помечаем их прерванными, а аккаунт, на котором оборвалось, — отдельно: по нему
+    исход НЕИЗВЕСТЕН (операция могла и пройти), и человек должен это видеть."""
+    now = now or _now()
+    ids = [r["id"] for r in conn.execute("SELECT id FROM tg_jobs WHERE status='running'")]
+    for job_id in ids:
+        tg_job_finish(conn, job_id, "interrupted", now)
+    return len(ids)
+
+
+def tg_busy_clients(conn, group_id: int | None = None) -> set[int]:
+    """Аккаунты, над которыми идёт или ждёт очереди задача. Пока они заняты, их
+    файлы нельзя двигать, заменять и удалять."""
+    sql = ("SELECT DISTINCT i.client_id FROM tg_job_items i JOIN tg_jobs j ON j.id=i.job_id "
+           "WHERE j.status IN ('queued','running') AND i.status IN ('queued','running')")
+    args: tuple = ()
+    if group_id is not None:
+        sql += " AND i.client_id IN (SELECT id FROM tg_clients WHERE group_id=?)"
+        args = (int(group_id),)
+    return {int(r[0]) for r in conn.execute(sql, args) if r[0] is not None}
