@@ -410,7 +410,7 @@ async def steps(old, me, client_dir: Path, raw: dict, cfg: dict, phone: str,
 # --- порядок работы --------------------------------------------------------------
 
 async def renew(session_path: Path, json_path: Path, timeout: float,
-                sleep=asyncio.sleep, rng=random) -> dict:
+                sleep=asyncio.sleep, rng=random, pool_path=None) -> dict:
     client_dir = session_path.parent
     cfg = tg_common.load_config(session_path, json_path)
     jf = tg_setup.JsonFile(json_path)
@@ -421,7 +421,7 @@ async def renew(session_path: Path, json_path: Path, timeout: float,
         raise ScriptError("в JSON нет номера телефона (phone) — без него код входа не "
                           "запросить", "config") from None
     try:
-        pool = tg_config.load_pool()
+        pool = tg_config.load_given_pool(pool_path)
     except tg_config.ConfigError as exc:
         raise ScriptError(f"{exc} — аккаунт не тронут", "error") from None
     try:
@@ -464,13 +464,16 @@ def main() -> int:
     parser.add_argument("--json", dest="json_path", help="путь к JSON (по умолчанию рядом)")
     parser.add_argument("--timeout", type=float, default=tg_common.CONNECT_TIMEOUT,
                         help="таймаут одного запроса, секунд")
+    parser.add_argument("--pool", help="свой список устройств (JSON); по умолчанию "
+                                       "встроенный ops/tg_devices.json")
     args = parser.parse_args()
     lock = None
     try:
         session = tg_common.session_arg(args.session)
         json_path = Path(args.json_path) if args.json_path else session.with_suffix(".json")
         lock = tg_common.hold_session(session)
-        answer = asyncio.run(renew(session, json_path, args.timeout))
+        answer = asyncio.run(renew(session, json_path, args.timeout,
+                                   pool_path=args.pool or None))
     except Exception as exc:        # до запроса кода дело не дошло — аккаунт не тронут
         err = tg_common.explain(exc)
         tg_common.emit({"status": "error", "state": err.state, "stage": "preflight",

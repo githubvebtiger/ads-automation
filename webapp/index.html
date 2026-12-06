@@ -87,7 +87,7 @@ svg.i{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.75;str
 .nav.on{background:var(--hover);color:var(--ink)}
 .nav svg{color:var(--muted)}.nav.on svg{color:var(--ink)}
 .nav .pill{margin-left:auto;font-weight:400}
-.nav[hidden]{display:none}
+.nav[hidden],.btn[hidden]{display:none}
 .me{display:flex;align-items:center;gap:9px;padding:8px;border-radius:8px;font-weight:500;color:var(--ink);white-space:nowrap;cursor:pointer;min-width:0}
 .me:hover{background:var(--hover)}
 .me .tagm{margin-left:auto;font-weight:400;font-size:13px;color:var(--muted)}
@@ -275,6 +275,12 @@ a.fo:hover{color:var(--ink)}
 .tgs-l{font-size:13px;font-weight:500;color:var(--sub);margin:16px 0 6px}
 .tgs textarea.f{display:block;width:100%;min-height:68px;resize:vertical}
 .tgs .hint{margin-top:6px}
+.tgp-r{display:flex;align-items:center;gap:8px;min-height:40px;font-size:14px}
+.tgp-r .n{flex:1;min-width:0}
+.tgp-r .mu{color:var(--muted)}
+.tgp-r input.f{width:76px;height:34px;padding:0 9px;font-variant-numeric:tabular-nums}
+.tgd-g{display:grid;grid-template-columns:1fr 1fr;gap:0 14px}
+.tgs-l .mu{font-weight:400;color:var(--muted)}
 .tgs-c{display:flex;align-items:center;gap:9px;padding:5px 0;font-size:14px;cursor:pointer}
 .tgs-t{border:1px solid var(--line);border-radius:10px;overflow:hidden;max-height:38vh;overflow-y:auto}
 .tgs-t .tr{grid-template-columns:1.3fr 1.2fr 1fr 1fr;gap:10px;padding:7px 12px;font-size:13px;min-height:0}
@@ -520,7 +526,9 @@ const I={
  refresh:'<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
  cookie:'<path d="M12 2a10 10 0 1 0 10 10 4 4 0 0 1-5-5 4 4 0 0 1-5-5"/><path d="M8.5 8.5v.01"/><path d="M16 15.5v.01"/><path d="M12 12v.01"/><path d="M11 17v.01"/><path d="M7 14v.01"/>',
  pause:'<rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/>',
- more:'<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>'
+ more:'<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
+ timer:'<line x1="10" x2="14" y1="2" y2="2"/><line x1="12" x2="15" y1="14" y2="11"/><circle cx="12" cy="14" r="8"/>',
+ monitor:'<rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/>'
 };
 function ic(n){ return '<svg class="i" viewBox="0 0 24 24" aria-hidden="true">'+I[n]+'</svg>'; }
 let ME=null, SECTION="employees", ACC=[], PERSON=null;
@@ -2152,6 +2160,12 @@ function parseBulk(text){ const out=[]; (text||"").split(/\r?\n/).forEach(line=>
 let TGROUP=null, TGROUPS=[], TGQ="", TGTAB="all", TGIQ="", TGITEMS=null, TGDRAWN=null, _tgScroll=0;
 const TGSEL=new Set();      // отмеченные аккаунты (id) — действие тулбара пойдёт только по ним
 let TGOWNERS=null;
+// Паузы раздела (меняются в «Ещё» → «Паузы и таймауты»). Пока не загрузились — исходные.
+let TGSET=null;
+const TGSET0={check_pause_min:10,check_pause_max:30,setup_pause_min:25,setup_pause_max:40,
+  renew_pause_min:40,renew_pause_max:70,step_pause_min:8,step_pause_max:15};
+function tgPauseAvg(k){ const v=TGSET||TGSET0; return (+v[k+"_pause_min"]+ +v[k+"_pause_max"])/2; }
+function tgPauseSpan(k){ const v=TGSET||TGSET0, a=+v[k+"_pause_min"], b=+v[k+"_pause_max"]; return a===b?String(a):a+"–"+b; }
 function tgResetView(){ TGTAB="all"; TGIQ=""; TGSEL.clear(); _tgScroll=0; TGITEMS=null; TGDRAWN=null; }
 async function renderTg(){
   // tgmain перерисовывается целиком, а слой «отпустите файлы» живёт рядом и
@@ -2167,6 +2181,7 @@ async function renderTg(){
   // кого можно назначить: ники ИЗ НАЗВАНИЙ ПАПОК — так человек опознаётся во всей
   // системе. По ролям список был пуст: на проде роли почти не заводят.
   try{ TGOWNERS=(await api("/api/tg/owners")).items||[]; }catch(e){ TGOWNERS=[]; }
+  api("/api/tg/settings").then(s=>{ TGSET=s.values; }).catch(()=>{});
   await loadTgGroups();
 }
 async function loadTgGroups(){
@@ -2313,6 +2328,9 @@ function drawTgBody(){
     {label:g.title?"Переименовать":"Дать название", icon:"edit", onClick:()=>tgRename(g)},
     {label:g.owner?"Сменить сотрудника":"Назначить сотрудника", icon:"swap", onClick:()=>tgAssign(g)},
     {sep:true},
+    {label:"Паузы и таймауты", icon:"timer", title:"Паузы между аккаунтами, таймаут связи, сроки кода входа — для всех групп", onClick:()=>tgPauseModal()},
+    {label:"Список устройств", icon:"monitor", title:"Устройства и версии для новых сессий — для всех групп", onClick:()=>tgDevicesModal()},
+    {sep:true},
     {label:"Удалить группу", icon:"trash", danger:true, onClick:()=>tgDeleteGroup(g)} ]);
   const up0=main.querySelector("#tgUp0"); if(up0) up0.onclick=()=>tgUploadModal(g);
   const as0=main.querySelector("#tgAssign0"); if(as0) as0.onclick=()=>tgAssign(g);
@@ -2430,11 +2448,11 @@ async function tgCheck(body, btn){
 }
 async function tgCheckMany(ids, btn){
   const n=ids.length; if(!n) return;
-  // 10–30 секунд паузы между аккаунтами плюс само подключение — около 25 с на аккаунт
-  const min=Math.max(1,Math.round(n*25/60));
+  // пауза между аккаунтами (из настроек) плюс само подключение, около 5 с
+  const min=Math.max(1,Math.round(n*(tgPauseAvg("check")+5)/60));
   if(n>1&&!await confirmModal({title:"Проверить "+n+" "+plural(n,"аккаунт","аккаунта","аккаунтов")+"?", okText:"Проверить", icon:"↻",
     message:"Сайт по очереди подключится к каждому аккаунту через его прокси и узнает, жива ли сессия. В аккаунтах ничего не меняется."+
-      " Между аккаунтами пауза 10–30 секунд, всего около "+min+" мин — страницу можно закрыть."})) return;
+      " Между аккаунтами пауза "+tgPauseSpan("check")+" с, всего около "+min+" мин — страницу можно закрыть."})) return;
   return tgCheck({client_ids:ids}, btn);
 }
 // Пересоздание сессии: сайт входит в аккаунт заново (код берёт из прежней сессии),
@@ -2443,8 +2461,8 @@ async function tgRenewMany(ids){
   const all=(TGITEMS||[]).filter(c=>ids.includes(c.id)&&tgCheckable(c));
   const list=all.filter(c=>!TG_UNFIT.has(c.check_state)), n=list.length, unfit=all.length-n;
   if(!n) return toast(unfit?"Выбранные аккаунты по последней проверке не работают":"Здесь нет аккаунтов, которым можно пересоздать сессию");
-  // вход, ожидание кода, выдержка новой сессии и пауза 40–70 с — около 2,5 мин на аккаунт
-  const min=Math.max(3,Math.round(n*150/60));
+  // вход, ожидание кода и выдержка новой сессии — около полутора минут, плюс пауза из настроек
+  const min=Math.max(3,Math.round(n*(tgPauseAvg("renew")+95)/60));
   if(!await confirmModal({title:"Пересоздать "+(n>1?n+" "+plural(n,"сессию","сессии","сессий"):"сессию «"+list[0].name+"»")+"?", okText:"Пересоздать", icon:"key",
     message:"Сайт войдёт в аккаунт заново, код возьмёт из самого аккаунта. Аккаунтам с Windows в JSON сменит устройство и версию приложения, остальным оставит прежние."+
       " Прежняя сессия завершается только после того, как новая показала, что работает; до этого любой сбой оставляет всё как было."+
@@ -2581,9 +2599,9 @@ function tgSetupModal(g, ids){
     if(p.users.length&&p.users.length<n) warn.push("Username хватит не всем: у "+(n-p.users.length)+" он не изменится.");
     if(st.files.length>n) warn.push("Аватарок больше, чем аккаунтов: лишние не используются.");
     if(p.files.length&&p.files.length<n) warn.push("Аватарок меньше, чем аккаунтов: «"+p.files[0].name+"» получат "+(n-p.files.length+1)+".");
-    // шагов на аккаунт × ~12 с, плюс подключение и пауза между аккаунтами
+    // шагов на аккаунт × (пауза между шагами + сам шаг), плюс подключение и пауза между аккаунтами
     const k=(p.names.length?1:0)+(p.users.length?1:0)+(p.files.length?1:0)+common.length;
-    const min=Math.max(1,Math.round(n*(k*12+55)/60));
+    const min=Math.max(1,Math.round(n*(k*(tgPauseAvg("step")+.5)+tgPauseAvg("setup")+22.5)/60));
     const cell=t=>'<div class="td one">'+(t||'<span class="mu">—</span>')+'</div>';
     body.innerHTML='<div class="ck-banner wait" style="margin-top:12px">До любых изменений сайт сохранит копию файлов каждого аккаунта и проверит, что сессия жива'+(st.pass?" и что пароль 2FA из JSON подходит":"")+
         '. Флуд, блокировка или отказ сессии остановят всю задачу.</div>'+
@@ -2844,6 +2862,108 @@ async function tgRename(g){
   toast(t?"Название изменено":"Название убрано");
   await loadTgGroups();
 }
+// --- настройки раздела: паузы и сроки, список устройств ---------------------------
+// Общие для всех групп. Сервер читает их перед каждым аккаунтом, поэтому правка
+// действует сразу, в том числе для задачи, которая уже идёт.
+function tgPauseModal(){
+  const o=document.createElement("div"); o.className="over";
+  o.innerHTML='<div class="modal tgs" style="width:460px"><div style="padding:18px 22px;border-bottom:1px solid var(--line)">'+
+    '<div style="font-size:16px;font-weight:600">Паузы и таймауты</div>'+
+    '<div style="font-size:13px;color:var(--muted);margin-top:3px">Для всех групп. Действуют со следующего аккаунта.</div></div>'+
+    '<div id="tgpbody" style="padding:6px 22px 18px;overflow-y:auto;min-height:0"><div class="hint" style="margin-top:16px">Загрузка…</div></div>'+
+    '<div style="padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:10px">'+
+      '<button class="btn" id="tgpdef" style="margin-right:auto" disabled>Исходные значения</button>'+
+      '<button class="btn" id="tgpx">Отмена</button><button class="btn pri" id="tgpgo" disabled>Сохранить</button></div></div>';
+  const q=s=>o.querySelector(s), body=q("#tgpbody");
+  const close=()=>{ document.removeEventListener("keydown",onKey); o.remove(); };
+  const onKey=e=>{ if(e.key==="Escape") return close();
+    if(e.key==="Enter"&&(document.activeElement||{}).tagName==="INPUT"&&!q("#tgpgo").disabled) q("#tgpgo").click(); };
+  o.onclick=e=>{ if(e.target===o) close(); };
+  q("#tgpx").onclick=close;
+  document.addEventListener("keydown",onKey);
+  document.body.appendChild(o);
+  let S=null;
+  const num=k=>'<input class="f" type="number" inputmode="numeric" step="1" data-k="'+k+'" min="'+S.limits[k][0]+'" max="'+S.limits[k][1]+'" aria-label="'+k+'">';
+  const pair=(label,k)=>'<div class="tgp-r"><span class="n">'+label+'</span><span class="mu">от</span>'+num(k+"_min")+'<span class="mu">до</span>'+num(k+"_max")+'<span class="mu">с</span></div>';
+  const one=(label,k)=>'<div class="tgp-r"><span class="n">'+label+'</span>'+num(k)+'<span class="mu">с</span></div>';
+  const fill=v=>body.querySelectorAll("[data-k]").forEach(i=>{ i.value=+v[i.dataset.k]; });
+  const note=(cls,t)=>{ body.querySelector("#tgpNote").innerHTML=t?'<div class="ck-banner '+cls+'">'+esc(t)+'</div>':""; };
+  const draw=()=>{
+    body.innerHTML=
+      '<div class="tgs-l">Пауза между аккаунтами</div>'+
+      pair("Проверка","check_pause")+pair("Настройка","setup_pause")+pair("Пересоздание","renew_pause")+
+      '<div class="hint">Каждый раз случайная в этих границах.</div>'+
+      '<div class="tgs-l">Настройка аккаунта</div>'+pair("Пауза между шагами","step_pause")+
+      '<div class="tgs-l">Связь с Telegram</div>'+one("Ждать ответа не дольше","connect_timeout")+
+      '<div class="tgs-l">Код входа</div>'+one("Брать код не старше","code_max_age")+one("Ждать новый код","code_wait")+
+      '<div class="hint">Если свежего кода в чате Telegram нет, сайт ждёт, пока он придёт.</div>'+
+      '<div id="tgpNote"></div>';
+    fill(S.values);
+    q("#tgpdef").disabled=q("#tgpgo").disabled=false;
+  };
+  q("#tgpdef").onclick=()=>{ fill(S.defaults); note("warn","Подставлены исходные значения — нажмите «Сохранить», чтобы они начали действовать."); };
+  q("#tgpgo").onclick=async()=>{
+    const values={}; body.querySelectorAll("[data-k]").forEach(i=>{ values[i.dataset.k]=i.value.trim()===""?null:Number(i.value); });
+    q("#tgpgo").disabled=true;
+    try{ TGSET=(await api("/api/tg/settings",{method:"POST",body:JSON.stringify({values:values})})).values; }
+    catch(e){ q("#tgpgo").disabled=false; return note("bad",e.message); }
+    toast("Паузы и таймауты сохранены"); close(); };
+  api("/api/tg/settings").then(s=>{ S=s; TGSET=s.values; draw(); }).catch(e=>{ body.innerHTML='<div class="ck-banner bad">'+esc(e.message)+'</div>'; });
+}
+const TGDEV=[["device","Устройства",7],["app_version","Версии приложения",4],["sdk","Системы",4],
+  ["lang_pack","Языки приложения",3],["system_lang_pack","Языки системы",3]];
+function tgDevicesModal(){
+  const o=document.createElement("div"); o.className="over";
+  o.innerHTML='<div class="modal tgs" style="width:520px"><div style="padding:18px 22px;border-bottom:1px solid var(--line)">'+
+    '<div style="font-size:16px;font-weight:600">Список устройств</div>'+
+    '<div style="font-size:13px;color:var(--muted);margin-top:3px" id="tgdsub">Из него новая сессия получает устройство — при создании и пересоздании.</div></div>'+
+    '<div id="tgdbody" style="padding:6px 22px 18px;overflow-y:auto;min-height:0"><div class="hint" style="margin-top:16px">Загрузка…</div></div>'+
+    '<div style="padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:10px">'+
+      '<button class="btn" id="tgddef" style="margin-right:auto" hidden>Вернуть встроенный</button>'+
+      '<button class="btn" id="tgdx">Отмена</button><button class="btn pri" id="tgdgo" disabled>Сохранить</button></div></div>';
+  const q=s=>o.querySelector(s), body=q("#tgdbody");
+  let busy=false, asking=false;             // asking — поверх открыт вопрос, Esc сейчас его
+  const close=()=>{ if(busy) return; document.removeEventListener("keydown",onKey); o.remove(); };
+  const onKey=e=>{ if(e.key==="Escape"&&!asking) close(); };
+  o.onclick=e=>{ if(e.target===o) close(); };
+  q("#tgdx").onclick=close;
+  document.addEventListener("keydown",onKey);
+  document.body.appendChild(o);
+  const lines=t=>[...new Set(t.split("\n").map(x=>x.trim()).filter(Boolean))];
+  const note=(cls,t)=>{ body.querySelector("#tgdNote").innerHTML=t?'<div class="ck-banner '+cls+'" style="overflow-wrap:anywhere">'+esc(t)+'</div>':""; };
+  const count=k=>{ const l=lines(body.querySelector("#tgd_"+k).value);
+    body.querySelector("#tgdn_"+k).textContent=l.length;
+    if(k==="sdk"){ const odd=l.filter(x=>!/^windows/i.test(x)).length;
+      body.querySelector("#tgdSdk").innerHTML=odd?'<span style="color:var(--warn-text)">Не Windows: '+odd+'. Такая сессия при следующем пересоздании устройство уже не сменит.</span>'
+        :"Только Windows: сессия входит как Telegram Desktop."; } };
+  const area=(k,label,rows)=>'<div><div class="tgs-l"><label for="tgd_'+k+'">'+label+'</label> <span class="mu" id="tgdn_'+k+'"></span></div>'+
+    '<textarea class="f" id="tgd_'+k+'" rows="'+rows+'" spellcheck="false" autocomplete="off"></textarea>'+
+    (k==="sdk"?'<div class="hint" id="tgdSdk"></div>':"")+'</div>';
+  const draw=s=>{
+    q("#tgdsub").textContent="Из него новая сессия получает устройство — при создании и пересоздании. Сейчас действует "+(s.devices_custom?"свой":"встроенный")+" список.";
+    body.innerHTML=area(...TGDEV[0])+'<div class="hint">По одному значению в строке. Для сессии из каждого списка берётся случайная строка.</div>'+
+      '<div class="tgd-g">'+area(...TGDEV[1])+area(...TGDEV[2])+'</div>'+
+      '<div class="tgd-g">'+area(...TGDEV[3])+area(...TGDEV[4])+'</div><div id="tgdNote"></div>';
+    TGDEV.forEach(([k])=>{ const t=body.querySelector("#tgd_"+k); t.value=(s.devices[k]||[]).join("\n"); t.oninput=()=>count(k); count(k); });
+    if(s.devices_error) note("bad",(s.devices_custom?"Свой":"Встроенный")+" список не читается: "+s.devices_error+". Пока это так, сессии не создаются и не пересоздаются."+
+      (s.devices_custom?" Ниже встроенный список — сохраните его или свой вариант.":" Сохраните здесь свой список — он будет действовать вместо встроенного."));
+    q("#tgddef").hidden=!s.devices_custom; q("#tgdgo").disabled=false;
+  };
+  const send=async(method,payload,done)=>{
+    busy=true; o.querySelectorAll("button,textarea").forEach(x=>x.disabled=true);
+    try{ await api("/api/tg/devices",{method:method,body:payload?JSON.stringify(payload):undefined}); }
+    catch(e){ busy=false; o.querySelectorAll("button,textarea").forEach(x=>x.disabled=false); return note("bad",e.message); }
+    busy=false; toast(done); close(); };
+  q("#tgdgo").onclick=()=>{ const data={}; TGDEV.forEach(([k])=>{ data[k]=lines(body.querySelector("#tgd_"+k).value); });
+    send("POST",data,"Список устройств сохранён"); };
+  q("#tgddef").onclick=async()=>{
+    asking=true;
+    const yes=await confirmModal({title:"Вернуть встроенный список?", okText:"Вернуть", icon:"refresh",
+      message:"Свой список будет удалён, новые сессии снова получат устройства из встроенного."});
+    asking=false; if(!yes) return;
+    send("DELETE",null,"Действует встроенный список устройств"); };
+  api("/api/tg/settings").then(draw).catch(e=>{ body.innerHTML='<div class="ck-banner bad">'+esc(e.message)+'</div>'; });
+}
 // однострочный ввод текста
 function tgTextModal(title, value, placeholder, hint){
   return new Promise(resolve=>{
@@ -2892,7 +3012,7 @@ async function tgDeleteClient(id, name){
   await loadTgGroups();
 }
 // Код в разделе админа: отсчёт рисуем из состояния, а не держим на самой кнопке —
-// за полторы минуты ожидания таблица успевает перерисоваться, и кнопка с отсчётом
+// за минуты ожидания таблица успевает перерисоваться, и кнопка с отсчётом
 // иначе превращалась бы обратно в «Код», будто ничего не происходит.
 const TGWAIT=new Map();     // id аккаунта → когда начали ждать код
 function tgPaintWaits(){ TGWAIT.forEach((t0,id)=>{ const b=document.querySelector('[data-tgcode="'+id+'"]');
@@ -2906,7 +3026,7 @@ async function tgAskCode(id){
   finally{ clearInterval(t); TGWAIT.delete(id);
     const b=document.querySelector('[data-tgcode="'+id+'"]'); if(b){ b.disabled=false; b.textContent="Код"; } }
 }
-// Запрос кода идёт до полутора минут: скрипт ждёт, пока Telegram пришлёт свежий.
+// Запрос кода идёт минуты (сроки — в настройках раздела): скрипт ждёт, пока Telegram пришлёт свежий.
 // Поэтому кнопка блокируется и показывает отсчёт — иначе человек решит, что
 // интерфейс завис, и начнёт жать повторно.
 async function askCode(id, btn){

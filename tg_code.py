@@ -92,8 +92,13 @@ def _humanize(msg: str) -> str:
 
 
 def request_code(session_path, json_path=None, *, now=time.monotonic,
-                 run=subprocess.run) -> str:
-    """Возвращает пятизначный код или бросает CodeError с понятным текстом."""
+                 run=subprocess.run, timeout=None, wait=None, max_age=None) -> str:
+    """Возвращает пятизначный код или бросает CodeError с понятным текстом.
+    timeout, wait, max_age — таймаут подключения, сколько ждать новый код и какой
+    давности код ещё годится (секунды); не заданы — значения модуля."""
+    timeout = CONNECT_TIMEOUT if timeout is None else float(timeout)
+    wait = POLLING_TIMEOUT if wait is None else float(wait)
+    max_age = MAX_CODE_AGE if max_age is None else float(max_age)
     session = Path(session_path)
     key = str(session).lower()          # тот же ключ, что в lock_for
     if not SCRIPT.is_file():
@@ -114,16 +119,16 @@ def request_code(session_path, json_path=None, *, now=time.monotonic,
         tg_config.fill_file_quiet(json_path or session.with_suffix(".json"))
 
         cmd = [sys.executable, str(SCRIPT), "--session", str(session),
-               "--timeout", str(CONNECT_TIMEOUT),
+               "--timeout", str(timeout),
                "--flood-sleep-threshold", "0",
-               "--polling-timeout", str(POLLING_TIMEOUT),
+               "--polling-timeout", str(wait),
                "--polling-interval", "2",
-               "--max-code-age", str(MAX_CODE_AGE)]
+               "--max-code-age", str(max_age)]
         if json_path:
             cmd += ["--json", str(json_path)]
         # Запас поверх собственных таймаутов скрипта: если он всё же зависнет,
         # процесс убьёт таймаут, а не человек, глядя в пустой экран.
-        limit = CONNECT_TIMEOUT + POLLING_TIMEOUT + 30
+        limit = timeout + wait + 30
         try:
             p = run(cmd, capture_output=True, text=True, encoding="utf-8",
                     errors="replace", timeout=limit)

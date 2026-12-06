@@ -493,15 +493,56 @@ def load_pool(path=None) -> dict:
         data = json.loads(Path(path or POOL_PATH).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as exc:
         raise ConfigError(f"список устройств не читается ({type(exc).__name__})") from None
+    return clean_pool(data)
+
+
+POOL_NAMES = {"device": "устройства", "app_version": "версии приложения", "sdk": "системы",
+              "lang_pack": "языки приложения", "system_lang_pack": "языки системы"}
+POOL_MAX_ITEMS = 1000
+POOL_MAX_LENGTH = 64
+
+
+def load_given_pool(path=None) -> dict:
+    """Список, на который указал сайт (свой), либо встроенный, если не указал. Если
+    своего файла уже нет — его убрали («вернуть встроенный»), пока задача шла, — тоже
+    встроенный: это ровно то, что действует с этого момента. Битый — ConfigError."""
+    if not path:
+        return load_pool()
+    try:
+        return load_pool(path)
+    except ConfigError:
+        if Path(path).exists():
+            raise
+        return load_pool()
+
+
+def clean_pool(data, strict: bool = False) -> dict:
+    """Списки для отпечатка, приведённые к рабочему виду: строки без пробелов по
+    краям и без повторов, в исходном порядке. Пустой список, слишком длинная строка
+    или невидимый символ — ConfigError: это попадёт в Telegram как есть.
+    strict — для списка, который вводит человек: элемент не текстом — тоже ошибка."""
     if not isinstance(data, dict):
         raise ConfigError("список устройств должен быть объектом {…}")
     pool = {}
     for key in POOL_KEYS:
         values = data.get(key)
+        if strict and isinstance(values, list) and not all(isinstance(v, str) for v in values):
+            raise ConfigError(f"{POOL_NAMES[key]}: каждая строка должна быть текстом")
         cleaned = ([str(v).strip() for v in values if filled(v) and str(v).strip()]
                    if isinstance(values, list) else [])
+        cleaned = list(dict.fromkeys(cleaned))
         if not cleaned:
-            raise ConfigError(f"в списке устройств пусто: {key}")
+            raise ConfigError(f"в списке устройств пусто: {POOL_NAMES[key]} ({key})")
+        if len(cleaned) > POOL_MAX_ITEMS:
+            raise ConfigError(f"{POOL_NAMES[key]}: больше {POOL_MAX_ITEMS} строк")
+        for value in cleaned:
+            if len(value) > POOL_MAX_LENGTH:
+                raise ConfigError(f"{POOL_NAMES[key]}: строка длиннее {POOL_MAX_LENGTH} "
+                                  f"знаков — «{value[:30]}…»")
+            if not value.isprintable():         # управляющие, нулевой ширины, U+2028…
+                shown = "".join(ch for ch in value[:30] if ch.isprintable())
+                raise ConfigError(f"{POOL_NAMES[key]}: в строке «{shown}» "
+                                  "непечатаемый символ")
         pool[key] = cleaned
     return pool
 

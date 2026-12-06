@@ -122,12 +122,12 @@ def mod(monkeypatch):
     return _ops("tg_create")
 
 
-def run(mod, monkeypatch, tmp_path, replies, password="", **kw):
+def run(mod, monkeypatch, tmp_path, replies, password="", pool=None, **kw):
     """Прогон create(): replies — что «человек» отвечает на запросы скрипта по очереди
     (None — молчит). Вернёт (ответ, аккаунт, запросы скрипта, папка)."""
     folder = tmp_path / "work"
     task = {"phone": "79001234567", "proxy": PROXY, "name": NAME, "dir": folder,
-            "password": password}
+            "password": password, "pool": pool}
     acc = Acc(folder / (NAME + ".session"), **kw)
     monkeypatch.setattr(mod, "open_account", lambda session, cfg, timeout: acc)
     acc.cfg_at_code = None
@@ -342,6 +342,44 @@ def test_task_keeps_a_password_that_starts_with_a_dash(mod):
     assert task["password"] == "-p /? --help" and task["phone"] == "79001234567"
 
 
+def test_task_carries_the_timeout_and_the_device_list_set_on_the_site(mod):
+    base = {"phone": "+7 900 123-45-67", "proxy": PROXY, "name": NAME, "dir": "C:/x"}
+    task = mod.read_task(json.dumps(base))
+    assert task["timeout"] == mod.tg_common.CONNECT_TIMEOUT and task["pool"] is None
+    task = mod.read_task(json.dumps({**base, "timeout": 90, "pool": "C:/data/tg-devices.json"}))
+    assert task["timeout"] == 90.0 and task["pool"] == "C:/data/tg-devices.json"
+    for bad in (0, 100000, "45", True):
+        with pytest.raises(mod.ScriptError, match="таймаут"):
+            mod.read_task(json.dumps({**base, "timeout": bad}))
+    with pytest.raises(mod.ScriptError, match="списку устройств"):
+        mod.read_task(json.dumps({**base, "pool": 5}))
+
+
+def _pool(tmp_path, **change):
+    path = tmp_path / "pool.json"
+    path.write_text(json.dumps({"device": ["MY-PC"], "app_version": ["9.9 x64"],
+                                "sdk": ["Windows 11 x64"], "lang_pack": ["en"],
+                                "system_lang_pack": ["en-US"], **change}), encoding="utf-8")
+    return path
+
+
+def test_device_of_a_new_session_comes_from_the_list_given_in_the_task(mod, monkeypatch, tmp_path):
+    answer, acc, prompts, folder = run(mod, monkeypatch, tmp_path, [{"code": "12345"}],
+                                       pool=str(_pool(tmp_path)))
+    raw = _json(folder)
+    assert answer["status"] == "ok"
+    assert raw["device"] == "MY-PC" and raw["app_version"] == "9.9 x64"
+
+
+def test_broken_device_list_stops_the_login_before_telegram(mod, monkeypatch, tmp_path):
+    bad = tmp_path / "pool.json"
+    bad.write_text("{", encoding="utf-8")
+    with pytest.raises(Exception) as caught:
+        run(mod, monkeypatch, tmp_path, [{"code": "12345"}], pool=str(bad))
+    assert "устройств" in str(caught.value)
+    assert not (tmp_path / "work" / (NAME + ".session")).exists()
+
+
 def test_script_answers_one_json_line_even_when_it_fails_at_once():
     script = Path(__file__).resolve().parent.parent / "ops" / "tg_create.py"
     p = subprocess.run([sys.executable, str(script)], input=b'{"phone": "abc"}\n',
@@ -483,7 +521,7 @@ def test_created_session_lands_in_the_group_only_after_the_login(site, env, tmp_
     assert not target.exists() and _clients(env) == []          # до входа в хранилище пусто
     # секреты ушли скрипту по проводу: в командной строке их нет, в задании они есть
     seen = json.loads((_work(tmp_path)[0] / "task.seen").read_text("utf-8"))
-    assert seen == ["dir", "name", "password", "phone", "proxy"]
+    assert seen == ["dir", "name", "password", "phone", "proxy", "timeout"]
 
     r = _reply(site, d["token"], code="12345")
     assert r.status_code == 200, r.text

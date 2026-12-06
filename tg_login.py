@@ -55,6 +55,7 @@ class _Login:
         self.lines: queue.Queue = queue.Queue()
         self.busy = threading.Lock()         # один запрос к скрипту за раз
         self.touched = time.monotonic()
+        self.stretch = 1.0                       # см. start(): поправка на таймаут
 
 
 _logins: dict[str, _Login] = {}
@@ -138,7 +139,7 @@ def reap(now=None) -> None:
     # а запрос от страницы так и не пришёл. Держать за таким номер и место незачем.
     with _guard:
         dead = [x for x in _logins.values() if not x.busy.locked()
-                and (now - x.touched > IDLE or x.proc.poll() is not None)]
+                and (now - x.touched > IDLE * x.stretch or x.proc.poll() is not None)]
     for login in dead:
         _forget(login)
     base = root()
@@ -164,9 +165,11 @@ def _get(token, by) -> _Login:
 
 
 def start(group_id: int, name: str, phone: str, proxy: str, password: str, by,
-          popen=subprocess.Popen) -> tuple[str, dict]:
+          popen=subprocess.Popen, timeout: float | None = None, pool=None) -> tuple[str, dict]:
     """Запускает вход и ждёт первого ответа скрипта: «нужен код» либо ошибка.
-    Вернёт (ключ входа, ответ). После ошибки вход уже закрыт."""
+    Вернёт (ключ входа, ответ). После ошибки вход уже закрыт.
+    timeout — таймаут одного запроса к Telegram (None — тот, что в скрипте);
+    pool — путь к своему списку устройств (None — встроенный)."""
     reap()
     with _guard:
         if len(_logins) >= MAX_ACTIVE:
@@ -186,16 +189,24 @@ def start(group_id: int, name: str, phone: str, proxy: str, password: str, by,
             shutil.rmtree(folder, ignore_errors=True)
             raise LoginError(f"не удалось запустить скрипт входа: {exc}") from None
         login = _Login(token, proc, folder, group_id, name, phone, str(by))
+        # Запасы ожидания рассчитаны под таймаут 45 с; длиннее таймаут — длиннее и они.
+        login.stretch = max(1.0, float(timeout) / 45.0) if timeout else 1.0
         _logins[token] = login
     threading.Thread(target=_pump, args=(login,), name="tg-login", daemon=True).start()
     with login.busy:
         try:
-            _say(login, {"phone": phone, "proxy": proxy, "password": password or None,
-                         "dir": str(folder), "name": login.stem})
+            task = {"phone": phone, "proxy": proxy, "password": password or None,
+                    "dir": str(folder), "name": login.stem}
+            if timeout:
+                task["timeout"] = float(timeout)
+            if pool:
+                task["pool"] = str(pool)
+            _say(login, task)
         except LoginError:
             _forget(login)
             raise
-        answer = _hear(login, START_WAIT)
+        answer = _hear(login, START_WAIT * login.stretch)
+        login.touched = time.monotonic()         # простой считаем от «нужен код»
     if answer.get("status") != "need_code":
         _forget(login, keep=bool(answer.get("kept")))
     return token, answer
@@ -215,7 +226,7 @@ def reply(token, payload: dict, by) -> tuple[dict, "_Login"]:
         except LoginError:
             _forget(login)
             raise
-        answer = _hear(login, ANSWER_WAIT)
+        answer = _hear(login, ANSWER_WAIT * login.stretch)
         login.touched = time.monotonic()
     finally:
         login.busy.release()

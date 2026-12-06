@@ -490,6 +490,41 @@ def test_json_of_the_new_session_exists_before_it_signs_in(mod, monkeypatch, tmp
     assert seen["json"]["device"] != "OLD-PC"
 
 
+def test_device_comes_from_the_list_the_site_points_to(mod, monkeypatch, tmp_path):
+    pool = tmp_path / "pool.json"
+    pool.write_text(json.dumps({"device": ["MY-PC"], "app_version": ["9.9 x64"],
+                                "sdk": ["Windows 11 x64"], "lang_pack": ["en"],
+                                "system_lang_pack": ["en-US"]}), encoding="utf-8")
+    path = _client_dir(tmp_path)
+    world = World(path)
+    monkeypatch.setattr(mod, "open_old", world.old)
+    monkeypatch.setattr(mod, "open_new", world.new)
+
+    async def sleep(_seconds):
+        return None
+
+    session, cfg_path = _files(path)
+    answer = asyncio.run(mod.renew(session, cfg_path, 5, sleep=sleep, rng=random.Random(1),
+                                   pool_path=pool))
+    raw = _json(path)
+    assert answer["status"] == "ok", answer
+    assert raw["device"] == "MY-PC" and raw["app_version"] == "9.9 x64"
+    assert raw["lang_pack"] == "ru"                 # языки аккаунта остаются прежними
+
+
+def test_broken_device_list_leaves_the_account_untouched(mod, monkeypatch, tmp_path):
+    bad = tmp_path / "pool.json"
+    bad.write_text('{"device": []}', encoding="utf-8")
+    path = _client_dir(tmp_path)
+    world = World(path)
+    monkeypatch.setattr(mod, "open_old", world.old)
+    monkeypatch.setattr(mod, "open_new", world.new)
+    session, cfg_path = _files(path)
+    with pytest.raises(mod.ScriptError, match="не тронут"):
+        asyncio.run(mod.renew(session, cfg_path, 5, pool_path=bad))
+    _untouched(path)
+
+
 def test_account_without_2fa_is_renewed_without_a_password(mod, monkeypatch, tmp_path):
     answer, w, path = run(mod, monkeypatch, tmp_path, password=None)
     assert answer["status"] == "ok" and "new.sign_in_password" not in w.names()

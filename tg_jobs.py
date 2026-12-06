@@ -42,14 +42,17 @@ from pathlib import Path
 import db
 import tg_code
 import tg_config
+import tg_settings
 import tg_store
 from tg_lock import ProcessLock      # замок исполнителя: один на базу
 
 OPS = Path(__file__).parent / "ops"
 
-# Сколько ждём освобождения аккаунта, если по нему сейчас берут код. Запрос кода
-# идёт до двух с половиной минут — ждём дольше, чем он может длиться.
+# Сколько ждём освобождения аккаунта, если по нему сейчас берут код: дольше, чем
+# запрос кода может длиться. 180 с — под исходные сроки (45 + 90 + 30 = 165 с); если
+# сроки в настройках длиннее, ожидание растёт вместе с ними (см. _lock_wait).
 LOCK_WAIT = float(os.environ.get("VK_TG_JOB_LOCK_WAIT", "180"))
+CODE_REQUEST_BASE = 165.0
 # Как часто простаивающий исполнитель заглядывает в очередь, если его не разбудили.
 POLL = 5.0
 
@@ -299,12 +302,38 @@ PAYLOAD = {"setup": _setup_payload}
 LEARN = {"setup": _setup_learn}
 
 
+def _kind_name(kind: Kind) -> str:
+    return next((name for name, known in KINDS.items() if known is kind), "")
+
+
+def _pause(kind: Kind) -> float:
+    """Пауза перед следующим аккаунтом — из настроек раздела, читается каждый раз:
+    новое значение действует уже со следующего аккаунта идущей задачи."""
+    return random.uniform(*tg_settings.pause(tg_settings.current(), _kind_name(kind),
+                                             kind.pause))
+
+
+def _limit(kind: Kind, values: dict) -> float:
+    """Сколько ждём ответа скрипта. Запас в Kind рассчитан под таймаут подключения
+    45 с и паузу между шагами до 15 с; длиннее настройки — длиннее и запас, иначе
+    сайт убивал бы скрипт, который просто делает то, что ему задали."""
+    limit = kind.timeout * tg_settings.stretch(values)
+    if kind is KINDS.get("setup"):
+        limit += 8 * max(0.0, values["step_pause_max"] - 15.0)
+    return limit
+
+
+def _lock_wait(values: dict) -> float:
+    longest = values["connect_timeout"] + values["code_wait"] + 30.0   # как в tg_code
+    return LOCK_WAIT * max(1.0, longest / CODE_REQUEST_BASE)
+
+
 class Runner:
     """Исполнитель очереди. Один на процесс; запускается при старте веб-приложения."""
 
     def __init__(self, run=subprocess.run, pause=None):
         self._run = run
-        self._pause = pause or (lambda kind: random.uniform(*kind.pause))
+        self._pause = pause or _pause
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -504,9 +533,12 @@ class Runner:
                 payload = PAYLOAD[job["kind"]](job, item, ctx)
             except ValueError as exc:
                 return "skipped", {"message": str(exc)}, False
+        values = tg_settings.current()
+        if job["kind"] == "setup" and payload is not None:
+            payload["pause"] = [values["step_pause_min"], values["step_pause_max"]]
 
         lock = tg_code.lock_for(session)
-        if not lock.acquire(timeout=LOCK_WAIT):
+        if not lock.acquire(timeout=_lock_wait(values)):
             return "failed", {"state": "busy",
                               "message": "аккаунт занят другим запросом — повторите позже"}, False
         try:
@@ -523,7 +555,7 @@ class Runner:
                                   "message": "файлы аккаунта только что перенесли — "
                                              "повторите"}, False
             tg_config.fill_file_quiet(json_path)
-            data = self._call(kind, session, json_path, payload)
+            data = self._call(kind, session, json_path, payload, values)
         finally:
             lock.release()
         if job["kind"] in LEARN:
@@ -533,16 +565,22 @@ class Runner:
         return status, result, True
 
     def _call(self, kind: Kind, session: Path, json_path: Path,
-              payload: dict | None = None) -> dict:
+              payload: dict | None = None, values: dict | None = None) -> dict:
         """Запускает скрипт на один аккаунт и возвращает его ответ словарём.
         payload — задание скрипту; уходит в stdin (в нём бывает пароль 2FA), одной
-        строкой ASCII: кодировка консоли Windows её не испортит."""
+        строкой ASCII: кодировка консоли Windows её не испортит.
+        values — настройки раздела (таймаут подключения, свой список устройств)."""
+        values = values or tg_settings.defaults()
         cmd = [sys.executable, str(kind.script), "--session", str(session),
-               "--json", str(json_path)]
+               "--json", str(json_path), "--timeout", f"{values['connect_timeout']:g}"]
+        if kind is KINDS.get("renew"):
+            pool = tg_settings.pool_path()
+            if pool:
+                cmd += ["--pool", str(pool)]
         extra = {} if payload is None else {"input": json.dumps(payload, ensure_ascii=True)}
         try:
             p = self._run(cmd, capture_output=True, text=True, encoding="utf-8",
-                          errors="replace", timeout=kind.timeout, **extra)
+                          errors="replace", timeout=_limit(kind, values), **extra)
         except subprocess.TimeoutExpired:
             # Изменяющий скрипт, убитый по таймауту, мог успеть часть работы.
             if kind.changing:

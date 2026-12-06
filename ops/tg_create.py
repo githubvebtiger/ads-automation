@@ -142,8 +142,18 @@ def read_task(text: str) -> dict:
     password = raw.get("password")
     if password is not None and not isinstance(password, str):
         raise ScriptError("пароль 2FA должен быть строкой", "error")
+    timeout = raw.get("timeout")
+    if timeout is None:
+        timeout = tg_common.CONNECT_TIMEOUT
+    elif isinstance(timeout, bool) or not isinstance(timeout, (int, float)) \
+            or not 5 <= timeout <= 600:
+        raise ScriptError("таймаут подключения должен быть числом от 5 до 600 секунд",
+                          "error")
+    pool = raw.get("pool")
+    if pool is not None and not isinstance(pool, str):
+        raise ScriptError("путь к списку устройств должен быть строкой", "error")
     return {"phone": phone, "proxy": proxy, "name": name, "dir": Path(folder),
-            "password": password or ""}
+            "password": password or "", "timeout": float(timeout), "pool": pool or None}
 
 
 def _clean_code(value) -> str:
@@ -225,7 +235,7 @@ async def create(task: dict, ask, timeout: float = tg_common.CONNECT_TIMEOUT,
     запрос и дождаться ответа (словарь) либо None, если ответа нет."""
     folder, name, phone = task["dir"], task["name"], task["phone"]
     session_path, json_path = folder / (name + ".session"), folder / (name + ".json")
-    fingerprint = tg_config.new_fingerprint(tg_config.load_pool(), rng)
+    fingerprint = tg_config.new_fingerprint(tg_config.load_given_pool(task.get("pool")), rng)
     raw = tg_config.new_account(phone, task["proxy"], fingerprint)
     folder.mkdir(parents=True, exist_ok=True)
     if session_path.exists() or json_path.exists():
@@ -341,7 +351,7 @@ class Wire:
 
 
 async def _amain(task: dict) -> dict:
-    return await create(task, Wire().ask)
+    return await create(task, Wire().ask, task["timeout"])
 
 
 def main() -> int:

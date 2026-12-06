@@ -660,7 +660,8 @@ def test_setup_task_goes_to_the_script_through_stdin_not_the_command_line(env, t
     call = script.calls[0]
     assert call["task"] == {"privacy": True, "name": "Иван Петров",
                             "usernames": ["ivan_p", "spare_1"],
-                            "password": "S3cret-pass", "hint": "h"}
+                            "password": "S3cret-pass", "hint": "h",
+                            "pause": [8.0, 15.0]}       # пауза между шагами — из настроек
     assert "S3cret-pass" not in " ".join(call["cmd"])
     assert call["timeout"] == tg_jobs.KINDS["setup"].timeout
     # в базе пароля нет нигде

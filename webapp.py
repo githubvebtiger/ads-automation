@@ -36,6 +36,7 @@ import tg_config
 import tg_jobs
 import tg_lock
 import tg_login
+import tg_settings
 import tg_store
 import undetectable
 import webauth
@@ -2217,7 +2218,7 @@ def api_tg_my(u: dict = Depends(require("admin", "issuer", "user"))):
 def api_tg_code(client_id: int, u: dict = Depends(require("admin", "issuer", "user"))):
     """Код подтверждения из Telegram — вызовом ops/get_code.py.
 
-    Соединение с БД закрываем ДО запуска скрипта: он идёт в сеть до полутора минут,
+    Соединение с БД закрываем ДО запуска скрипта: он идёт в сеть минуты (сроки — в настройках раздела),
     и открытая транзакция всё это время держала бы единственный слот писателя
     SQLite (см. tests/test_db_locking.py).
     """
@@ -2233,7 +2234,11 @@ def api_tg_code(client_id: int, u: dict = Depends(require("admin", "issuer", "us
         session = tg_store.session_file(c["group_owner"], c["group_number"],
                                         c["name"], c.get("group_title") or "")
     try:
-        code = tg_code.request_code(session, tg_store.file_path(session.parent, "json"))
+        values = tg_settings.current()
+        code = tg_code.request_code(session, tg_store.file_path(session.parent, "json"),
+                                    timeout=values["connect_timeout"],
+                                    wait=values["code_wait"],
+                                    max_age=values["code_max_age"])
     except tg_code.CodeError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     # В журнал пишем ФАКТ запроса, но не сам код: он одноразовый, а вопрос
@@ -2241,6 +2246,88 @@ def api_tg_code(client_id: int, u: dict = Depends(require("admin", "issuer", "us
     with db.connect() as conn:
         db.log_event(conn, c["name"], "tg_code", "код запросил " + str(u["chat_id"]))
     return {"ok": True, "code": code}
+
+
+# --- Телеграм: паузы, таймауты, сроки кода и список устройств -----------------------
+# Действуют со следующего аккаунта: очередь и запрос кода читают их перед каждым
+# запуском скрипта, перезапуск сайта не нужен.
+
+class TgSettingsBody(BaseModel):
+    values: dict
+
+
+class TgDevicesBody(BaseModel):
+    device: list[str] = []
+    app_version: list[str] = []
+    sdk: list[str] = []
+    lang_pack: list[str] = []
+    system_lang_pack: list[str] = []
+
+
+def _tg_settings_state(conn) -> dict:
+    out = {"values": tg_settings.load(conn), "defaults": tg_settings.defaults(),
+           "limits": tg_settings.limits(), "devices_error": ""}
+    try:
+        out["devices"], out["devices_custom"] = tg_settings.read_pool()
+    except tg_config.ConfigError as exc:
+        # Список испорчен (свой правили руками; встроенный — сбой выкладки). Показываем
+        # встроенный, чтобы было что править, и говорим прямо, какой из двух не читается:
+        # пересоздание и создание сессий сейчас откажут.
+        out["devices_custom"] = tg_settings.pool_path() is not None
+        out["devices_error"] = str(exc)
+        try:
+            out["devices"] = tg_config.load_pool()
+        except tg_config.ConfigError:
+            out["devices"] = {key: [] for key in tg_config.POOL_KEYS}
+    return out
+
+
+def _capital(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
+@app.get("/api/tg/settings")
+def api_tg_settings(u: dict = Depends(require("admin", "issuer"))):
+    with db.connect() as conn:
+        return _tg_settings_state(conn)
+
+
+@app.post("/api/tg/settings")
+def api_tg_settings_set(body: TgSettingsBody, u: dict = Depends(require("admin", "issuer"))):
+    by = u.get("username") or str(u["chat_id"])
+    with db.connect() as conn:
+        try:
+            tg_settings.save(conn, body.values, by=by)
+        except tg_settings.SettingsError as exc:
+            raise HTTPException(status_code=400, detail=_capital(str(exc)))
+        return _tg_settings_state(conn)
+
+
+@app.post("/api/tg/devices")
+def api_tg_devices_set(body: TgDevicesBody, u: dict = Depends(require("admin", "issuer"))):
+    """Свой список устройств для новых сессий (создание и пересоздание)."""
+    data = body.model_dump() if hasattr(body, "model_dump") else body.dict()
+    try:
+        tg_settings.save_pool(data)
+    except tg_config.ConfigError as exc:
+        raise HTTPException(status_code=400, detail=_capital(str(exc)))
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Список не записан: {exc}")
+    with db.connect() as conn:
+        db.set_setting(conn, "tg_devices", "custom", by=u.get("username") or str(u["chat_id"]))
+        return _tg_settings_state(conn)
+
+
+@app.delete("/api/tg/devices")
+def api_tg_devices_reset(u: dict = Depends(require("admin", "issuer"))):
+    """Убирает свой список — снова действует встроенный."""
+    try:
+        tg_settings.reset_pool()
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Список не убран: {exc}")
+    with db.connect() as conn:
+        db.set_setting(conn, "tg_devices", "builtin", by=u.get("username") or str(u["chat_id"]))
+        return _tg_settings_state(conn)
 
 
 # --- Телеграм: создание сессии входом по номеру -----------------------------------
@@ -2371,7 +2458,9 @@ def api_tg_create(body: TgCreateBody, u: dict = Depends(require("admin", "issuer
         raise HTTPException(status_code=400, detail=f"Прокси: {exc}")
     try:
         token, answer = tg_login.start(g["id"], name, phone, proxy, body.password or "",
-                                       u["chat_id"])
+                                       u["chat_id"],
+                                       timeout=tg_settings.current()["connect_timeout"],
+                                       pool=tg_settings.pool_path())
     except tg_login.LoginError as exc:
         raise HTTPException(status_code=409, detail=str(exc).capitalize())
     return _tg_login_step(token, answer)
