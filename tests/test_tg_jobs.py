@@ -401,7 +401,7 @@ def test_group_check_takes_ready_accounts_and_says_what_was_left_out(site, env):
     _account(env, "1.2.2 Без конфига", json_body=None)
     r = site.post("/api/tg/jobs", json={"kind": "check", "group_id": env}, headers=_hdr(999))
     assert r.json() == {"ok": True, "id": 1, "total": 1,
-                        "skipped_not_ready": 1, "skipped_busy": 0}
+                        "skipped_not_ready": 1, "skipped_busy": 0, "skipped_unfit": 0}
     listing = site.get("/api/tg/jobs", headers=_hdr(999)).json()
     assert listing["active"] is True
     assert listing["items"][0]["title"] == "Проверка сессий"
@@ -655,10 +655,11 @@ def test_check_script_stops_on_bad_json_before_connecting(monkeypatch, capsys, t
     assert made == {}                    # клиент даже не создавался
 
 
-def test_real_client_is_built_with_the_fingerprint_and_proxy(tmp_path):
+def test_real_client_is_built_with_the_fingerprint_and_proxy(tmp_path, monkeypatch):
     """Сборка настоящего TelegramClient: отпечаток и прокси из JSON, без сети."""
     pytest.importorskip("telethon")
     common = _ops("tg_common")
+    monkeypatch.setattr(common, "require_proxy_support", lambda: None)
     session = tmp_path / "1.2.1 Иван.session"
 
     async def build():                  # клиенту нужен цикл событий, сети — нет
@@ -674,6 +675,15 @@ def test_real_client_is_built_with_the_fingerprint_and_proxy(tmp_path):
         finally:
             client.session.close()
     asyncio.run(build())
+
+
+def test_client_is_not_built_when_the_proxy_library_is_missing(tmp_path, monkeypatch):
+    """Без python-socks Telethon молча подключился бы напрямую, мимо прокси."""
+    pytest.importorskip("telethon")
+    common = _ops("tg_common")
+    monkeypatch.setitem(sys.modules, "python_socks", None)      # импорт даст ImportError
+    with pytest.raises(common.ScriptError, match="python-socks"):
+        common.make_client(tmp_path / "1.2.1 Иван.session", dict(GOOD))
 
 
 # --- то, что нашло ревью -----------------------------------------------------------
@@ -716,13 +726,21 @@ def test_item_left_running_when_a_job_closes_is_marked_unknown(env):
 def test_second_site_process_does_not_run_or_recover_the_queue(env):
     """Тестовая копия сайта на той же базе не должна трогать живую задачу."""
     cid = _account(env, "1.2.1 Иван")
-    first = tg_jobs.Runner(run=_script(ALIVE), pause=lambda k: 0)
+    busy, go = threading.Event(), threading.Event()
+    script = _script(ALIVE)
+
+    def slow(cmd, **kw):                    # первый процесс занят аккаунтом, пока не отпустим
+        busy.set()
+        go.wait(10)
+        return script(cmd, **kw)
+
+    first = tg_jobs.Runner(run=slow, pause=lambda k: 0)
     second = tg_jobs.Runner(run=_script(ALIVE), pause=lambda k: 0)
     assert first.start() is True
     try:
         job = _job([cid])
-        with db.connect() as conn:          # «первый процесс» как раз работает над задачей
-            db.tg_job_start(conn, job)
+        first.wake()
+        assert busy.wait(10)                # «первый процесс» как раз работает над задачей
         assert second.start() is False
         try:
             second.wake()
@@ -733,6 +751,7 @@ def test_second_site_process_does_not_run_or_recover_the_queue(env):
         finally:
             second.stop()
     finally:
+        go.set()
         first.stop()
     assert second.start() is True            # первый ушёл — очередь можно принять
     second.stop()

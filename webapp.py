@@ -35,6 +35,7 @@ import tg_code
 import tg_config
 import tg_jobs
 import tg_lock
+import tg_login
 import tg_store
 import undetectable
 import webauth
@@ -2242,6 +2243,166 @@ def api_tg_code(client_id: int, u: dict = Depends(require("admin", "issuer", "us
     return {"ok": True, "code": code}
 
 
+# --- Телеграм: создание сессии входом по номеру -----------------------------------
+# Три запроса страницы: «запросить код» — «вот код» (— «вот пароль 2FA»). Между ними
+# живёт скрипт ops/tg_create.py, его ведёт tg_login. Файлы появляются в группе только
+# после ответа скрипта «ok»: до этого в хранилище аккаунтов ничего не лежит.
+
+class TgCreateBody(BaseModel):
+    group_id: int
+    name: str
+    phone: str
+    proxy: str
+    password: str | None = None       # пароль 2FA, если известен заранее
+
+
+class TgCreateReply(BaseModel):
+    code: str | None = None
+    password: str | None = None
+
+
+TG_INFO_KEYS = ("user_id", "username", "first_name", "last_name", "premium")
+
+
+def _tg_login_kept(login) -> str:
+    return (f"Файлы сессии сохранены на сервере в папке {login.folder} — их можно "
+            "загрузить в группу через «Загрузить аккаунты».")
+
+
+def _tg_login_step(token: str, answer: dict, login=None) -> dict:
+    """Ответ скрипта входа → ответ странице. Ошибка скрипта — HTTP 400 с его текстом."""
+    status = answer.get("status")
+    if status in ("need_code", "need_password"):
+        return {"ok": True, "token": token, "step": status[5:],
+                "via": answer.get("via") or "", "attempts": answer.get("attempts"),
+                "error": answer.get("error") or ""}
+    text = str(answer.get("message") or "Войти не удалось")
+    if answer.get("kept") and login is not None:
+        text += ". " + _tg_login_kept(login)
+    raise HTTPException(status_code=400, detail=text)
+
+
+def _tg_login_install(login, answer: dict, u: dict) -> dict:
+    """Скрипт вошёл в аккаунт — кладём готовую пару в группу и заводим аккаунт."""
+    info = {k: answer.get(k) for k in TG_INFO_KEYS}
+    placed = None
+    try:
+        blobs = tg_login.files(login)
+        with db.connect() as conn:
+            g = db.tg_get_group(conn, login.group_id)
+            if not g or not g.get("owner"):
+                raise tg_login.LoginError("группу удалили или у неё больше нет сотрудника")
+            if any(c["name"].casefold() == login.name.casefold()
+                   for c in db.tg_clients(conn, g["id"])):
+                raise tg_login.LoginError("аккаунт с таким наименованием успели загрузить")
+            title = g.get("title") or ""
+            where = (g["owner"], g["number"], login.name, title)
+            held = _tg_try_hold([tg_store.session_file(*where)])
+            if held is None:
+                raise tg_login.LoginError("с файлами этого аккаунта сейчас работают")
+            try:
+                if any(tg_store.client_files(tg_store.client_dir(*where)).values()):
+                    raise tg_login.LoginError("файлы с таким наименованием успели "
+                                              "положить в папку группы")
+                status, error = tg_store.save_client_files(
+                    g["owner"], g["number"], login.name, blobs, title)
+                placed = where
+            finally:
+                _tg_release(held)
+            cid = db.tg_upsert_client(conn, g["id"], login.name, status, error,
+                                      reset_check=True)
+            if status == "ready":
+                db.tg_set_check(conn, cid, "alive", "", info)
+            # В журнал — кто создал; номер телефона и пароль туда не попадают.
+            db.log_event(conn, login.name, "tg_create", "сессию создал " + str(u["chat_id"]))
+    except Exception as exc:        # и сбой базы тоже: вошедшую сессию терять нельзя
+        if placed:
+            # Файлы легли в группу, а запись об аккаунте — нет. Такую папку сайт не
+            # показывал бы и не дал бы создать заново; пара цела в рабочей папке.
+            try:
+                tg_store.delete_client(*placed)
+            except (tg_store.TgStoreError, OSError):
+                pass
+        tg_login.close(login, keep=True)
+        raise HTTPException(status_code=500, detail=(
+            f"Сессия создана, но положить её в группу не удалось: {exc}. "
+            + _tg_login_kept(login))) from None
+    tg_login.close(login)
+    return {"ok": True, "step": "done", "client_id": cid, "name": login.name, "info": info,
+            "has_password": bool(answer.get("has_password")),
+            "status": status, "error": error}
+
+
+@app.post("/api/tg/create")
+def api_tg_create(body: TgCreateBody, u: dict = Depends(require("admin", "issuer"))):
+    """Начинает вход по номеру: проверяет всё, что можно проверить без Telegram, и
+    только потом просит код — он одноразовый, и тратить его на опечатку незачем."""
+    with db.connect() as conn:
+        g = db.tg_get_group(conn, body.group_id)
+        if not g:
+            raise HTTPException(status_code=404, detail="Группа не найдена")
+        if not g.get("owner"):
+            raise HTTPException(status_code=400,
+                                detail="У группы нет сотрудника — сначала назначьте")
+        try:
+            name, number = tg_store.parse_name(body.name)
+            folder = tg_store.client_dir(g["owner"], g["number"], name, g.get("title") or "")
+        except tg_store.TgStoreError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if number != g["number"]:
+            raise HTTPException(status_code=400, detail=(
+                f"В наименовании группа {number}, а выбрана {g['number']}"))
+        taken = any(c["name"].casefold() == name.casefold()
+                    for c in db.tg_clients(conn, g["id"]))
+        # Новая сессия не ложится поверх существующей: ни той, что в базе, ни файлов,
+        # которые положили в папку руками.
+        if taken or any(tg_store.client_files(folder).values()):
+            raise HTTPException(status_code=400, detail=(
+                "Аккаунт с таким наименованием уже есть в группе. Чтобы заменить его "
+                "сессию, пересоздайте её или сначала удалите аккаунт"))
+    try:
+        phone = tg_config.clean_phone(body.phone)
+    except tg_config.ConfigError as exc:
+        raise HTTPException(status_code=400, detail=str(exc).capitalize())
+    proxy = (body.proxy or "").strip()
+    try:
+        tg_config.parse_proxy(proxy)
+    except tg_config.ConfigError as exc:
+        raise HTTPException(status_code=400, detail=f"Прокси: {exc}")
+    try:
+        token, answer = tg_login.start(g["id"], name, phone, proxy, body.password or "",
+                                       u["chat_id"])
+    except tg_login.LoginError as exc:
+        raise HTTPException(status_code=409, detail=str(exc).capitalize())
+    return _tg_login_step(token, answer)
+
+
+@app.post("/api/tg/create/{token}")
+def api_tg_create_reply(token: str, body: TgCreateReply,
+                        u: dict = Depends(require("admin", "issuer"))):
+    """Код или пароль 2FA для начатого входа. Запрос ждёт, пока скрипт войдёт в
+    аккаунт и подержит новую сессию на связи, — до полуминуты."""
+    if (body.code is None) == (body.password is None):
+        raise HTTPException(status_code=400, detail="Нужен код или пароль")
+    payload = {"code": body.code} if body.code is not None else {"password": body.password}
+    try:
+        answer, login = tg_login.reply(token, payload, u["chat_id"])
+    except tg_login.LoginError as exc:
+        raise HTTPException(status_code=409, detail=str(exc).capitalize())
+    if answer.get("status") == "ok":
+        return _tg_login_install(login, answer, u)
+    return _tg_login_step(token, answer, login)
+
+
+@app.delete("/api/tg/create/{token}")
+def api_tg_create_cancel(token: str, u: dict = Depends(require("admin", "issuer"))):
+    try:
+        tg_login.cancel(token, u["chat_id"])
+    except tg_login.LoginError as exc:
+        raise HTTPException(status_code=409, detail=str(exc).capitalize())
+    return {"ok": True}
+
+
 # --- Телеграм: фоновые задачи ---------------------------------------------------
 # Сайт только ставит задачу и показывает её ход; исполняет tg_jobs.runner. Доступ —
 # админ и выдающие: сотруднику остаётся одно действие, «получить код».
@@ -2269,7 +2430,8 @@ def _tg_job_view(job: dict) -> dict:
 def api_tg_job_add(body: TgJobBody, u: dict = Depends(require("admin", "issuer"))):
     """Ставит задачу в очередь. В неё попадают только готовые и свободные аккаунты;
     сколько осталось за бортом и почему — в ответе, чтобы это не прошло молча."""
-    if body.kind not in tg_jobs.KINDS:
+    kind = tg_jobs.KINDS.get(body.kind)
+    if not kind or body.kind in tg_jobs.PAYLOAD:     # задача с заданием — своим запросом
         raise HTTPException(status_code=400, detail="Неизвестный вид задачи")
     with db.connect() as conn:
         if body.client_ids:
@@ -2285,8 +2447,12 @@ def api_tg_job_add(body: TgJobBody, u: dict = Depends(require("admin", "issuer")
         not_ready = [c for c in clients if c.get("status") != "ready"]
         in_work = [c for c in clients if c.get("status") == "ready" and c["id"] in busy]
         take = [c for c in clients if c.get("status") == "ready" and c["id"] not in busy]
+        # Изменяющая задача не берёт аккаунты, которые по последней проверке не работают.
+        unfit = [c for c in take if kind.changing and c.get("check_state") in tg_jobs.UNFIT_STATES]
+        take = [c for c in take if c not in unfit]
         if not take:
             why = ("все выбранные аккаунты уже в очереди" if in_work else
+                   "выбранные аккаунты по последней проверке не работают" if unfit else
                    "у выбранных аккаунтов не готовы файлы" if not_ready else "аккаунтов нет")
             raise HTTPException(status_code=400, detail="Нечего запускать: " + why)
         if len(take) > TG_JOB_MAX:
@@ -2295,8 +2461,8 @@ def api_tg_job_add(body: TgJobBody, u: dict = Depends(require("admin", "issuer")
         job_id = db.tg_job_create(conn, body.kind, [(c["id"], c["name"]) for c in take],
                                   by=str(u["chat_id"]))
     tg_jobs.runner.wake()
-    return {"ok": True, "id": job_id, "total": len(take),
-            "skipped_not_ready": len(not_ready), "skipped_busy": len(in_work)}
+    return {"ok": True, "id": job_id, "total": len(take), "skipped_not_ready": len(not_ready),
+            "skipped_busy": len(in_work), "skipped_unfit": len(unfit)}
 
 
 TG_SETUP_COMMON = ("drop_avatars", "privacy", "bio", "folders")   # шаги без своих данных

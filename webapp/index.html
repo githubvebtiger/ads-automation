@@ -2279,9 +2279,12 @@ function drawTgBody(){
   sync();
   btn.onclick=()=>tgCheckMany(target(), btn);
   main.querySelector("#tgMore").onclick=ev=>openMenu(ev.currentTarget, [
-    ...(g.owner?[{label:"Загрузить аккаунты", icon:"upload", onClick:()=>tgUploadModal(g)}]:[]),
+    ...(g.owner?[{label:"Загрузить аккаунты", icon:"upload", onClick:()=>tgUploadModal(g)},
+      {label:"Создать сессию", icon:"plus", title:"Войти в аккаунт по номеру телефона и коду", onClick:()=>tgSessionModal(g)}]:[]),
     {label:(visIds.some(id=>TGSEL.has(id))?"Настроить выбранные":"Настроить аккаунты"), icon:"sliders", disabled:!visIds.length,
       title:visIds.length?"Имя, username, аватар, приватность, пароль 2FA":"Здесь нет аккаунтов, которые можно настроить", onClick:()=>tgSetupModal(g, target())},
+    {label:(visIds.some(id=>TGSEL.has(id))?"Пересоздать выбранные":"Пересоздать сессии"), icon:"key", disabled:!visIds.length,
+      title:visIds.length?"Войти заново с новым устройством и завершить прежнюю сессию":"Здесь нет аккаунтов, которым можно пересоздать сессию", onClick:()=>tgRenewMany(target())},
     {sep:true},
     {label:g.title?"Переименовать":"Дать название", icon:"edit", onClick:()=>tgRename(g)},
     {label:g.owner?"Сменить сотрудника":"Назначить сотрудника", icon:"swap", onClick:()=>tgAssign(g)},
@@ -2295,6 +2298,9 @@ function drawTgBody(){
     const can=tgCheckable(c);
     openMenu(b, [
       {label:"Проверить сессию", icon:"refresh", disabled:!can, title:can?"":(c.busy?"Уже в очереди задачи":"Сначала исправьте файлы"), onClick:()=>tgCheck({client_ids:[c.id]})},
+      {label:"Пересоздать сессию", icon:"key", disabled:!can||TG_UNFIT.has(c.check_state),
+        title:!can?(c.busy?"Уже в очереди задачи":"Сначала исправьте файлы"):(TG_UNFIT.has(c.check_state)?"По последней проверке сессия не работает":"Войти заново с новым устройством и завершить прежнюю сессию"),
+        onClick:()=>tgRenewMany([c.id])},
       {sep:true},
       {label:"Удалить аккаунт", icon:"trash", danger:true, disabled:!!c.busy, title:c.busy?"Идёт фоновая задача":"", onClick:()=>tgDeleteClient(c.id, c.name)} ]); });
   tgPaintWaits();
@@ -2407,17 +2413,39 @@ async function tgCheckMany(ids, btn){
       " Между аккаунтами пауза 10–30 секунд, всего около "+min+" мин — страницу можно закрыть."})) return;
   return tgCheck({client_ids:ids}, btn);
 }
+// Пересоздание сессии: сайт входит в аккаунт заново (код берёт из прежней сессии),
+// и прежнюю завершает только после того, как новая показала, что работает.
+async function tgRenewMany(ids){
+  const all=(TGITEMS||[]).filter(c=>ids.includes(c.id)&&tgCheckable(c));
+  const list=all.filter(c=>!TG_UNFIT.has(c.check_state)), n=list.length, unfit=all.length-n;
+  if(!n) return toast(unfit?"Выбранные аккаунты по последней проверке не работают":"Здесь нет аккаунтов, которым можно пересоздать сессию");
+  // вход, ожидание кода, выдержка новой сессии и пауза 40–70 с — около 2,5 мин на аккаунт
+  const min=Math.max(3,Math.round(n*150/60));
+  if(!await confirmModal({title:"Пересоздать "+(n>1?n+" "+plural(n,"сессию","сессии","сессий"):"сессию «"+list[0].name+"»")+"?", okText:"Пересоздать", icon:"key",
+    message:"Сайт войдёт в аккаунт заново — с другим устройством и версией приложения, код возьмёт из самого аккаунта."+
+      " Прежняя сессия завершается только после того, как новая показала, что работает; до этого любой сбой оставляет всё как было."+
+      " Копия файлов сохраняется заранее. Около "+min+" мин — страницу можно закрыть."+
+      (unfit?"<br><br>Не работают и будут пропущены: <b>"+unfit+"</b>.":"")})) return;
+  try{
+    const d=await api("/api/tg/jobs",{method:"POST",body:JSON.stringify({kind:"renew",client_ids:list.map(c=>c.id)})});
+    let m="Пересоздание поставлено: "+d.total+" "+plural(d.total,"аккаунт","аккаунта","аккаунтов");
+    const skip=(d.skipped_not_ready||0)+(d.skipped_busy||0)+(d.skipped_unfit||0);
+    if(skip) m+=" · пропущено: "+skip;
+    toast(m,4000);
+    TGSEL.clear(); TGCLSIG=""; await tgJobWatch();
+  }catch(e){ toast(e.message); }
+}
 async function tgJobModal(id){
   let d;
   try{ d=await api("/api/tg/jobs/"+id); }catch(e){ return toast(e.message); }
   const col={ok:STCOL.ready.dot,failed:STCOL.problem.dot,skipped:STCOL.cancelled.dot,running:STCOL.progress.dot,queued:"var(--idle)"};
-  const setup=d.job.kind==="setup";
+  const kind=d.job.kind, changing=kind!=="check";
   const text=it=>{ const r=it.result||{};
-    if(it.status==="ok") return setup?"настроен":("жива"+(r.username?" · @"+r.username:""));
-    if(it.status==="running") return setup?"настраивается…":"проверяется…";
+    if(it.status==="ok") return kind==="setup"?"настроен":(kind==="renew"?"сессия пересоздана":"жива")+(r.username?" · @"+r.username:"");
+    if(it.status==="running") return {setup:"настраивается…",renew:"пересоздаётся…"}[kind]||"проверяется…";
     if(it.status==="queued") return "ждёт очереди";
     const m=r.message||(TG_STATE[r.state]||TG_STATE.error)[0];
-    return setup&&r.stage==="preflight"?"аккаунт не тронут: "+m:m; };
+    return changing&&r.stage==="preflight"?"аккаунт не тронут: "+m:m; };
   // у настройки под итогом — что стало с каждым шагом
   // под итогом — что успело выполниться; несделанное с причинами уже названо в самом итоге
   const steps=it=>{ const r=it.result||{}, all=r.steps||[], nm=s=>TG_STEPS[s.key]||s.key;
@@ -2663,6 +2691,112 @@ function tgUploadModal(g, files){
   document.addEventListener("keydown",onKey);
   document.body.appendChild(o);
   if(files&&files.length) send(files); else pick();
+}
+// --- создание сессии входом по номеру ---------------------------------------------
+// Вход ведёт сервер: страница передаёт ему код и пароль и ждёт ответа. Пока окно
+// открыто, на сервере ждёт начатый вход; закрыли окно — он отменяется. В группу
+// аккаунт попадает только после того, как новая сессия вошла и показала, что жива.
+function tgNextName(g){
+  let first=1, max=0;
+  (TGITEMS||[]).forEach(c=>{ const m=/^(\d+)\.(\d+)\.(\d+)/.exec(c.name); if(m&&+m[2]===g.number){ first=+m[1]; max=Math.max(max,+m[3]); } });
+  return first+"."+g.number+"."+(max+1)+" ";
+}
+function tgSessionModal(g){
+  const st={name:tgNextName(g), phone:"", proxy:"", pass:""};
+  let token=null, busy=false, step="form";
+  const o=document.createElement("div"); o.className="over";
+  o.innerHTML='<div class="modal tgs" style="width:480px"><div style="padding:18px 22px;border-bottom:1px solid var(--line)">'+
+    '<div style="font-size:16px;font-weight:600">Создать сессию</div>'+
+    '<div style="font-size:13px;color:var(--muted);margin-top:3px">'+tgName(g)+' · '+esc(g.owner)+'</div></div>'+
+    '<div id="tgnbody" style="padding:6px 22px 18px;overflow-y:auto"></div>'+
+    '<div id="tgnfoot" style="padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:10px"></div></div>';
+  const body=o.querySelector("#tgnbody"), foot=o.querySelector("#tgnfoot");
+  const drop=()=>{ document.removeEventListener("keydown",onKey); o.remove(); };
+  const close=()=>{ if(busy) return;
+    if(token){ const t=token; token=null; api("/api/tg/create/"+t,{method:"DELETE"}).catch(()=>{}); }
+    drop(); };
+  const onKey=e=>{ if(e.key==="Escape") return close();
+    if(e.key==="Enter"&&!busy&&(document.activeElement||{}).tagName==="INPUT"){ const b=foot.querySelector(".pri"); if(b) b.click(); } };
+  const field=(id,label,attrs)=>'<div class="tgs-l">'+label+'</div><input class="f" id="'+id+'" style="width:100%" '+attrs+'>';
+  const note=err=>'<div id="tgnNote">'+(err?'<div class="ck-banner bad" style="overflow-wrap:anywhere">'+esc(err.charAt(0).toUpperCase()+err.slice(1))+'</div>':'')+'</div>';
+  const wait=t=>{ busy=true; o.querySelectorAll("input,button").forEach(x=>x.disabled=true);
+    body.querySelector("#tgnNote").innerHTML='<div class="ck-banner wait">'+esc(t)+'</div>'; };
+  const form=err=>{ step="form";
+    body.innerHTML=
+      field("tgnName","Наименование",'maxlength="80" placeholder="1.'+g.number+'.1 Имя клиента" autocomplete="off"')+
+      field("tgnPhone","Номер телефона",'type="tel" inputmode="tel" maxlength="24" placeholder="+7 900 123-45-67" autocomplete="off"')+
+      '<div class="hint">Telegram отправит на него код входа — он понадобится на следующем шаге.</div>'+
+      field("tgnProxy","Прокси",'maxlength="300" placeholder="хост:порт:логин:пароль" autocomplete="off" spellcheck="false"')+
+      '<div class="hint">Через него сессия войдёт сейчас и будет работать дальше — он запишется в JSON аккаунта.</div>'+
+      field("tgnPass","Пароль 2FA",'type="password" maxlength="256" placeholder="если включён на аккаунте" autocomplete="new-password"')+
+      note(err);
+    foot.innerHTML='<button class="btn" id="tgnx">Отмена</button><button class="btn pri" id="tgngo">Запросить код</button>';
+    const q=s=>body.querySelector(s);
+    q("#tgnName").value=st.name; q("#tgnPhone").value=st.phone; q("#tgnProxy").value=st.proxy; q("#tgnPass").value=st.pass;
+    foot.querySelector("#tgnx").onclick=close;
+    foot.querySelector("#tgngo").onclick=start;
+    const f=q(st.name.trim().split(/\s+/).length>1?"#tgnPhone":"#tgnName"); f.focus(); f.setSelectionRange(f.value.length,f.value.length);
+  };
+  // Опечатку ловим до запроса: код одноразовый, и тратить его на неё незачем.
+  const problem=()=>{
+    const m=/^\d+\.(\d+)\.\d+\s+\S/.exec(st.name.trim()), d=st.phone.replace(/\D/g,"");
+    if(!m) return "Наименование — в виде «1."+g.number+".3 Имя клиента».";
+    if(+m[1]!==g.number) return "В наименовании группа "+m[1]+", а открыта "+g.number+".";
+    if(d.length<8||d.length>15) return "Номер телефона — в международном формате, с кодом страны.";
+    if(!st.proxy.trim()) return "Укажите прокси: без него сессию не создаём.";
+    return "";
+  };
+  const start=async()=>{
+    const q=s=>body.querySelector(s);
+    st.name=q("#tgnName").value; st.phone=q("#tgnPhone").value; st.proxy=q("#tgnProxy").value; st.pass=q("#tgnPass").value;
+    const p=problem(); if(p) return form(p);
+    wait("Подключаемся к Telegram через прокси и просим код…");
+    try{
+      const d=await api("/api/tg/create",{method:"POST",body:JSON.stringify({group_id:g.id,name:st.name.trim(),phone:st.phone,proxy:st.proxy.trim(),password:st.pass||null})});
+      busy=false; token=d.token; st.pass=""; ask(d);
+    }catch(e){ busy=false; form(e instanceof TypeError?"Нет связи с сайтом — запрос не дошёл.":e.message); }
+  };
+  const ask=d=>{ step=d.step;
+    const code=step==="code";
+    body.innerHTML=
+      '<div style="font-size:14px;line-height:1.5;margin-top:14px">'+(code?"Telegram отправил код "+esc(d.via||"")+".":"Код принят. На аккаунте включён пароль 2FA.")+'</div>'+
+      (code?field("tgnVal","Код входа",'inputmode="numeric" maxlength="12" autocomplete="one-time-code"')
+           :field("tgnVal","Пароль 2FA",'type="password" maxlength="256" autocomplete="off"')+
+            '<div class="hint">Запишется в JSON аккаунта: без него сайт не сможет менять настройки и пересоздавать сессию.</div>')+
+      (d.error&&d.attempts?'<div class="hint">Осталось попыток: '+(+d.attempts)+'</div>':'')+
+      note(d.error);
+    foot.innerHTML='<button class="btn" id="tgnx">Отменить вход</button><button class="btn pri" id="tgngo">'+(code?"Войти":"Продолжить")+'</button>';
+    foot.querySelector("#tgnx").onclick=close;
+    foot.querySelector("#tgngo").onclick=send;
+    body.querySelector("#tgnVal").focus();
+  };
+  const send=async()=>{
+    const inp=body.querySelector("#tgnVal"), v=inp.value, code=step==="code";
+    if(!v.trim()) return inp.focus();
+    wait(code?"Входим в аккаунт и держим новую сессию на связи — до минуты…":"Проверяем пароль и держим новую сессию на связи — до минуты…");
+    try{
+      const d=await api("/api/tg/create/"+token,{method:"POST",body:JSON.stringify(code?{code:v}:{password:v})});
+      busy=false;
+      if(d.step!=="done") return ask(d);
+      token=null; drop();
+      toast(d.status==="ready"?"Сессия создана: "+d.name:"Сессия создана, но файлы не в порядке: "+(d.error||""),5000);
+      TGCLSIG=""; drawTgDetail();
+    }catch(e){
+      // Ошибка сервера значит, что вход закончен (её текст говорит чем). Обрыв связи
+      // этого не значит: вход мог и завершиться — отменять его вслепую нельзя.
+      busy=false; token=null;
+      fail(e instanceof TypeError?"Связь с сайтом прервалась, ответ не получен. Обновите страницу: если вход успел завершиться, аккаунт уже в группе.":e.message);
+    }
+  };
+  const fail=msg=>{ step="fail";
+    body.innerHTML='<div style="font-size:14px;font-weight:500;margin-top:14px">Вход не завершён</div>'+note(msg);
+    foot.innerHTML='<button class="btn pri" id="tgnx">Закрыть</button>';
+    foot.querySelector("#tgnx").onclick=()=>{ close(); TGCLSIG=""; drawTgDetail(); };
+    foot.querySelector("#tgnx").focus();
+  };
+  document.addEventListener("keydown",onKey);
+  document.body.appendChild(o);
+  form();
 }
 async function tgCreate(){
   const got=await tgNumberModal();

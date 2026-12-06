@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
 from pathlib import Path
 from urllib.parse import unquote
@@ -450,3 +451,95 @@ def image_kind(blob: bytes) -> str:
     if blob[:8] == b"\x89PNG\r\n\x1a\n":
         return ".png"
     return ""
+
+
+# --- телефон и новый отпечаток устройства ------------------------------------------
+# Нужны там, где сессия создаётся заново: вход по номеру (tg_create) и пересоздание
+# сессии (tg_renew). Устройство для новой сессии берём из списка настоящих моделей,
+# версий приложения и систем — умолчание Telethon («PC 64bit») выдаёт бота сразу.
+
+POOL_PATH = Path(__file__).parent / "ops" / "tg_devices.json"
+POOL_KEYS = ("device", "app_version", "sdk", "lang_pack", "system_lang_pack")
+# Под какими ещё названиями устройство и система лежат в JSON продавцов. Меняя
+# отпечаток, правим и их: два разных устройства в одном файле хуже любого из них.
+FINGERPRINT_ALIASES = {"device": ("device_model",), "app_version": (),
+                       "sdk": ("system_version",)}
+# Ключи приложения Telegram Desktop — общеизвестные, из его открытого исходного кода.
+# Список устройств в POOL_PATH тоже настольный, так что пара согласована.
+DESKTOP_APP = (2040, "b18441a1ff607e10a989891a5462e627")
+
+
+def clean_phone(value) -> str:
+    """Номер телефона одними цифрами (без «+») или ConfigError."""
+    text = str(value if value is not None else "").strip()
+    digits = re.sub(r"[\s()\-.]", "", text).removeprefix("+")
+    if not digits.isdigit() or not 8 <= len(digits) <= 15:
+        raise ConfigError("номер телефона должен быть в международном формате, "
+                          "например +79991234567")
+    return digits
+
+
+def load_pool(path=None) -> dict:
+    """Списки для нового отпечатка устройства. Битый файл — ConfigError: подставлять
+    что попало вместо устройства нельзя."""
+    try:
+        data = json.loads(Path(path or POOL_PATH).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        raise ConfigError(f"список устройств не читается ({type(exc).__name__})") from None
+    if not isinstance(data, dict):
+        raise ConfigError("список устройств должен быть объектом {…}")
+    pool = {}
+    for key in POOL_KEYS:
+        values = data.get(key)
+        cleaned = ([str(v).strip() for v in values if filled(v) and str(v).strip()]
+                   if isinstance(values, list) else [])
+        if not cleaned:
+            raise ConfigError(f"в списке устройств пусто: {key}")
+        pool[key] = cleaned
+    return pool
+
+
+def new_fingerprint(pool: dict, rng=None, avoid: dict | None = None,
+                    lang: bool = True) -> dict:
+    """Случайный отпечаток из списков: устройство, версия приложения, система и —
+    если lang — согласованная пара языков (ru → ru-RU, а не ru → en-US).
+
+    avoid — прежний конфиг: то же самое устройство второй раз не выдаём, иначе
+    «новая» сессия ничем не отличалась бы от старой.
+    """
+    rng = rng or random
+    devices = pool["device"]
+    old = str((avoid or {}).get("device") or "")
+    others = [d for d in devices if d != old]
+    out = {"device": rng.choice(others or devices),
+           "app_version": rng.choice(pool["app_version"]),
+           "sdk": rng.choice(pool["sdk"])}
+    if lang:
+        code = rng.choice(pool["lang_pack"])
+        primary = code.split("-", 1)[0].lower()
+        match = [s for s in pool["system_lang_pack"]
+                 if s.lower().split("-", 1)[0] == primary]
+        out["lang_pack"] = code
+        out["system_lang_pack"] = rng.choice(match or pool["system_lang_pack"])
+    return out
+
+
+def apply_fingerprint(raw: dict, fingerprint: dict) -> dict:
+    """Копия JSON аккаунта с новым отпечатком. Всё остальное — пароль 2FA, прокси,
+    телефон, чужие поля продавца (`username`, `register_time`…) и их порядок —
+    остаётся как было: исходная программа их при пересоздании теряла."""
+    out = dict(raw)
+    for key, value in fingerprint.items():
+        out[key] = value
+        for alias in FINGERPRINT_ALIASES.get(key, ()):
+            if alias in out:
+                out[alias] = value
+    return out
+
+
+def new_account(phone: str, proxy: str, fingerprint: dict) -> dict:
+    """JSON для сессии, которая создаётся входом по номеру. Пароль 2FA вписывается
+    позже — когда вход с ним прошёл."""
+    app_id, app_hash = DESKTOP_APP
+    return {"app_id": app_id, "app_hash": app_hash, **fingerprint,
+            "phone": clean_phone(phone), PASSWORD_KEYS[0]: "", "proxy_attach": str(proxy).strip()}

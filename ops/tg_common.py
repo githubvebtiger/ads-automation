@@ -29,6 +29,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import tg_config  # noqa: E402
 import tg_lock  # noqa: E402
+import tg_store  # noqa: E402
 
 CONNECT_TIMEOUT = 45.0
 
@@ -117,6 +118,7 @@ def make_client(session_path: Path, cfg: dict, *, flood_sleep_threshold: int = 0
     except ImportError:
         raise ScriptError("на сервере не установлена библиотека telethon "
                           "(pip install -r requirements.txt)", "error") from None
+    require_proxy_support()
     api_id, api_hash = tg_config.credentials(cfg)
     kwargs = tg_config.client_kwargs(cfg)
     kwargs["proxy"] = tg_config.parse_proxy(cfg["proxy_attach"])
@@ -124,6 +126,18 @@ def make_client(session_path: Path, cfg: dict, *, flood_sleep_threshold: int = 0
     # Telethon сам добавит «.session», поэтому передаём путь без расширения.
     return TelegramClient(str(Path(session_path).with_suffix("")), api_id, api_hash,
                           flood_sleep_threshold=flood_sleep_threshold, **kwargs)
+
+
+def require_proxy_support() -> None:
+    """Без библиотеки python-socks Telethon прокси не использует — пишет об этом одно
+    предупреждение и подключается напрямую, с адреса сервера. Для нас это не
+    предупреждение, а отказ: все аккаунты вышли бы с одного адреса."""
+    try:
+        import python_socks  # noqa: F401
+    except ImportError:
+        raise ScriptError("на сервере не установлена библиотека python-socks — без неё "
+                          "подключение пошло бы мимо прокси (pip install -r "
+                          "requirements.txt)", "error") from None
 
 
 async def connect(client, timeout: float = CONNECT_TIMEOUT) -> None:
@@ -183,7 +197,9 @@ def session_arg(value: str) -> Path:
     path = Path(value)
     if path.suffix.lower() != ".session":
         path = path.with_name(path.name + ".session")
-    if not path.is_file():
+    # Файла может не быть посреди замены сессии на новую: прежнюю уже завершили, а
+    # новая ещё лежит в `_new`. Её поставит на место hold_session.
+    if not path.is_file() and not tg_store.swap_ready(path.parent):
         raise ScriptError("файл сессии не найден", "files")
     return path
 
@@ -196,4 +212,21 @@ def hold_session(session_path: Path):
     if not lock.acquire():
         raise ScriptError("с аккаунтом сейчас работает другой процесс — повторите позже",
                           "busy")
+    try:
+        finish_swap(session_path)
+    except BaseException:
+        lock.release()
+        raise
     return lock
+
+
+def finish_swap(session_path: Path) -> None:
+    """Доводит до конца оборванное пересоздание сессии: готовая новая пара из `_new`
+    встаёт на место прежней (см. tg_store.finish_swap). Звать под замком на аккаунт."""
+    session_path = Path(session_path)
+    try:
+        tg_store.finish_swap(session_path.parent)
+    except tg_store.TgStoreError as exc:
+        raise ScriptError(str(exc), "files") from None
+    if not session_path.is_file():
+        raise ScriptError("файл сессии не найден", "files")

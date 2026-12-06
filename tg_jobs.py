@@ -73,6 +73,11 @@ KINDS: dict[str, Kind] = {
     # таймаут — с большим запасом: убитый посреди смены пароля скрипт хуже долгого.
     "setup": Kind("Настройка аккаунтов", OPS / "tg_setup.py", (25.0, 40.0), 900.0,
                   changing=True),
+    # Пересоздание: два подключения, ожидание кода до полутора минут, пауза новой
+    # сессии на связи 20–40 с. Обычно две-три минуты на аккаунт. Убитый по таймауту
+    # скрипт аккаунт не теряет (см. tg_store.finish_swap), но вход мог уже пройти.
+    "renew": Kind("Пересоздание сессий", OPS / "tg_renew.py", (40.0, 70.0), 600.0,
+                  changing=True),
 }
 
 # Изменяющую задачу такой итог по аккаунту останавливает ЦЕЛИКОМ: Telegram просит
@@ -150,7 +155,31 @@ def _finish_setup(conn, client: dict, data: dict) -> tuple[str, dict]:
     return ("ok" if data.get("status") == "ok" else "failed"), result
 
 
-FINISH = {"check": _finish_check, "setup": _finish_setup}
+def _finish_renew(conn, client: dict, data: dict) -> tuple[str, dict]:
+    """Итог пересоздания сессии."""
+    if data.get("stage") == "preflight":
+        return _finish_setup(conn, client, data)     # до запроса кода — то же правило
+    info = {k: data.get(k) for k in
+            ("user_id", "username", "first_name", "last_name", "premium")}
+    state = str(data.get("state") or "error")
+    if state in ("alive", "partial"):
+        db.tg_set_check(conn, client["id"], "alive", "", info)
+    elif state in HALT_STATES:
+        # Флуд и блокировка — про аккаунт целиком; «не действует» скрипт сообщает,
+        # только когда умерла ПРЕЖНЯЯ сессия (про новую он пишет иначе).
+        db.tg_set_check(conn, client["id"], state,
+                        str(data.get("message") or CHECK_TEXT[state]))
+    # Остальное (код не пришёл, нет связи) про установленную сессию ничего не говорит:
+    # она на месте, прошлый итог проверки в силе, причина видна в самой задаче.
+    result = {"state": state, "username": info.get("username") or "",
+              "renewed": bool(data.get("renewed"))}
+    for key in ("message", "note", "wait", "halt"):
+        if data.get(key):
+            result[key] = data[key]
+    return ("ok" if data.get("status") == "ok" else "failed"), result
+
+
+FINISH = {"check": _finish_check, "setup": _finish_setup, "renew": _finish_renew}
 
 
 # --- секреты и файлы задач -------------------------------------------------------
@@ -421,8 +450,9 @@ class Runner:
                 result = {"state": "error", "message": f"{type(exc).__name__}: {exc}"}
             with db.connect() as conn:
                 db.tg_job_item_finish(conn, item["id"], status, result)
-            if kind and kind.changing and result.get("state") in HALT_STATES:
-                why = result.get("message") or CHECK_TEXT.get(result["state"], "")
+            if kind and kind.changing and (result.get("state") in HALT_STATES
+                                           or result.get("halt")):
+                why = result.get("message") or CHECK_TEXT.get(result.get("state"), "")
                 return "halted", (f"задача остановлена: «{item['name']}» — {why}. "
                                   "Разберитесь с ним, прежде чем продолжать")
             if touched and n < len(items) - 1:

@@ -29,6 +29,7 @@ import re
 import shutil
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 import tg_config
 
@@ -178,15 +179,23 @@ def save_client_files(owner, number: int, name: str, files: dict[str, bytes],
 
     Возвращает (статус, ошибка) по итоговому составу папки.
     """
-    path = client_dir(owner, number, name, title)
-    path.mkdir(parents=True, exist_ok=True)
-    for kind, blob in files.items():
+    for kind, blob in files.items():        # сначала всё проверяем, потом трогаем диск
         if kind not in ("session", "json"):
             raise TgStoreError(f"неизвестный файл: {kind}")
         if len(blob) > MAX_FILE_BYTES:
             raise TgStoreError(f"файл {kind} слишком большой ({len(blob)} байт)")
         if not blob:
             raise TgStoreError(f"файл {kind} пустой")
+    path = client_dir(owner, number, name, title)
+    path.mkdir(parents=True, exist_ok=True)
+    if "session" in files:
+        # Сессию заменяют руками — недоставленная новая от пересоздания (если она
+        # была) больше не должна встать поверх загруженной. Откладываем, не удаляем.
+        try:
+            shelve_new(path)
+        except OSError as exc:
+            raise TgStoreError(f"не удалось отложить недоделанное пересоздание: {exc}") from None
+    for kind, blob in files.items():
         dst = file_path(path, kind)
         tmp = dst.with_name(dst.name + ".part")
         tmp.write_bytes(blob)
@@ -307,3 +316,134 @@ def backup_client(client_path: Path, keep: int = BACKUP_KEEP) -> Path:
         for extra in old[1:len(old) - (keep - 1)]:
             shutil.rmtree(extra, ignore_errors=True)
     return dst
+
+# --- замена сессии на новую (пересоздание) ---------------------------------------
+# Новая сессия создаётся НЕ на месте старой, а в подпапке `_new` аккаунта: пока она
+# не проверена, прежние файлы никто не трогает. Готовность отмечает файл-метка
+# `_new/ready` — он появляется, когда новая сессия вошла в аккаунт, проверена и
+# записана на диск. С этого момента установка новой пары на место старой — только
+# перенос файлов, и его может довести до конца кто угодно: finish_swap зовётся при
+# каждом обращении к аккаунту (tg_common.hold_session). Оборвись скрипт между
+# «старую сессию завершили» и «новую положили на место» — аккаунт не потерян.
+
+NEW_DIR = "_new"
+OLD_DIR = "_old"
+READY = "ready"
+
+
+def new_dir(client_path: Path) -> Path:
+    return Path(client_path) / NEW_DIR
+
+
+def new_file(client_path: Path, kind: str) -> Path:
+    """Путь к файлу будущей сессии: <папка аккаунта>/_new/<имя>.session (или .json)."""
+    client_path = Path(client_path)
+    return new_dir(client_path) / file_path(client_path, kind).name
+
+
+def swap_ready(client_path: Path) -> bool:
+    """Ждёт ли аккаунт установки новой сессии (метка на месте)."""
+    return (new_dir(client_path) / READY).is_file()
+
+
+def session_key_ok(path: Path) -> bool:
+    """Есть ли в файле сессии ключ авторизации. Читаем файл как базу SQLite, ничего
+    не меняя: пустая или недописанная сессия на место рабочей встать не должна."""
+    import sqlite3
+    path = Path(path)
+    if not path.is_file() or path.stat().st_size <= 0:
+        return False
+    try:
+        # Путь экранируем: «#» и «%» в имени аккаунта для адреса file: — служебные.
+        conn = sqlite3.connect("file:" + quote(path.as_posix(), safe="/:") + "?mode=ro",
+                               uri=True, timeout=5)
+        try:
+            row = conn.execute("SELECT auth_key FROM sessions LIMIT 1").fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return False
+    return bool(row and row[0])
+
+
+def mark_ready(client_path: Path) -> None:
+    """Новая сессия проверена — её можно ставить на место. TgStoreError, если в
+    `_new` нет полной пары или в сессии нет ключа."""
+    session, cfg = new_file(client_path, "session"), new_file(client_path, "json")
+    if not session_key_ok(session):
+        raise TgStoreError("файл новой сессии не записался или в нём нет ключа")
+    try:
+        tg_config.load(cfg)
+    except tg_config.ConfigError as exc:
+        raise TgStoreError(f"JSON новой сессии не годится: {exc}") from None
+    try:
+        (new_dir(client_path) / READY).write_text(time.strftime("%Y-%m-%d %H:%M:%S"),
+                                                  encoding="utf-8")
+    except OSError as exc:
+        raise TgStoreError(f"не удалось отметить новую сессию готовой: {exc}") from None
+
+
+def _stamp_dir(root: Path, suffix: str = "") -> Path:
+    stamp = time.strftime("%Y%m%d-%H%M%S") + suffix
+    dst, n = root / stamp, 1
+    while dst.exists():
+        dst = root / f"{stamp}-{n}"
+        n += 1
+    return dst
+
+
+def drop_new(client_path: Path) -> None:
+    """Убирает недоделанную новую сессию (в аккаунт она не вошла)."""
+    shutil.rmtree(new_dir(client_path), ignore_errors=True)
+
+
+def shelve_new(client_path: Path) -> Path | None:
+    """Откладывает содержимое `_new` в `_old/<время>-new`: в нём может быть вошедшая
+    в аккаунт сессия, и удалить её значило бы оставить вход без файла."""
+    src = new_dir(client_path)
+    if not src.is_dir():
+        return None
+    dst = _stamp_dir(Path(client_path) / OLD_DIR, "-new")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(src), str(dst))
+    return dst
+
+
+def finish_swap(client_path: Path) -> bool:
+    """Ставит готовую новую сессию (см. mark_ready) на место прежней. False — ставить
+    нечего. Вызывать, только держа замок на аккаунт.
+
+    Прежний файл сессии к этому моменту обычно уже удалён: выход из сессии стирает
+    его. Если он ещё лежит — значит, выйти не удалось или не успели, сессия может
+    быть жива, и её файл вместе с её JSON уезжает в `_old/<время>`, а не затирается.
+
+    Каждый шаг можно повторить: оборвись перенос посередине, следующий вызов
+    продолжит с того же места — метка снимается последней.
+    """
+    client_path = Path(client_path)
+    if not swap_ready(client_path):
+        return False
+    session, cfg = file_path(client_path, "session"), file_path(client_path, "json")
+    new_session, new_cfg = new_file(client_path, "session"), new_file(client_path, "json")
+    try:
+        if new_session.is_file():
+            if not session_key_ok(new_session):
+                raise TgStoreError("в файле новой сессии нет ключа — на место прежней "
+                                   "он не поставлен")
+            if session.is_file():
+                keep = _stamp_dir(client_path / OLD_DIR)
+                keep.mkdir(parents=True)
+                if cfg.is_file() and new_cfg.is_file():   # JSON ещё прежний
+                    shutil.copy2(cfg, keep / cfg.name)
+                journal = session.with_name(session.name + "-journal")
+                if journal.is_file():
+                    shutil.move(str(journal), str(keep / journal.name))
+                shutil.move(str(session), str(keep / session.name))
+        if new_cfg.is_file():
+            os.replace(new_cfg, cfg)
+        if new_session.is_file():
+            os.replace(new_session, session)
+        shutil.rmtree(new_dir(client_path), ignore_errors=True)
+    except OSError as exc:
+        raise TgStoreError(f"не удалось поставить новую сессию на место: {exc}") from None
+    return True

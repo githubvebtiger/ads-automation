@@ -234,7 +234,20 @@ def _load_script():
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module          # dataclass ищет свой модуль по имени
     spec.loader.exec_module(module)
+    # Клиент в этих тестах подставной и в сеть не ходит: настоящая библиотека прокси
+    # ему не нужна. Сам отказ без неё проверяется отдельным тестом ниже.
+    module.proxy_check, module.require_proxy_support = module.require_proxy_support, lambda: None
     return module
+
+
+def test_code_script_refuses_to_connect_without_the_proxy_library(monkeypatch):
+    """Без python-socks Telethon молча подключился бы с адреса сервера, мимо прокси."""
+    script = _load_script()
+    monkeypatch.setitem(sys.modules, "python_socks", None)       # импорт даст ImportError
+    with pytest.raises(script.ScriptError, match="python-socks"):
+        script.proxy_check()
+    monkeypatch.setitem(sys.modules, "python_socks", type(sys)("python_socks"))
+    script.proxy_check()                                         # библиотека есть — молчит
 
 
 class _Msg:

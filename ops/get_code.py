@@ -38,6 +38,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import tg_config  # noqa: E402
 import tg_lock  # noqa: E402
+import tg_store  # noqa: E402
 
 try:
     from telethon import TelegramClient
@@ -139,6 +140,17 @@ class RunSettings:
     max_code_age: float = 120.0  # секунд — максимальный возраст кода
 
 
+def require_proxy_support() -> None:
+    """Без python-socks Telethon прокси не использует: пишет одно предупреждение и
+    подключается напрямую, с адреса сервера. Для нас это отказ, а не предупреждение."""
+    try:
+        import python_socks  # noqa: F401
+    except ImportError:
+        raise ScriptError("Библиотека python-socks не установлена — без неё подключение "
+                          "пошло бы мимо прокси. Установите: pip install -r "
+                          "requirements.txt") from None
+
+
 async def get_code_from_telegram(settings: RunSettings) -> str | None:
     """
     Подключается к Telegram, ищет код в сообщениях от 777000.
@@ -148,6 +160,7 @@ async def get_code_from_telegram(settings: RunSettings) -> str | None:
         raise ScriptError(
             "Библиотека telethon не установлена. Установите: pip install telethon"
         )
+    require_proxy_support()
 
     session_path = settings.session_path
     cfg = load_account_config(session_path, settings.json_path)
@@ -322,7 +335,9 @@ def main() -> int:
     session_path = Path(args.session)
     if not session_path.suffix:
         session_path = session_path.with_suffix(".session")
-    if not session_path.exists():
+    # Файла может не быть посреди замены сессии на новую (см. tg_store.finish_swap):
+    # тогда его поставят на место ниже, под замком.
+    if not session_path.exists() and not tg_store.swap_ready(session_path.parent):
         print(
             json.dumps(
                 {"status": "error", "message": f"Файл сессии не найден: {session_path}"}
@@ -350,6 +365,15 @@ def main() -> int:
     if not session_lock.acquire():
         print(json.dumps({"status": "error", "message":
                           "аккаунт занят другим запросом — подождите полминуты и повторите"}))
+        return 1
+    try:
+        tg_store.finish_swap(session_path.parent)
+    except tg_store.TgStoreError as e:
+        print(json.dumps({"status": "error", "message": str(e)}))
+        return 1
+    if not session_path.exists():
+        print(json.dumps({"status": "error",
+                          "message": f"Файл сессии не найден: {session_path}"}))
         return 1
 
     # Конфиг проверяем до подключения: ошибка в файле не должна стоить сетевой попытки.
