@@ -47,6 +47,8 @@ def audit(conn, apply: bool = False) -> dict:
            "odd": [],            # (аккаунт, что подозрительно) — работать не мешает
            "write_failed": [],   # (аккаунт, почему) — при apply файл записать не вышло
            "busy": 0,            # идёт фоновая задача — при apply не трогали
+           "systems": Counter(),  # sdk из JSON: от него зависит пересоздание сессий
+           "apps": Counter(),     # app_id из JSON
            "fields": Counter()}
     busy = db.tg_busy_clients(conn)
     for g in db.tg_groups(conn):
@@ -63,6 +65,8 @@ def audit(conn, apply: bool = False) -> dict:
                 raw = tg_config.read(json_path)
                 add = sorted(tg_config.additions(raw))
                 out["odd"] += [(label, w) for w in tg_config.warnings(raw)]
+                out["systems"][str(raw.get("sdk") or "—").strip()[:40] or "—"] += 1
+                out["apps"][str(raw.get("app_id", raw.get("api_id", "—")))[:20]] += 1
             except tg_config.ConfigError:
                 add = []
             if apply and c["id"] in busy:        # файл сессии сейчас открыт скриптом
@@ -116,6 +120,16 @@ def report(res: dict, apply: bool, names: bool) -> str:
     lines.append(f"  статус на сайте {verb}: {len(res['status_changes'])}")
     for (was, now), n in Counter((w, s) for _, w, s in res["status_changes"]).most_common():
         lines.append(f"      {was or '—'} → {now}: {n}")
+    if res["systems"]:
+        win = sum(n for s, n in res["systems"].items() if tg_config.desktop_system({"sdk": s}))
+        rest = [(s, n) for s, n in res["systems"].most_common()
+                if not tg_config.desktop_system({"sdk": s})]
+        lines.append("  система в JSON (от неё зависит пересоздание сессий):")
+        lines.append(f"      Windows — устройство сменится на новое: {win}")
+        lines.append(f"      не Windows — устройство останется прежним: {sum(n for _, n in rest)}")
+        lines += [f"          {n} × {s}" for s, n in rest[:15]]
+        lines.append("  app_id в JSON: " + ", ".join(
+            f"{a} — {n}" for a, n in res["apps"].most_common(10)))
     if names:
         for title, rows in (("Дописать поля", [(a, ", ".join(f)) for a, f in res["to_fill"]]),
                             ("Не годятся", res["broken"]),

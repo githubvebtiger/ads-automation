@@ -469,6 +469,13 @@ FINGERPRINT_ALIASES = {"device": ("device_model",), "app_version": (),
 DESKTOP_APP = (2040, "b18441a1ff607e10a989891a5462e627")
 
 
+def desktop_system(raw: dict) -> bool:
+    """Система в JSON аккаунта — Windows. Только таким аккаунтам годится устройство
+    из нашего списка (он настольный): телефону оно дало бы сочетание, какого не
+    выдаёт ни одно настоящее приложение, — мобильное приложение на «Windows x64»."""
+    return str((raw or {}).get("sdk") or "").strip().lower().startswith("windows")
+
+
 def clean_phone(value) -> str:
     """Номер телефона одними цифрами (без «+») или ConfigError."""
     text = str(value if value is not None else "").strip()

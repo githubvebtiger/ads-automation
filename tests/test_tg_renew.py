@@ -424,6 +424,44 @@ def test_renewal_puts_a_new_session_in_place_and_keeps_everything_else(mod, monk
     assert ("new.sign_in_password", "old-pass") in w.log
 
 
+PHONE = {**GOOD, "app_id": 6, "device": "Samsung SM-G998B", "device_model": "Samsung SM-G998B",
+         "sdk": "SDK 31", "app_version": "10.2.3"}
+
+
+def test_account_from_a_phone_keeps_its_device_and_still_gets_a_new_session(mod, monkeypatch, tmp_path):
+    """Список устройств настольный. Телефону он дал бы «Android-приложение на Windows
+    x64» — такого у настоящих клиентов не бывает. Отпечаток не трогаем, сессия новая."""
+    answer, w, path = run(mod, monkeypatch, tmp_path, cfg=PHONE)
+    assert answer["status"] == "ok" and answer["renewed"] is True
+    assert "оставлены прежними" in answer["note"]
+    assert _json(path) == PHONE and _key(_files(path)[0]) == b"NEW"
+    assert w.new_cfg["device"] == "Samsung SM-G998B" and "old.log_out" in w.names()
+
+
+def test_windows_account_gets_no_note_about_the_device(mod, monkeypatch, tmp_path):
+    answer, w, path = run(mod, monkeypatch, tmp_path)
+    assert answer["status"] == "ok" and "note" not in answer
+
+
+def test_phone_account_interrupted_halfway_is_finished_with_the_same_device(mod, monkeypatch, tmp_path):
+    answer, w, path = run(mod, monkeypatch, tmp_path, cfg=PHONE, password=None,
+                          fail={"new.me": [None, ConnectionError("reset")]})
+    assert answer["state"] == "network"
+    w.log.clear()
+    w.fail.clear()
+    answer, w, path = run(mod, monkeypatch, tmp_path, world=w)
+    assert answer["status"] == "ok" and "new.send_code" not in w.names()
+    assert _json(path) == PHONE and "оставлены прежними" in answer["note"]
+
+
+@pytest.mark.parametrize("sdk, desktop", [
+    ("Windows 10 x64", True), ("windows 7", True), (" Windows 11", True),
+    ("SDK 31", False), ("iOS 17.2", False), ("macOS 14.1", False), ("", False), (None, False),
+])
+def test_only_a_windows_json_counts_as_desktop(sdk, desktop):
+    assert tg_config.desktop_system({"sdk": sdk}) is desktop
+
+
 def test_old_session_is_ended_only_after_the_new_one_proved_alive(mod, monkeypatch, tmp_path):
     answer, w, path = run(mod, monkeypatch, tmp_path)
     names = w.names()

@@ -667,6 +667,9 @@ def test_audit_only_counts_until_told_to_apply(client):
 
         text = audit.report(res, apply=False, names=True)
         assert "Ничего не изменено" in text and "1.2.2 Продавец" in text
+        # сколько аккаунтов при пересоздании получат новое устройство, а сколько нет
+        assert sum(res["systems"].values()) == 3 == sum(res["apps"].values())
+        assert "Windows — устройство сменится" in text and "app_id в JSON" in text
         assert "secret" not in text                                    # прокси не печатаем
 
         audit.audit(conn, apply=True)

@@ -176,6 +176,10 @@ def open_new(session_path: Path, cfg: dict, timeout: float) -> New:
 
 # --- проверки до начала ----------------------------------------------------------
 
+SAME_DEVICE = ("устройство и версия приложения оставлены прежними: в JSON аккаунта "
+               "система не Windows, а список устройств сайта — настольный")
+
+
 async def known_password(old, jf) -> str:
     """Пароль 2FA, с которым войдёт новая сессия ("" — на аккаунте его нет).
     Включён, а в JSON его нет или он не подходит — ScriptError: начинать нельзя."""
@@ -212,6 +216,9 @@ async def adopt(st: dict, client_dir: Path, raw: dict, me, timeout: float) -> bo
     try:
         stale = tg_config.read(cfg_path)
         fingerprint = {key: stale[key] for key in tg_config.FINGERPRINT_ALIASES}
+        if not tg_config.desktop_system(raw) and all(
+                fingerprint[key] == raw.get(key) for key in fingerprint):
+            st["note"] = SAME_DEVICE
         tg_config.write(cfg_path, tg_config.apply_fingerprint(raw, fingerprint))
         cfg = tg_config.load(cfg_path)
     except (tg_config.ConfigError, KeyError, OSError):
@@ -258,7 +265,14 @@ async def enter(st: dict, client_dir: Path, raw: dict, cfg: dict, phone: str,
                 sleep, rng) -> None:
     """Новый вход: отпечаток и JSON в `_new`, запрос кода, код из прежней сессии."""
     tg_store.drop_new(client_dir)
-    fingerprint = tg_config.new_fingerprint(pool, rng, avoid=cfg, lang=False)
+    if tg_config.desktop_system(raw):
+        fingerprint = tg_config.new_fingerprint(pool, rng, avoid=cfg, lang=False)
+    else:
+        # Аккаунт с телефона. Список устройств у нас настольный, так что отпечаток не
+        # трогаем: для Telegram это повторный вход с того же устройства. Сессия при
+        # этом всё равно новая, а прежняя будет завершена.
+        fingerprint = {}
+        st["note"] = SAME_DEVICE
     cfg_path = tg_store.new_file(client_dir, "json")
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     tg_config.write(cfg_path, tg_config.apply_fingerprint(raw, fingerprint))
@@ -335,7 +349,7 @@ async def steps(old, me, client_dir: Path, raw: dict, cfg: dict, phone: str,
     """Всё, что после проверок. Возвращает тело ответа; прежняя сессия остаётся
     рабочей и на месте при любом исходе, кроме успешного."""
     out = tg_common.profile(me)
-    st: dict = {"new": None, "entered": False, "keep": False}
+    st: dict = {"new": None, "entered": False, "keep": False, "note": ""}
     try:
         if not await adopt(st, client_dir, raw, me, timeout):
             await enter(st, client_dir, raw, cfg, phone, password, old, after_id, pool,
@@ -373,6 +387,8 @@ async def steps(old, me, client_dir: Path, raw: dict, cfg: dict, phone: str,
 
     # Новая сессия готова и лежит на диске. Теперь — и только теперь — прежняя.
     out.update(tg_common.profile(who))
+    if st["note"]:
+        out["note"] = st["note"]
     logged_out = await old.log_out()
     await old.disconnect()
     try:

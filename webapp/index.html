@@ -2284,7 +2284,7 @@ function drawTgBody(){
     {label:(visIds.some(id=>TGSEL.has(id))?"Настроить выбранные":"Настроить аккаунты"), icon:"sliders", disabled:!visIds.length,
       title:visIds.length?"Имя, username, аватар, приватность, пароль 2FA":"Здесь нет аккаунтов, которые можно настроить", onClick:()=>tgSetupModal(g, target())},
     {label:(visIds.some(id=>TGSEL.has(id))?"Пересоздать выбранные":"Пересоздать сессии"), icon:"key", disabled:!visIds.length,
-      title:visIds.length?"Войти заново с новым устройством и завершить прежнюю сессию":"Здесь нет аккаунтов, которым можно пересоздать сессию", onClick:()=>tgRenewMany(target())},
+      title:visIds.length?"Войти в аккаунт заново и завершить прежнюю сессию":"Здесь нет аккаунтов, которым можно пересоздать сессию", onClick:()=>tgRenewMany(target())},
     {sep:true},
     {label:g.title?"Переименовать":"Дать название", icon:"edit", onClick:()=>tgRename(g)},
     {label:g.owner?"Сменить сотрудника":"Назначить сотрудника", icon:"swap", onClick:()=>tgAssign(g)},
@@ -2299,7 +2299,7 @@ function drawTgBody(){
     openMenu(b, [
       {label:"Проверить сессию", icon:"refresh", disabled:!can, title:can?"":(c.busy?"Уже в очереди задачи":"Сначала исправьте файлы"), onClick:()=>tgCheck({client_ids:[c.id]})},
       {label:"Пересоздать сессию", icon:"key", disabled:!can||TG_UNFIT.has(c.check_state),
-        title:!can?(c.busy?"Уже в очереди задачи":"Сначала исправьте файлы"):(TG_UNFIT.has(c.check_state)?"По последней проверке сессия не работает":"Войти заново с новым устройством и завершить прежнюю сессию"),
+        title:!can?(c.busy?"Уже в очереди задачи":"Сначала исправьте файлы"):(TG_UNFIT.has(c.check_state)?"По последней проверке сессия не работает":"Войти в аккаунт заново и завершить прежнюю сессию"),
         onClick:()=>tgRenewMany([c.id])},
       {sep:true},
       {label:"Удалить аккаунт", icon:"trash", danger:true, disabled:!!c.busy, title:c.busy?"Идёт фоновая задача":"", onClick:()=>tgDeleteClient(c.id, c.name)} ]); });
@@ -2422,7 +2422,7 @@ async function tgRenewMany(ids){
   // вход, ожидание кода, выдержка новой сессии и пауза 40–70 с — около 2,5 мин на аккаунт
   const min=Math.max(3,Math.round(n*150/60));
   if(!await confirmModal({title:"Пересоздать "+(n>1?n+" "+plural(n,"сессию","сессии","сессий"):"сессию «"+list[0].name+"»")+"?", okText:"Пересоздать", icon:"key",
-    message:"Сайт войдёт в аккаунт заново — с другим устройством и версией приложения, код возьмёт из самого аккаунта."+
+    message:"Сайт войдёт в аккаунт заново, код возьмёт из самого аккаунта. Аккаунтам с Windows в JSON сменит устройство и версию приложения, остальным оставит прежние."+
       " Прежняя сессия завершается только после того, как новая показала, что работает; до этого любой сбой оставляет всё как было."+
       " Копия файлов сохраняется заранее. Около "+min+" мин — страницу можно закрыть."+
       (unfit?"<br><br>Не работают и будут пропущены: <b>"+unfit+"</b>.":"")})) return;
