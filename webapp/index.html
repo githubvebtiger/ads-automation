@@ -142,6 +142,8 @@ svg.i{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.75;str
 .strip .mu{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .strip .lnk{white-space:nowrap}
 .strip .lnk.r{margin-left:auto}
+.strip.pgr{gap:8px}
+.strip.pgr .mu:first-child{margin-right:auto}
 .strip .prog{position:absolute;left:0;bottom:-1px;height:2px;background:var(--run);transition:width .4s}
 
 /* ---------- таблица ---------- */
@@ -489,6 +491,7 @@ const I={
  plus:'<path d="M5 12h14"/><path d="M12 5v14"/>',
  minus:'<path d="M5 12h14"/>',
  right:'<path d="m9 18 6-6-6-6"/>',
+ left:'<path d="m15 18-6-6 6-6"/>',
  x:'<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
  upload:'<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/>',
  check:'<path d="M20 6 9 17l-5-5"/>',
@@ -2003,6 +2006,11 @@ function openProxyPaste(names){
 // «Заменить пачкой» и «Ещё». Папки берутся из самих аккаунтов — отдельного запроса нет.
 const ACC_NONE="\u0000";            // значение выбора «вне папок»
 let ACCFOLDER="", ACCFQ="", _accScroll=0;
+// Список показывается страницами: сколько строк на странице, человек выбирает сам
+// (0 — все сразу), выбор помнится в браузере.
+const ACCSIZES=[25,50,100,200,0];
+let ACCPAGE=0, ACCSIZE=50;
+try{ const s=localStorage.getItem("accPageSize"); if(s!==null&&ACCSIZES.includes(+s)) ACCSIZE=+s; }catch(e){}
 const ACCTABS=[["all","Все статусы",a=>true],["problem","Проблемы",a=>a.cls==="problem"],["wait","В работе",a=>a.cls==="wait"&&a.status!=="requested"],
   ["ok","Готовы",a=>a.cls==="ok"],["requested","Ждут выдачи",a=>a.status==="requested"]];
 function accFolderOf(a){ return a.cloud_folder||a.folder||""; }
@@ -2022,7 +2030,7 @@ function openAccPicker(anchor, folders, none){
       return '<a class="li'+(x.key===ACCFOLDER?" on":"")+'" role="button" tabindex="0" data-i="'+i+'"><span class="t"><b>'+esc(x.name)+'</b><span>'+x.sub+'</span></span>'+
         (pr?'<span class="pill bad" title="аккаунтов с проблемой">'+pr+'</span>':"")+'<span class="pill" title="всего аккаунтов">'+x.rows.length+'</span></a>'; }).join("")
       :'<div class="cap">Ничего не найдено</div>';
-    pop.querySelectorAll("[data-i]").forEach(e=>e.onclick=()=>{ ACCFOLDER=opts[+e.dataset.i].key; ACCTAB="all"; ASEL.clear(); _accScroll=0; o.close(); drawAcc(); }); };
+    pop.querySelectorAll("[data-i]").forEach(e=>e.onclick=()=>{ ACCFOLDER=opts[+e.dataset.i].key; ACCTAB="all"; ASEL.clear(); _accScroll=0; ACCPAGE=0; o.close(); drawAcc(); }); };
   draw();
   const inp=pop.querySelector("#accfq"); inp.focus(); inp.oninput=()=>{ ACCFQ=inp.value; draw(); };
   inp.onkeydown=e=>{ if(e.key==="Enter"){ const f=pop.querySelector("[data-i]"); if(f) f.click(); } };
@@ -2040,16 +2048,20 @@ function drawAcc(){
   const f=ACCTABS.find(d=>d[0]===ACCTAB)||ACCTABS[0], q=ACCQ.trim().toLowerCase();
   const rows=base.filter(f[2]).filter(a=>!q||(a.name||"").toLowerCase().includes(q)||(a.requested_by||"").toLowerCase().includes(q));
   rows.sort((a,b)=>packCmp(a.name,b.name));
+  const total=rows.length, size=ACCSIZE||total||1, pages=Math.max(1,Math.ceil(total/size));
+  if(ACCPAGE>=pages) ACCPAGE=pages-1;                    // список сократился — не оставаться на пустой странице
+  const from=ACCPAGE*size, page=rows.slice(from,from+size);
   const title=flat?"Все аккаунты":(ACCFOLDER===ACC_NONE?"Вне папок":ACCFOLDER);
   const head='<header class="top"><div class="cx"><h1><button class="pk" id="accPick" title="Выбрать папку" aria-haspopup="true"><span>'+esc(title)+'</span>'+ic("down")+'</button></h1></div>'+
     '<div class="btns">'+searchField("accq",ACCQ,"профиль или заявитель")+
       '<button class="b2'+(ACCTAB==="all"?"":" fon")+'" id="accFilter" title="Показать только аккаунты с выбранным статусом">'+(ACCTAB==="all"?f[1]:f[1]+" · "+cnt[ACCTAB])+ic("down")+'</button>'+
       '<button class="b1" id="bulkRepl">'+ic("plus")+'Заменить пачкой</button>'+
       '<button class="b2" id="accMore" title="Ещё действия для раздела">Ещё'+ic("down")+'</button></div></header>';
-  const allSel=rows.length>0&&rows.every(a=>ASEL.has(a.name)), someSel=rows.some(a=>ASEL.has(a.name));
-  const headRow='<div class="tr a h"><input type="checkbox" id="accAll" '+(allSel?"checked ":"")+'title="Отметить все" aria-label="Отметить все">'+
+  const allSel=page.length>0&&page.every(a=>ASEL.has(a.name)), someSel=page.some(a=>ASEL.has(a.name));
+  const allT=pages>1?"Отметить все на странице":"Отметить все";
+  const headRow='<div class="tr a h"><input type="checkbox" id="accAll" '+(allSel?"checked ":"")+'title="'+allT+'" aria-label="'+allT+'">'+
     '<div class="td">Профиль</div><div class="td">Статус</div><div class="td">Заявитель</div><div class="td">Обновлён</div><div></div></div>';
-  const body=rows.map(a=>{ const nm=esc(a.name), fol=accFolderOf(a);
+  const body=page.map(a=>{ const nm=esc(a.name), fol=accFolderOf(a);
     const notes=(flat&&fol?'<span class="fo">'+ic("folder")+'<span class="one">'+esc(fol)+'</span></span>':'')+
       (a.proxy_guess?'<span class="w" title="Прокси взят из другой пачки по догадке — перепроверьте">проверить прокси</span>':'')+
       (a.folder_guess?'<span class="w" title="Папка подобрана по соседям из пачки — перепроверьте">проверить папку</span>':'');
@@ -2061,25 +2073,37 @@ function drawAcc(){
       '<div class="acts">'+(a.cls==="problem"?'<button class="b2 sm" data-retry1="'+nm+'">Повторить</button>':"")+'</div></div>'; }).join("");
   const content=rows.length?headRow+body
     :'<div class="empty"><b>'+(ACC.length?"Ничего не найдено":"Аккаунтов пока нет")+'</b>'+(ACC.length?'<span>Измените запрос или выберите другой статус.</span>':'')+'</div>';
-  const bulk=ASEL.size?'<div class="bulk"><span>Отмечено '+ASEL.size+'</span>'+
+  // Строка страниц — под таблицей; пока список умещается в самую малую страницу, её нет.
+  const foot=total>ACCSIZES[0]?'<div class="strip pgr"><span class="mu">'+(from+1)+'–'+(from+page.length)+' из '+total+'</span>'+
+    '<button class="b2 sm" id="accSize" title="Сколько аккаунтов показывать на странице">'+(ACCSIZE?"По "+ACCSIZE:"Все сразу")+ic("down")+'</button>'+
+    (pages>1?'<button class="ib" id="accPrev" title="Предыдущая страница" aria-label="Предыдущая страница"'+(ACCPAGE?"":" disabled")+'>'+ic("left")+'</button>'+
+      '<span class="mu">'+(ACCPAGE+1)+' из '+pages+'</span>'+
+      '<button class="ib" id="accNext" title="Следующая страница" aria-label="Следующая страница"'+(ACCPAGE<pages-1?"":" disabled")+'>'+ic("right")+'</button>':'')+'</div>':"";
+  const bulk=ASEL.size?'<div class="bulk"'+(foot?' style="bottom:56px"':'')+'><span>Отмечено '+ASEL.size+'</span>'+
     '<button class="k" id="aFolder">В папку…</button><button id="aProxy" title="Назначить прокси пачкой: по строке на аккаунт">Прокси…</button>'+
     '<button id="aHandoff" title="Записать логин:пароль в профиль для ручного входа">Передать человеку</button><button id="aRetry">Повторить</button>'+
     '<button id="aCancel">Отменить</button><button id="aMore">Ещё'+ic("down")+'</button>'+
     '<button id="aClear" aria-label="Снять отметки" title="Снять отметки">'+ic("x")+'</button></div>':"";
-  wrap.innerHTML=head+'<div class="tbl" id="accscroll"'+(ASEL.size?' style="padding-bottom:76px"':'')+'>'+content+'</div>'+bulk;
+  wrap.innerHTML=head+'<div class="tbl" id="accscroll"'+(ASEL.size?' style="padding-bottom:76px"':'')+'>'+content+'</div>'+foot+bulk;
   wrap.querySelector("#accscroll").scrollTop=_accScroll;
-  const qi=wrap.querySelector("#accq"); qi.oninput=()=>{ ACCQ=qi.value; drawAcc(); };
+  const qi=wrap.querySelector("#accq"); qi.oninput=()=>{ ACCQ=qi.value; ACCPAGE=0; drawAcc(); };
+  const turn=d=>{ ACCPAGE+=d; _accScroll=0; wrap.querySelector("#accscroll").scrollTop=0; drawAcc(); };
+  const pv=wrap.querySelector("#accPrev"), nx=wrap.querySelector("#accNext"), sz=wrap.querySelector("#accSize");
+  if(pv) pv.onclick=()=>turn(-1);
+  if(nx) nx.onclick=()=>turn(1);
+  if(sz) sz.onclick=ev=>openMenu(ev.currentTarget, ACCSIZES.map(v=>({label:v?"По "+v:"Все сразу", on:ACCSIZE===v,
+    onClick:()=>{ ACCSIZE=v; ACCPAGE=0; try{ localStorage.setItem("accPageSize",String(v)); }catch(e){} turn(0); }})), {width:160});
   if(typing){ qi.focus(); qi.setSelectionRange(caret,caret); }
   wrap.querySelector("#accPick").onclick=ev=>openAccPicker(ev.currentTarget, folders, none);
   wrap.querySelector("#accFilter").onclick=ev=>openMenu(ev.currentTarget, ACCTABS.map(d=>({label:d[1], note:cnt[d[0]], on:ACCTAB===d[0],
-    onClick:()=>{ ACCTAB=d[0]; ASEL.clear(); _accScroll=0; drawAcc(); }})), {width:230});
+    onClick:()=>{ ACCTAB=d[0]; ASEL.clear(); _accScroll=0; ACCPAGE=0; drawAcc(); }})), {width:230});
   wrap.querySelector("#bulkRepl").onclick=openBulkReplace;
   wrap.querySelector("#accMore").onclick=ev=>openMenu(ev.currentTarget, [
     {label:"Сверить с антиком", icon:"refresh", note:CACHE.antikAt?agoText(CACHE.antikAt):"",
      title:"Обновить папки из антика и найти аккаунты, чей профиль там удалён (их логины можно освободить). Само это происходит раз в несколько часов", onClick:()=>antikSync()},
     {label:"Что значат статусы", icon:"help", onClick:openLegend} ], {width:270});
   const aa=wrap.querySelector("#accAll"); if(aa){ aa.indeterminate=someSel&&!allSel;
-    aa.onclick=()=>{ if(allSel) rows.forEach(a=>ASEL.delete(a.name)); else rows.forEach(a=>ASEL.add(a.name)); drawAcc(); }; }
+    aa.onclick=()=>{ if(allSel) page.forEach(a=>ASEL.delete(a.name)); else page.forEach(a=>ASEL.add(a.name)); drawAcc(); }; }
   wrap.querySelectorAll("[data-sel]").forEach(e=>e.onclick=()=>{ const n=e.dataset.sel; ASEL.has(n)?ASEL.delete(n):ASEL.add(n); drawAcc(); });
   wrap.querySelectorAll("[data-retry1]").forEach(e=>e.onclick=async()=>{ e.disabled=true; try{ const r=await api("/api/retry",{method:"POST",body:JSON.stringify({names:[e.dataset.retry1]})}); toast(r.retried.length?"Повтор запущен":((r.no_profile||[]).length?"Нет профиля — впишите прокси и нажмите «Заменить»":"Нечего повторять")); refresh(); }catch(x){ toast(x.message); e.disabled=false; } });
   wrap.querySelectorAll("[data-emp]").forEach(e=>e.onclick=()=>{ SECTION="employees"; PERSON=e.dataset.emp; go(); });
