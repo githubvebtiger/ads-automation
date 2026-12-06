@@ -145,7 +145,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_tgclient_name ON tg_clients(group_id, name
 CREATE TABLE IF NOT EXISTS tg_jobs (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     kind        TEXT NOT NULL,   -- check | ...
-    status      TEXT NOT NULL,   -- queued | running | done | cancelled | interrupted
+    status      TEXT NOT NULL,   -- queued | running | done | cancelled | interrupted | halted
     params      TEXT,            -- JSON с настройками задачи (без секретов)
     cancel      INTEGER NOT NULL DEFAULT 0,   -- просьба остановиться после текущего аккаунта
     created_by  TEXT,
@@ -172,6 +172,12 @@ _LATER_COLUMNS_TGCLIENT = (
     ("check_text", "TEXT"),    # пояснение человеческим языком
     ("checked_at", "TEXT"),
     ("tg_info", "TEXT"),       # JSON: user_id, username, имя — что вернул Telegram
+)
+
+# Колонки tg_job_items, добавленные позже: что сделать именно с этим аккаунтом
+# (какое имя, какой username, какой аватар). Секретов здесь нет — см. tg_jobs.
+_LATER_COLUMNS_TGJOBITEM = (
+    ("params", "TEXT"),
 )
 
 # Колонки notifications, добавленные позже — миграция старых БД.
@@ -294,6 +300,10 @@ def init(conn) -> None:
     for col, coltype in _LATER_COLUMNS_TGCLIENT:
         if col not in ccols:
             conn.execute(f"ALTER TABLE tg_clients ADD COLUMN {col} {coltype}")
+    jcols = {r[1] for r in conn.execute("PRAGMA table_info(tg_job_items)").fetchall()}
+    for col, coltype in _LATER_COLUMNS_TGJOBITEM:
+        if col not in jcols:
+            conn.execute(f"ALTER TABLE tg_job_items ADD COLUMN {col} {coltype}")
 
 
 def upsert_account(conn, account: dict, now: str | None = None) -> None:
@@ -1581,16 +1591,18 @@ def _tg_job_view(row) -> dict:
 
 def _tg_item_view(row) -> dict:
     d = dict(row)
-    try:
-        d["result"] = json.loads(d.get("result") or "{}")
-    except ValueError:
-        d["result"] = {}
+    for key in ("result", "params"):
+        try:
+            d[key] = json.loads(d.get(key) or "{}")
+        except ValueError:
+            d[key] = {}
     return d
 
 
-def tg_job_create(conn, kind: str, items: list[tuple[int, str]], params: dict | None = None,
+def tg_job_create(conn, kind: str, items: list[tuple], params: dict | None = None,
                   by: str = "", now: str | None = None) -> int:
-    """Ставит задачу в очередь. items — [(id аккаунта, имя)]. Вернёт id задачи."""
+    """Ставит задачу в очередь. items — [(id аккаунта, имя)] или, если у каждого
+    аккаунта своё задание, [(id, имя, {…})]. Вернёт id задачи."""
     if not items:
         raise ValueError("в задаче нет аккаунтов")
     now = now or _now()
@@ -1599,8 +1611,11 @@ def tg_job_create(conn, kind: str, items: list[tuple[int, str]], params: dict | 
         (kind, "queued", json.dumps(params or {}, ensure_ascii=False), str(by or ""), now))
     job_id = int(cur.lastrowid)
     conn.executemany(
-        "INSERT INTO tg_job_items(job_id, client_id, name, status) VALUES(?,?,?,'queued')",
-        [(job_id, int(cid), name) for cid, name in items])
+        "INSERT INTO tg_job_items(job_id, client_id, name, status, params) "
+        "VALUES(?,?,?,'queued',?)",
+        [(job_id, int(it[0]), it[1],
+          json.dumps(it[2], ensure_ascii=False) if len(it) > 2 and it[2] else None)
+         for it in items])
     conn.commit()
     return job_id
 
@@ -1644,16 +1659,21 @@ def tg_job_start(conn, job_id: int, now: str | None = None) -> bool:
     return cur.rowcount == 1
 
 
-def tg_job_finish(conn, job_id: int, status: str, now: str | None = None) -> None:
+def tg_job_finish(conn, job_id: int, status: str, now: str | None = None,
+                  reason: str = "") -> None:
     """Закрывает задачу, не оставляя в ней ничего «в работе» и «в очереди».
 
-    Что не успели начать — пропущено, с причиной. Аккаунт, оставшийся «в работе»
-    (исполнитель упал или сайт остановили посреди операции), помечается отдельно:
-    по нему исход НЕИЗВЕСТЕН — операция могла и пройти, и человек должен это видеть.
+    Что не успели начать — пропущено, с причиной (reason — своя причина вместо
+    обычной: например, из-за какого аккаунта задачу остановили). Аккаунт,
+    оставшийся «в работе» (исполнитель упал или сайт остановили посреди операции),
+    помечается отдельно: по нему исход НЕИЗВЕСТЕН — операция могла и пройти, и
+    человек должен это видеть.
     """
     now = now or _now()
-    reason = {"cancelled": "задача отменена",
-              "interrupted": "задача прервана до этого аккаунта"}.get(status, "не выполнялось")
+    reason = reason or {"cancelled": "задача отменена",
+                        "interrupted": "задача прервана до этого аккаунта",
+                        "halted": "задача остановлена до этого аккаунта",
+                        }.get(status, "не выполнялось")
     conn.execute(
         "UPDATE tg_job_items SET status='failed', result=?, finished_at=? "
         "WHERE job_id=? AND status='running'",

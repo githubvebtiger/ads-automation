@@ -27,6 +27,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import time
 from pathlib import Path
 
 import tg_config
@@ -260,3 +261,49 @@ def scan_group(owner, number: int, title: str = "") -> list[dict]:
         status, error = client_state(child)
         out.append({"name": child.name, "status": status, "error": error})
     return out
+
+
+# --- резервные копии перед изменяющей операцией -----------------------------------
+
+BACKUP_DIR = "_backup"
+BACKUP_KEEP = 5
+
+
+def backup_client(client_path: Path, keep: int = BACKUP_KEEP) -> Path:
+    """Копирует файлы аккаунта (сессия, JSON) в <папка аккаунта>/_backup/<время>/.
+
+    Зовётся ДО любой операции, которая меняет аккаунт или его файлы: что бы ни
+    случилось дальше, прежние сессия и JSON (с прежним паролем 2FA) лежат рядом.
+    Копия едет вместе с папкой аккаунта при переносе и удалении. Храним самую
+    первую копию (файлы, какими они пришли, до любых наших правок) и последние
+    `keep - 1` — сессия весит десятки килобайт, диск это не съест.
+
+    Не получилось скопировать — TgStoreError: без копии аккаунт трогать нельзя.
+    """
+    client_path = Path(client_path)
+    session, cfg = file_path(client_path, "session"), file_path(client_path, "json")
+    if not session.is_file() or not cfg.is_file():
+        raise TgStoreError("нечего копировать: нет файла сессии или JSON")
+    root = client_path / BACKUP_DIR
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    dst, n = root / stamp, 1
+    while dst.exists():                     # две операции в одну секунду
+        dst = root / f"{stamp}-{n}"
+        n += 1
+    try:
+        dst.mkdir(parents=True)
+        for src in (session, cfg, session.with_name(session.name + "-journal")):
+            if src.is_file():
+                shutil.copy2(src, dst / src.name)
+        # Копия, которая не читается, хуже её отсутствия: сверяем размер.
+        for src in (session, cfg):
+            if (dst / src.name).stat().st_size != src.stat().st_size:
+                raise OSError(f"копия {src.suffix} не совпала по размеру")
+    except OSError as exc:
+        shutil.rmtree(dst, ignore_errors=True)
+        raise TgStoreError(f"не удалось сделать резервную копию файлов: {exc}") from None
+    old = sorted((p for p in root.iterdir() if p.is_dir()), key=lambda p: p.name)
+    if keep > 1 and len(old) > keep:
+        for extra in old[1:len(old) - (keep - 1)]:
+            shutil.rmtree(extra, ignore_errors=True)
+    return dst

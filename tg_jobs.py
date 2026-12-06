@@ -27,11 +27,15 @@ SQLite, и два процесса на одном файле его портя�
 
 from __future__ import annotations
 
+import json
 import os
 import random
+import shutil
 import subprocess
 import sys
 import threading
+import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -56,6 +60,7 @@ class Kind:
     script: Path
     pause: tuple[float, float]   # пауза между аккаунтами, секунд (от и до)
     timeout: float               # сколько ждём ответа скрипта по одному аккаунту
+    changing: bool = False       # меняет аккаунт: строже к ошибкам (см. HALT_STATES)
 
 
 KINDS: dict[str, Kind] = {
@@ -63,7 +68,23 @@ KINDS: dict[str, Kind] = {
     # (подключение, авторизация, профиль), отключение 15 с и запуск интерпретатора.
     # Убить скрипт раньше значило бы записать живой сессии «нет связи».
     "check": Kind("Проверка сессий", OPS / "tg_check.py", (10.0, 30.0), 200.0),
+    # Настройка: до восьми шагов с паузой 8–15 с между ними, девять запросов
+    # приватности, загрузка аватара, расчёт пароля. Обычно это две-три минуты;
+    # таймаут — с большим запасом: убитый посреди смены пароля скрипт хуже долгого.
+    "setup": Kind("Настройка аккаунтов", OPS / "tg_setup.py", (25.0, 40.0), 900.0,
+                  changing=True),
 }
+
+# Изменяющую задачу такой итог по аккаунту останавливает ЦЕЛИКОМ: Telegram просит
+# притормозить, либо аккаунт только что перестал работать — и пока человек не
+# посмотрел почему, следующие аккаунты той же операцией не трогаем.
+HALT_STATES = ("flood", "banned", "dead")
+
+# С таким итогом последней проверки аккаунт в изменяющую задачу не берём вовсе.
+UNFIT_STATES = ("dead", "banned")
+
+# Причины, которые говорят о самой сессии (а не о файлах или о нашем сбое).
+SESSION_STATES = ("dead", "banned", "flood", "network")
 
 # Что означает итог проверки — этими же словами его показывает сайт.
 CHECK_TEXT = {
@@ -98,7 +119,155 @@ def _finish_check(conn, client: dict, data: dict) -> tuple[str, dict]:
             {"state": state, "message": message})
 
 
-FINISH = {"check": _finish_check}
+def _finish_setup(conn, client: dict, data: dict) -> tuple[str, dict]:
+    """Итог настройки. Раз скрипт дошёл до шагов — сессия жива, и это тоже
+    запоминаем у аккаунта вместе со свежим именем и username."""
+    steps = [s for s in (data.get("steps") or []) if isinstance(s, dict)]
+    if data.get("stage") == "preflight":
+        # До изменений дело не дошло. Если причина — в сессии (не действует, бан,
+        # флуд, нет связи), это итог проверки, и его запоминаем у аккаунта. Иначе
+        # (не сделалась копия файлов, не запустился скрипт) про сессию мы ничего не
+        # узнали — прошлый итог проверки остаётся, причина видна в самой задаче.
+        state = str(data.get("state") or "error")
+        if data.get("status") != "ok" and state in SESSION_STATES:
+            status, result = _finish_check(conn, client, data)
+        else:
+            status = "failed"
+            result = {"state": state, "message": str(
+                data.get("message") or CHECK_TEXT.get(state) or CHECK_TEXT["error"])}
+        return status, {**result, "stage": "preflight"}
+    info = {k: data.get(k) for k in
+            ("user_id", "username", "first_name", "last_name", "premium")}
+    state = str(data.get("state") or "error")
+    if state in ("alive", "partial"):
+        db.tg_set_check(conn, client["id"], "alive", "", info)
+    elif state in CHECK_TEXT:
+        db.tg_set_check(conn, client["id"], state, str(data.get("message") or CHECK_TEXT[state]))
+    result = {"state": state, "steps": steps, "username": info.get("username") or ""}
+    for key in ("message", "note", "wait"):
+        if data.get(key):
+            result[key] = data[key]
+    return ("ok" if data.get("status") == "ok" else "failed"), result
+
+
+FINISH = {"check": _finish_check, "setup": _finish_setup}
+
+
+# --- секреты и файлы задач -------------------------------------------------------
+# Пароль 2FA в базу не пишем (её копируют и выгружают), в командную строку тоже.
+# Он живёт в памяти процесса под случайным ключом, ключ — в настройках задачи.
+# Перезапуск сайта его стирает: задача с паролем тогда не выполняется, а говорит
+# об этом — молча настроить аккаунты без пароля было бы хуже.
+
+_secrets: dict[str, dict] = {}
+_secrets_guard = threading.Lock()
+# Сайт держит этот замок, пока готовит задачу (кладёт аватарки, запоминает пароль)
+# и ставит её в очередь; уборка берёт его же. Иначе уборка, пришедшаяся между
+# «файлы положены» и «задача записана», сочла бы их ничьими.
+staging = threading.RLock()
+# Папку моложе этого уборка не трогает: её могла только что создать вторая копия
+# сайта (у неё свой процесс и свой замок), которая ещё не записала задачу.
+FILES_GRACE = 600.0
+
+
+def put_secret(data: dict) -> str:
+    token = uuid.uuid4().hex
+    with _secrets_guard:
+        _secrets[token] = dict(data)
+    return token
+
+
+def get_secret(token) -> dict | None:
+    with _secrets_guard:
+        return _secrets.get(str(token or ""))
+
+
+def files_root() -> Path:
+    """Где лежат файлы задач (аватарки): рядом с базой, по папке на задачу."""
+    return Path(db.DB_PATH).parent / "tg-job-files"
+
+
+def new_files_dir() -> tuple[str, Path]:
+    token = uuid.uuid4().hex
+    path = files_root() / token
+    path.mkdir(parents=True)
+    return token, path
+
+
+def sweep(conn) -> None:
+    """Убирает пароли и файлы задач, которые уже не ждут и не идут. Зовётся после
+    каждой задачи и при старте: отменённая в очереди задача до исполнителя не
+    доходит, и прибрать за ней больше некому."""
+    with staging:
+        live_files, live_secrets = set(), set()
+        for row in conn.execute(
+                "SELECT params FROM tg_jobs WHERE status IN ('queued','running')"):
+            try:
+                params = json.loads(row[0] or "{}")
+            except ValueError:
+                continue
+            live_files.add(str(params.get("files") or ""))
+            live_secrets.add(str(params.get("secret") or ""))
+        with _secrets_guard:
+            for token in [t for t in _secrets if t not in live_secrets]:
+                del _secrets[token]
+        root = files_root()
+        if not root.is_dir():
+            return
+        now = time.time()
+        for child in root.iterdir():
+            try:
+                fresh = now - child.stat().st_mtime < FILES_GRACE
+            except OSError:
+                continue
+            if child.is_dir() and child.name not in live_files and not fresh:
+                shutil.rmtree(child, ignore_errors=True)
+
+
+def _setup_payload(job: dict, item: dict, ctx: dict) -> dict:
+    """Задание скрипту настройки на один аккаунт. ValueError — выполнить нельзя."""
+    params, mine = job.get("params") or {}, item.get("params") or {}
+    steps = params.get("steps") or {}
+    task: dict = {k: True for k in ("drop_avatars", "privacy", "bio", "folders")
+                  if steps.get(k)}
+    if mine.get("name"):
+        task["name"] = mine["name"]
+    if mine.get("username"):
+        # Свой username и общий запас: занят свой — скрипт возьмёт первый свободный.
+        task["usernames"] = [mine["username"], *ctx.setdefault(
+            "spare", list(params.get("spare_usernames") or []))]
+    if mine.get("avatar"):
+        path = files_root() / str(params.get("files") or "") / str(mine["avatar"])
+        if not path.is_file():
+            raise ValueError("файл аватара не найден — поставьте задачу заново")
+        task["avatar"] = str(path)
+    if steps.get("password"):
+        secret = get_secret(params.get("secret"))
+        if not secret or not secret.get("password"):
+            raise ValueError("пароль 2FA не хранится между перезапусками сайта — "
+                             "поставьте задачу заново")
+        task["password"], task["hint"] = secret["password"], secret.get("hint") or ""
+    if not task:
+        raise ValueError("для этого аккаунта в задаче ничего не назначено")
+    return task
+
+
+def _setup_learn(ctx: dict, payload: dict, data: dict) -> None:
+    """Что из ответа скрипта касается следующих аккаунтов: запасные username,
+    которые он занял или нашёл занятыми, больше никому не предлагаем."""
+    spare = ctx.get("spare")
+    if not spare:
+        return
+    gone = {str(u).lower() for u in (data.get("usernames_spent") or [])}
+    used = str(data.get("username") or "").lower()
+    own = str((payload.get("usernames") or [""])[0]).lower()
+    if used and used != own:
+        gone.add(used)
+    ctx["spare"] = [u for u in spare if u.lower() not in gone]
+
+
+PAYLOAD = {"setup": _setup_payload}
+LEARN = {"setup": _setup_learn}
 
 
 class Runner:
@@ -111,7 +280,7 @@ class Runner:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._plock: ProcessLock | None = None
-        self._unclosed: tuple[int, str] | None = None   # задача, которую не дала закрыть база
+        self._unclosed: tuple[int, str, str] | None = None   # задача, которую не дала закрыть база
 
     # --- жизнь потока -----------------------------------------------------------
 
@@ -122,13 +291,20 @@ class Runner:
         if self._thread and self._thread.is_alive():
             return self._plock is not None
         self._stop.clear()
-        owner = self._own()
-        if not owner:
+        try:
+            owner = self._own()
+        except Exception as exc:
+            # База занята или замок недоступен. Это не повод не запустить сайт: поток
+            # стартует и повторит попытку сам (см. _loop).
+            print(f"[tg-jobs] очередь пока не занята: {type(exc).__name__}: {exc}",
+                  file=sys.stderr, flush=True)
+            owner = None
+        if owner is False:
             print("[tg-jobs] очередь исполняет другой процесс — здесь ждём, пока он уйдёт",
                   file=sys.stderr, flush=True)
         self._thread = threading.Thread(target=self._loop, name="tg-jobs", daemon=True)
         self._thread.start()
-        return owner
+        return bool(owner)
 
     def _own(self) -> bool:
         """Наш ли замок исполнителя. Не наш — пробуем занять; получилось — значит,
@@ -145,7 +321,24 @@ class Runner:
             plock.release()              # не восстановили — замок не держим, попробуем позже
             raise
         self._plock = plock
+        self._sweep()
         return True
+
+    @property
+    def owns(self) -> bool:
+        """Исполняет ли очередь именно этот процесс. Только ему можно доверить
+        пароль 2FA: тот живёт в памяти процесса и до другого не дойдёт."""
+        return self._plock is not None
+
+    def _sweep(self) -> None:
+        """Уборка паролей и файлов закрытых задач. Сбой уборки — не повод ни считать
+        задачу незакрытой, ни отказываться от очереди."""
+        try:
+            with db.connect() as conn:
+                sweep(conn)
+        except Exception as exc:
+            print(f"[tg-jobs] уборка не удалась: {type(exc).__name__}: {exc}",
+                  file=sys.stderr, flush=True)
 
     def stop(self, timeout: float = 5.0) -> None:
         self._stop.set()
@@ -187,8 +380,9 @@ class Runner:
             if not db.tg_job_start(conn, job["id"]):
                 return True                      # успели отменить — берём следующую
             items = db.tg_job_items(conn, job["id"])
+        reason = ""
         try:
-            final = self._work(job, items)
+            final, reason = self._work(job, items)
         except Exception as exc:
             # Сбой вокруг аккаунта (например, база на миг недоступна). Задачу всё
             # равно закрываем: брошенная «в работе», она держала бы свои аккаунты
@@ -196,42 +390,46 @@ class Runner:
             print(f"[tg-jobs] задача {job['id']} оборвалась: {type(exc).__name__}: {exc}",
                   file=sys.stderr, flush=True)
             final = "interrupted"
-        self._close(job["id"], final)
+        self._close(job["id"], final, reason)
         return True
 
-    def _close(self, job_id: int, final: str) -> None:
+    def _close(self, job_id: int, final: str, reason: str = "") -> None:
         """Закрывает задачу. Если база не дала (занята, диск полон) — помним долг и
         закрываем при следующем проходе: брошенная «в работе», задача держала бы свои
         аккаунты занятыми до перезапуска сайта, а новую из очереди никто бы не взял."""
-        self._unclosed = (job_id, final)
+        self._unclosed = (job_id, final, reason)
         with db.connect() as conn:
-            db.tg_job_finish(conn, job_id, final)
+            db.tg_job_finish(conn, job_id, final, reason=reason)
         self._unclosed = None
+        self._sweep()                    # пароль и аватарки закрытой задачи больше не нужны
 
-    def _work(self, job: dict, items: list[dict]) -> str:
-        """Проходит аккаунты задачи. Вернёт, чем её закрыть."""
+    def _work(self, job: dict, items: list[dict]) -> tuple[str, str]:
+        """Проходит аккаунты задачи. Вернёт, чем её закрыть, и причину для тех
+        аккаунтов, до которых дело не дошло (пусто — причина обычная)."""
         kind = KINDS.get(job["kind"])
-        final = "done"
+        ctx: dict = {}                   # что задача помнит от аккаунта к аккаунту
         for n, item in enumerate(items):
             halt = self._halt(job["id"])
             if halt:
-                final = halt
-                break
+                return halt, ""
             with db.connect() as conn:
                 db.tg_job_item_start(conn, item["id"])
             try:
-                status, result, touched = self._run_item(job, kind, item)
+                status, result, touched = self._run_item(job, kind, item, ctx)
             except Exception as exc:             # итог аккаунта обязан быть записан
                 status, touched = "failed", True
                 result = {"state": "error", "message": f"{type(exc).__name__}: {exc}"}
             with db.connect() as conn:
                 db.tg_job_item_finish(conn, item["id"], status, result)
+            if kind and kind.changing and result.get("state") in HALT_STATES:
+                why = result.get("message") or CHECK_TEXT.get(result["state"], "")
+                return "halted", (f"задача остановлена: «{item['name']}» — {why}. "
+                                  "Разберитесь с ним, прежде чем продолжать")
             if touched and n < len(items) - 1:
                 halt = self._rest(job["id"], kind)
                 if halt:
-                    final = halt
-                    break
-        return final
+                    return halt, ""
+        return "done", ""
 
     def _halt(self, job_id: int) -> str:
         """Чем закрыть задачу, если дальше идти нельзя: сайт останавливают
@@ -254,8 +452,10 @@ class Runner:
             left -= step
         return ""
 
-    def _run_item(self, job: dict, kind: Kind | None, item: dict) -> tuple[str, dict, bool]:
+    def _run_item(self, job: dict, kind: Kind | None, item: dict,
+                  ctx: dict | None = None) -> tuple[str, dict, bool]:
         """(статус, результат, ходили ли к Telegram) по одному аккаунту."""
+        ctx = {} if ctx is None else ctx
         if kind is None:
             return "skipped", {"message": f"неизвестный вид задачи: {job['kind']}"}, False
         with db.connect() as conn:
@@ -268,36 +468,69 @@ class Runner:
         session = tg_store.session_file(client["group_owner"], client["group_number"],
                                         client["name"], client.get("group_title") or "")
         json_path = tg_store.file_path(session.parent, "json")
+        payload = None
+        if job["kind"] in PAYLOAD:
+            try:
+                payload = PAYLOAD[job["kind"]](job, item, ctx)
+            except ValueError as exc:
+                return "skipped", {"message": str(exc)}, False
 
         lock = tg_code.lock_for(session)
         if not lock.acquire(timeout=LOCK_WAIT):
             return "failed", {"state": "busy",
                               "message": "аккаунт занят другим запросом — повторите позже"}, False
         try:
+            # Пока ждали замок, группу могли переименовать или перенести — её папка
+            # теперь в другом месте. Идти по старому пути значило бы записать живому
+            # аккаунту «файл сессии не найден».
+            with db.connect() as conn:
+                now = db.tg_get_client(conn, item["client_id"])
+            if not now or not now.get("group_owner"):
+                return "skipped", {"message": "аккаунт удалён"}, False
+            if tg_store.session_file(now["group_owner"], now["group_number"], now["name"],
+                                     now.get("group_title") or "") != session:
+                return "failed", {"state": "busy",
+                                  "message": "файлы аккаунта только что перенесли — "
+                                             "повторите"}, False
             tg_config.fill_file_quiet(json_path)
-            data = self._call(kind, session, json_path)
+            data = self._call(kind, session, json_path, payload)
         finally:
             lock.release()
+        if job["kind"] in LEARN:
+            LEARN[job["kind"]](ctx, payload or {}, data)
         with db.connect() as conn:
             status, result = FINISH[job["kind"]](conn, client, data)
         return status, result, True
 
-    def _call(self, kind: Kind, session: Path, json_path: Path) -> dict:
-        """Запускает скрипт на один аккаунт и возвращает его ответ словарём."""
+    def _call(self, kind: Kind, session: Path, json_path: Path,
+              payload: dict | None = None) -> dict:
+        """Запускает скрипт на один аккаунт и возвращает его ответ словарём.
+        payload — задание скрипту; уходит в stdin (в нём бывает пароль 2FA), одной
+        строкой ASCII: кодировка консоли Windows её не испортит."""
         cmd = [sys.executable, str(kind.script), "--session", str(session),
                "--json", str(json_path)]
+        extra = {} if payload is None else {"input": json.dumps(payload, ensure_ascii=True)}
         try:
             p = self._run(cmd, capture_output=True, text=True, encoding="utf-8",
-                          errors="replace", timeout=kind.timeout)
+                          errors="replace", timeout=kind.timeout, **extra)
         except subprocess.TimeoutExpired:
+            # Изменяющий скрипт, убитый по таймауту, мог успеть часть работы.
+            if kind.changing:
+                return {"status": "error", "state": "error", "stage": "steps",
+                        "message": "скрипт не ответил вовремя и был остановлен — исход "
+                                   "неизвестен, проверьте аккаунт"}
             return {"status": "error", "state": "network",
                     "message": "скрипт не ответил вовремя"}
         except OSError as exc:
-            return {"status": "error", "state": "error",
+            return {"status": "error", "state": "error", "stage": "preflight",
                     "message": f"не удалось запустить скрипт: {exc}"}
         try:
             return tg_code.parse_answer(p.stdout)
         except tg_code.CodeError:
+            if kind.changing:
+                return {"status": "error", "state": "error", "stage": "steps",
+                        "message": "скрипт ответил не по формату — исход неизвестен, "
+                                   "проверьте аккаунт"}
             return {"status": "error", "state": "error",
                     "message": "скрипт ответил не по формату"}
 

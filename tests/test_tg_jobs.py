@@ -524,7 +524,8 @@ def _err(name, *bases, **attrs):
     (asyncio.TimeoutError(), "network", "таймаут"),
     (ConnectionResetError(), "network", "нет связи"),
     (ConnectionError("Connection to Telegram failed 5 time(s)"), "network", "нет связи"),
-    (RuntimeError("database is locked"), "error", "занят"),
+    (RuntimeError("database is locked"), "busy", "занят"),
+    (_err("AuthKeyNotFound")(), "error", "не узнаёт ключ"),
     (ValueError("что-то новое"), "error", "ValueError: что-то новое"),
 ])
 def test_errors_are_translated_by_class_name(exc, state, said):
@@ -768,11 +769,11 @@ def test_job_the_database_refused_to_close_is_closed_on_the_next_pass(env, monke
     job = _job([cid])
     real, fails = db.tg_job_finish, [1]
 
-    def flaky(conn, job_id, status, now=None):
+    def flaky(conn, job_id, status, now=None, **kw):
         if fails:
             fails.pop()
             raise sqlite3.OperationalError("database is locked")
-        return real(conn, job_id, status, now)
+        return real(conn, job_id, status, now, **kw)
 
     monkeypatch.setattr(db, "tg_job_finish", flaky)
     runner, script = _runner(ALIVE)
@@ -851,3 +852,62 @@ def test_script_gets_more_time_than_its_own_worst_case():
     common = _ops("tg_common")
     worst = common.CONNECT_TIMEOUT * 3 + 15      # подключение, авторизация, профиль, отключение
     assert tg_jobs.KINDS["check"].timeout > worst + 20
+
+
+# --- находки ревью выложенного кода -------------------------------------------------
+
+def test_upload_with_a_forbidden_character_is_a_line_in_the_report_not_a_crash(site, env):
+    files = [("files", ("1.2.3 Иван: тест?.session", b"S", "application/octet-stream")),
+             ("files", ("1.2.3 Иван: тест?.json", GOOD_JSON, "application/json")),
+             ("files", ("1.2.4 Пётр.session", b"S", "application/octet-stream")),
+             ("files", ("1.2.4 Пётр.json", GOOD_JSON, "application/json"))]
+    r = site.post("/api/tg/upload", data={"group_id": str(env)}, files=files, headers=_hdr("999"))
+    assert r.status_code == 200, r.text
+    assert r.json()["saved"] == 1                         # второй аккаунт пачки лёг
+    assert any("недопустимые символы" in e for e in r.json()["errors"])
+
+
+def test_locks_live_next_to_the_database_not_in_a_per_user_temp_folder(monkeypatch, tmp_path):
+    import tg_lock
+    monkeypatch.delenv("VK_TG_LOCK_DIR", raising=False)
+    monkeypatch.setenv("VK_DB_PATH", str(tmp_path / "data" / "ads.db"))
+    assert tg_lock.lock_dir() == tmp_path / "data" / "tg-locks"
+    monkeypatch.delenv("VK_DB_PATH")
+    assert tg_lock.lock_dir() == Path(tg_lock.__file__).parent / "data" / "tg-locks"
+
+
+def test_site_starts_even_if_the_queue_cannot_be_taken_right_now(env, monkeypatch):
+    runner, _ = _runner(ALIVE)
+    monkeypatch.setattr(tg_jobs, "POLL", 0.05)
+    monkeypatch.setattr(db, "tg_jobs_recover",
+                        lambda conn: (_ for _ in ()).throw(RuntimeError("database is locked")))
+    try:
+        assert runner.start() is False                    # не бросил — сайт поднимется
+        assert runner._thread.is_alive()
+    finally:
+        runner.stop()
+
+
+def test_account_moved_while_the_job_waited_for_it_is_not_called_broken(env, monkeypatch):
+    cid = _account(env, "1.2.1 Иван")
+    job = _job([cid])
+    session = tg_store.session_file("рилликс", 2, "1.2.1 Иван")
+    real = tg_code.lock_for
+
+    class Moving:
+        """Замок, за время ожидания которого группу успели переименовать."""
+        def __init__(self, lock): self.lock = lock
+        def acquire(self, timeout=None):
+            with db.connect() as conn:
+                tg_store.rename_group("рилликс", 2, "", "Рилликс")
+                db.tg_set_title(conn, env, "Рилликс")
+            return self.lock.acquire(timeout=timeout)
+        def release(self): self.lock.release()
+
+    monkeypatch.setattr(tg_code, "lock_for", lambda path: Moving(real(path)))
+    runner, script = _runner(ALIVE)
+    runner.run_next()
+    item = _items(job)["1.2.1 Иван"]
+    assert not script.calls and item["status"] == "failed" and item["result"]["state"] == "busy"
+    assert _client(cid)["check_state"] is None            # вердикта «файлы не в порядке» нет
+    assert not session.exists()                           # файл и правда уже в другом месте

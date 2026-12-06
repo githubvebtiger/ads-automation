@@ -81,8 +81,12 @@ def self_request():
 def _unauthorized(exc: BaseException, prefix: str) -> ScriptError | None:
     """Общий «401» от Telegram: сессия не авторизована. По ИМЕНИ класса — так это
     проверяется и без установленной библиотеки."""
-    if "UnauthorizedError" in {cls.__name__ for cls in type(exc).__mro__}:
+    names = {cls.__name__ for cls in type(exc).__mro__}
+    if "UnauthorizedError" in names:
         return ScriptError(f"{prefix}сессия не авторизована, требуется вход")
+    if "AuthKeyNotFound" in names:
+        return ScriptError(f"{prefix}Telegram не узнаёт ключ этой сессии — повторите позже; "
+                           "если повторится, сессия удалена и нужен новый файл")
     return None
 
 

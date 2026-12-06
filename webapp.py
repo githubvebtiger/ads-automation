@@ -15,6 +15,7 @@ import json
 import asyncio
 import os
 import re
+import shutil
 import threading
 
 from contextlib import asynccontextmanager, contextmanager
@@ -31,6 +32,7 @@ import worker
 import db
 import login_schedule
 import tg_code
+import tg_config
 import tg_jobs
 import tg_lock
 import tg_store
@@ -2145,8 +2147,12 @@ async def api_tg_upload(group_id: int = Form(...), files: list[UploadFile] = Fil
                 continue
             # И тот, по которому прямо сейчас берут код или идёт проверка в другом
             # процессе: сессия открыта, заменить файл под ней нельзя.
-            held = _tg_try_hold([tg_store.session_file(
-                g["owner"], g["number"], name, g.get("title") or "")])
+            try:
+                held = _tg_try_hold([tg_store.session_file(
+                    g["owner"], g["number"], name, g.get("title") or "")])
+            except tg_store.TgStoreError as exc:      # в имени запрещённый символ
+                errors.append(f"{name}: {exc}")
+                continue
             if held is None:
                 errors.append(f"{name}: с аккаунтом сейчас работают — файлы не заменены")
                 continue
@@ -2293,6 +2299,185 @@ def api_tg_job_add(body: TgJobBody, u: dict = Depends(require("admin", "issuer")
             "skipped_not_ready": len(not_ready), "skipped_busy": len(in_work)}
 
 
+TG_SETUP_COMMON = ("drop_avatars", "privacy", "bio", "folders")   # шаги без своих данных
+TG_AVATARS_MAX = 200
+TG_AVATARS_BYTES = 64 * 1024 * 1024    # на всю пачку: файлы читаются в память
+
+
+def _tg_setup_plan(text: str, avatars: int) -> dict:
+    """Разбирает и проверяет план настройки, присланный страницей. Всё, что можно
+    отвергнуть до постановки задачи, отвергается здесь: кривой username или пустой
+    пароль не должны дойти до аккаунтов и всплыть на пятом из двадцати."""
+    bad = lambda why: HTTPException(status_code=400, detail=why)   # noqa: E731
+    try:
+        plan = json.loads(text)
+    except ValueError:
+        raise bad("План настройки не разобран") from None
+    if not isinstance(plan, dict) or not isinstance(plan.get("items"), list) \
+            or not isinstance(plan.get("steps") or {}, dict) \
+            or not isinstance(plan.get("spare_usernames") or [], list) \
+            or not isinstance(plan.get("password") or "", str):
+        raise bad("План настройки не разобран")
+    steps = {k: True for k in TG_SETUP_COMMON if (plan.get("steps") or {}).get(k)}
+    out: dict = {"steps": steps, "items": [], "spare": [], "password": None, "hint": ""}
+
+    if plan.get("password") not in (None, ""):
+        why = tg_config.password_problem(plan["password"])
+        if why:
+            raise bad("Новый пароль 2FA не годится: " + why)
+        hint = str(plan.get("hint") or "").strip()
+        if len(hint) > 255:
+            raise bad("Подсказка к паролю длиннее 255 знаков")
+        if plan["password"].lower() in hint.lower():
+            raise bad("Подсказка к паролю 2FA содержит сам пароль")
+        out["password"], out["hint"] = plan["password"], hint
+        steps["password"] = True
+
+    seen_ids, seen_names = set(), {}
+    def username(value, where: str) -> str:
+        name = tg_config.clean_username(value)
+        why = tg_config.username_problem(name)
+        if why:
+            raise bad(f"Username «{name}» ({where}) не годится: {why}")
+        if name.lower() in seen_names:
+            raise bad(f"Username «{name}» назначен дважды: {seen_names[name.lower()]} и {where}")
+        seen_names[name.lower()] = where
+        return name
+
+    for n, row in enumerate(plan["items"], 1):
+        if not isinstance(row, dict):
+            raise bad("План настройки не разобран")
+        try:
+            cid = int(row.get("client_id"))
+        except (TypeError, ValueError):
+            raise bad("План настройки не разобран") from None
+        if cid in seen_ids:
+            raise bad("Один и тот же аккаунт указан в плане дважды")
+        seen_ids.add(cid)
+        item: dict = {"client_id": cid}
+        if str(row.get("name") or "").strip():
+            why = tg_config.name_problem(row["name"])
+            if why:
+                raise bad(f"Строка {n}: {why}")
+            item["name"] = " ".join(tg_config.split_name(row["name"])).strip()
+        if str(row.get("username") or "").strip():
+            item["username"] = username(row["username"], f"строка {n}")
+        if row.get("avatar") is not None:
+            try:
+                idx = int(row["avatar"])
+            except (TypeError, ValueError):
+                raise bad("План настройки не разобран") from None
+            if not 0 <= idx < avatars:
+                raise bad(f"Строка {n}: такого файла аватара нет")
+            item["avatar"] = idx
+        out["items"].append(item)
+    if not out["items"]:
+        raise bad("Не выбраны аккаунты")
+    for value in plan.get("spare_usernames") or []:
+        if str(value or "").strip():
+            out["spare"].append(username(value, "запас"))
+    if not steps and not any(len(i) > 1 for i in out["items"]):
+        raise bad("Не выбрано ни одного действия")
+    if not steps:
+        idle = sum(1 for i in out["items"] if len(i) == 1)
+        if idle:
+            raise bad(f"{idle} из выбранных аккаунтов ничего не назначено — "
+                      "добавьте строк или уберите лишние аккаунты")
+    return out
+
+
+@app.post("/api/tg/jobs/setup")
+async def api_tg_job_setup(plan: str = Form(...), avatars: list[UploadFile] = File(default=[]),
+                           u: dict = Depends(require("admin", "issuer"))):
+    """Ставит задачу «настройка аккаунтов»: кому какое имя, username и аватар, плюс
+    общие шаги (приватность, пароль 2FA, «о себе», папки). План страница собирает
+    сама и показывает человеку до отправки — здесь он проверяется целиком.
+
+    Пароль 2FA в базу не попадает: он остаётся в памяти сайта до конца задачи.
+    """
+    if len(avatars) > TG_AVATARS_MAX:
+        raise HTTPException(status_code=400,
+                            detail=f"Слишком много аватарок (больше {TG_AVATARS_MAX})")
+    blobs: list[tuple[str, bytes]] = []
+    total = 0
+    for f in avatars:
+        fname = os.path.basename(f.filename or "")
+        blob = await f.read()
+        total += len(blob)
+        if total > TG_AVATARS_BYTES:
+            raise HTTPException(status_code=400, detail="Аватарки вместе больше 64 МБ")
+        kind = tg_config.image_kind(blob)
+        if not kind or os.path.splitext(fname)[1].lower() not in tg_config.AVATAR_EXTS:
+            raise HTTPException(status_code=400, detail=f"{fname}: это не картинка .jpg или .png")
+        if len(blob) > tg_config.AVATAR_MAX_BYTES:
+            raise HTTPException(status_code=400, detail=f"{fname}: файл больше 10 МБ")
+        blobs.append((kind, blob))
+    spec = _tg_setup_plan(plan, len(blobs))
+    if spec["password"] and not tg_jobs.runner.owns:
+        # Пароль живёт в памяти процесса-исполнителя; из этого он до него не дойдёт,
+        # и задача пропустила бы все аккаунты.
+        raise HTTPException(status_code=409, detail=(
+            "Эта копия сайта не исполняет очередь задач, поэтому пароль 2FA до "
+            "исполнителя не дойдёт. Поставьте задачу с основного сайта или повторите "
+            "через минуту, если сайт только что запустился."))
+    if len(spec["items"]) > TG_JOB_MAX:
+        raise HTTPException(status_code=400,
+                            detail=f"Слишком много аккаунтов в одной задаче (больше {TG_JOB_MAX})")
+    with db.connect() as conn:
+        busy = db.tg_busy_clients(conn)
+        take, not_ready, in_work, unfit = [], 0, 0, 0
+        for item in spec["items"]:
+            c = db.tg_get_client(conn, item["client_id"])
+            if not c or c.get("status") != "ready":
+                not_ready += 1
+            elif c["id"] in busy:
+                in_work += 1
+            elif c.get("check_state") in tg_jobs.UNFIT_STATES:
+                unfit += 1          # по последней проверке не работает — не трогаем
+            else:
+                take.append((c, item))
+        if not take:
+            why = ("все выбранные аккаунты уже в очереди" if in_work else
+                   "выбранные аккаунты по последней проверке не работают" if unfit else
+                   "у выбранных аккаунтов не готовы файлы")
+            raise HTTPException(status_code=400, detail="Нечего запускать: " + why)
+        with tg_jobs.staging:
+            token, folder = "", None
+            used = sorted({item["avatar"] for _c, item in take if "avatar" in item})
+            try:
+                names = {}
+                if used:
+                    token, folder = tg_jobs.new_files_dir()
+                    for idx in used:
+                        names[idx] = f"{idx:03d}{blobs[idx][0]}"
+                        (folder / names[idx]).write_bytes(blobs[idx][1])
+                params = {"steps": spec["steps"], "spare_usernames": spec["spare"]}
+                if token:
+                    params["files"] = token
+                if spec["password"]:
+                    params["secret"] = tg_jobs.put_secret(
+                        {"password": spec["password"], "hint": spec["hint"]})
+                rows = []
+                for c, item in take:
+                    mine = {k: item[k] for k in ("name", "username") if k in item}
+                    if "avatar" in item:
+                        mine["avatar"] = names[item["avatar"]]
+                    rows.append((c["id"], c["name"], mine))
+                job_id = db.tg_job_create(conn, "setup", rows, params, by=str(u["chat_id"]))
+            except OSError as exc:
+                if folder:
+                    shutil.rmtree(folder, ignore_errors=True)
+                raise HTTPException(status_code=500,
+                                    detail=f"Не удалось сохранить аватарки: {exc}") from None
+            except Exception:
+                if folder:
+                    shutil.rmtree(folder, ignore_errors=True)
+                raise
+    tg_jobs.runner.wake()
+    return {"ok": True, "id": job_id, "total": len(take), "skipped_not_ready": not_ready,
+            "skipped_busy": in_work, "skipped_unfit": unfit}
+
+
 @app.get("/api/tg/jobs")
 def api_tg_jobs(u: dict = Depends(require("admin", "issuer"))):
     with db.connect() as conn:
@@ -2321,6 +2506,13 @@ def api_tg_job_cancel(job_id: int, u: dict = Depends(require("admin", "issuer"))
         if not db.tg_job_get(conn, job_id):
             raise HTTPException(status_code=404, detail="Задача не найдена")
         state = db.tg_job_cancel(conn, job_id)
+        if state == "cancelled":
+            # Отменённая в очереди задача до исполнителя не дойдёт — её пароль 2FA и
+            # аватарки убираем сразу, а не «когда-нибудь после следующей задачи».
+            try:
+                tg_jobs.sweep(conn)
+            except Exception:
+                pass
     if not state:
         raise HTTPException(status_code=400, detail="Задача уже завершена")
     tg_jobs.runner.wake()

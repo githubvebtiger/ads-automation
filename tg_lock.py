@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import tempfile
 from pathlib import Path
 
 
@@ -63,8 +62,18 @@ class ProcessLock:
 
 def lock_dir() -> Path:
     """Где лежат замки аккаунтов. НЕ рядом с сессией: занятый файл в папке аккаунта
-    не дал бы Windows ни перенести эту папку, ни убрать её в корзину."""
-    return Path(os.environ.get("VK_TG_LOCK_DIR") or Path(tempfile.gettempdir()) / "ads-tg-locks")
+    не дал бы Windows ни перенести эту папку, ни убрать её в корзину.
+
+    И не во временной папке: она у каждого пользователя Windows своя. Сайт работает
+    от SYSTEM, а скрипт, запущенный человеком из RDP, искал бы замок в другом месте,
+    не находил его и открывал занятую сессию. Поэтому — рядом с базой (тот же
+    расчёт пути, что в db.DB_PATH): эта папка у всех процессов одна.
+    """
+    explicit = os.environ.get("VK_TG_LOCK_DIR")
+    if explicit:
+        return Path(explicit)
+    base = Path(os.environ.get("VK_DB_PATH") or Path(__file__).parent / "data" / "ads.db")
+    return base.parent / "tg-locks"
 
 
 def session_lock(session_path) -> ProcessLock:

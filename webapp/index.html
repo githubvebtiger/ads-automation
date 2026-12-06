@@ -270,6 +270,15 @@ a.fo:hover{color:var(--ink)}
 .addrow select.f{width:170px;cursor:pointer}
 .addrow .b1{height:36px}
 .hint{font-size:13px;color:var(--muted);margin-top:8px;text-wrap:pretty}
+.tgs-l{font-size:13px;font-weight:500;color:var(--sub);margin:16px 0 6px}
+.tgs textarea.f{display:block;width:100%;min-height:68px;resize:vertical}
+.tgs .hint{margin-top:6px}
+.tgs-c{display:flex;align-items:center;gap:9px;padding:5px 0;font-size:14px;cursor:pointer}
+.tgs-t{border:1px solid var(--line);border-radius:10px;overflow:hidden;max-height:38vh;overflow-y:auto}
+.tgs-t .tr{grid-template-columns:1.3fr 1.2fr 1fr 1fr;gap:10px;padding:7px 12px;font-size:13px;min-height:0}
+.tgs-t .tr:last-child{border-bottom:0}
+.tgs-t .tr.h{height:32px}
+.tgs-t .td{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .people{border-top:1px solid var(--line)}
 .person{display:flex;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--line2)}
 .person:last-child{border:0}
@@ -470,6 +479,7 @@ a.fo:hover{color:var(--ink)}
 const tg = window.Telegram && window.Telegram.WebApp;
 // значки Lucide: один набор на весь сайт, толщина линии — под соседний текст
 const I={
+ sliders:'<line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>',
  users:'<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
  layers:'<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>',
  send:'<path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z"/><path d="m21.854 2.147-10.94 10.939"/>',
@@ -1119,7 +1129,10 @@ function confirmModal(opt){ return new Promise(resolve=>{
       (opt.noCancel?'':'<button class="b2" id="cmNo">'+esc(opt.cancelText||"Отмена")+'</button>')+
       '<button class="'+(opt.danger?"bd":"b1")+'" id="cmYes">'+esc(opt.okText||"Подтвердить")+'</button></div></div>';
   const done=v=>{ document.removeEventListener("keydown",onKey); o.remove(); resolve(v); };
-  const onKey=e=>{ if(e.key==="Escape") done(false); if(e.key==="Enter") done(true); };
+  // Enter подтверждает, только пока фокус не увели на «Отмена» или доп. кнопку:
+  // там Enter — это нажатие той кнопки (её click), а не согласие.
+  const onKey=e=>{ if(e.key==="Escape") done(false);
+    if(e.key==="Enter"&&!["cmNo","cmExtra"].includes((document.activeElement||{}).id)) done(true); };
   o.onclick=e=>{ if(e.target===o) done(false); };
   const no=o.querySelector("#cmNo"); if(no) no.onclick=()=>done(false);
   const ex=o.querySelector("#cmExtra"); if(ex) ex.onclick=()=>done("extra");   // доп. действие: только кликом
@@ -2267,6 +2280,9 @@ function drawTgBody(){
   btn.onclick=()=>tgCheckMany(target(), btn);
   main.querySelector("#tgMore").onclick=ev=>openMenu(ev.currentTarget, [
     ...(g.owner?[{label:"Загрузить аккаунты", icon:"upload", onClick:()=>tgUploadModal(g)}]:[]),
+    {label:(visIds.some(id=>TGSEL.has(id))?"Настроить выбранные":"Настроить аккаунты"), icon:"sliders", disabled:!visIds.length,
+      title:visIds.length?"Имя, username, аватар, приватность, пароль 2FA":"Здесь нет аккаунтов, которые можно настроить", onClick:()=>tgSetupModal(g, target())},
+    {sep:true},
     {label:g.title?"Переименовать":"Дать название", icon:"edit", onClick:()=>tgRename(g)},
     {label:g.owner?"Сменить сотрудника":"Назначить сотрудника", icon:"swap", onClick:()=>tgAssign(g)},
     {sep:true},
@@ -2278,7 +2294,7 @@ function drawTgBody(){
   main.querySelectorAll("[data-tgmore]").forEach(b=>b.onclick=()=>{ const c=items.find(x=>x.id===+b.dataset.tgmore); if(!c) return;
     const can=tgCheckable(c);
     openMenu(b, [
-      {label:"Проверить сессию", icon:"refresh", disabled:!can, title:can?"":(c.busy?"Уже в очереди на проверку":"Сначала исправьте файлы"), onClick:()=>tgCheck({client_ids:[c.id]})},
+      {label:"Проверить сессию", icon:"refresh", disabled:!can, title:can?"":(c.busy?"Уже в очереди задачи":"Сначала исправьте файлы"), onClick:()=>tgCheck({client_ids:[c.id]})},
       {sep:true},
       {label:"Удалить аккаунт", icon:"trash", danger:true, disabled:!!c.busy, title:c.busy?"Идёт фоновая задача":"", onClick:()=>tgDeleteClient(c.id, c.name)} ]); });
   tgPaintWaits();
@@ -2291,7 +2307,7 @@ const TG_STATE={
   error:["Не удалось проверить","warn"], busy:["Не проверена — была занята",""] };
 function tgStateCell(c){
   let t, k="", note="";
-  if(c.busy){ t="В очереди на проверку"; k="run"; }
+  if(c.busy){ t="В очереди задачи"; k="run"; }
   else if(c.status!=="ready"){ t="Файлы не в порядке"; k="bad"; note=c.error||""; }
   else if(c.check_state){ const m=TG_STATE[c.check_state]||TG_STATE.error; t=m[0]; k=m[1];
     if(c.check_state!=="alive") note=c.check_text||""; }
@@ -2325,11 +2341,11 @@ function tgJobBar(){
   const j=TGJOB; if(!j) return "";
   const c=j.counts||{}, done=(c.ok||0)+(c.failed||0)+(c.skipped||0), act=tgJobActive(j);
   const state=act?(j.status==="queued"?"ждёт очереди":(j.cancelling?"останавливается после текущего аккаунта":"идёт")):
-    ({done:"завершена",cancelled:"отменена",interrupted:"прервана перезапуском сайта"}[j.status]||j.status);
+    ({done:"завершена",cancelled:"отменена",interrupted:"прервана перезапуском сайта",halted:"остановлена — нужна ваша проверка"}[j.status]||j.status);
   const pct=j.total?Math.round(done*100/j.total):0;
   const parts=[c.ok?"в порядке "+c.ok:"", c.failed?"с проблемой "+c.failed:"", c.skipped?"пропущено "+c.skipped:""].filter(Boolean).join(" · ");
   const lk=(id,t,cls)=>'<a class="lnk'+(cls||"")+'" role="button" tabindex="0" id="'+id+'">'+t+'</a>';
-  return '<div class="strip"><i class="d '+(act?"run":(j.status==="done"?"ok":""))+'"></i><b>'+esc(j.title)+'</b>'+
+  return '<div class="strip"><i class="d '+(act?"run":(j.status==="done"?"ok":(j.status==="halted"?"bad":"")))+'"></i><b>'+esc(j.title)+'</b>'+
     '<span class="mu">'+state+' · '+done+' из '+j.total+(parts?" · "+parts:"")+'</span>'+
     lk("tgJobMore","подробнее"," r")+(act?(j.cancelling?"":lk("tgJobStop","отменить")):lk("tgJobHide","скрыть"))+
     '<span class="prog" style="width:'+pct+'%"></span></div>';
@@ -2395,17 +2411,169 @@ async function tgJobModal(id){
   let d;
   try{ d=await api("/api/tg/jobs/"+id); }catch(e){ return toast(e.message); }
   const col={ok:STCOL.ready.dot,failed:STCOL.problem.dot,skipped:STCOL.cancelled.dot,running:STCOL.progress.dot,queued:"var(--idle)"};
+  const setup=d.job.kind==="setup";
   const text=it=>{ const r=it.result||{};
-    if(it.status==="ok") return "жива"+(r.username?" · @"+r.username:"");
-    if(it.status==="running") return "проверяется…";
+    if(it.status==="ok") return setup?"настроен":("жива"+(r.username?" · @"+r.username:""));
+    if(it.status==="running") return setup?"настраивается…":"проверяется…";
     if(it.status==="queued") return "ждёт очереди";
-    return r.message||(TG_STATE[r.state]||TG_STATE.error)[0]; };
+    const m=r.message||(TG_STATE[r.state]||TG_STATE.error)[0];
+    return setup&&r.stage==="preflight"?"аккаунт не тронут: "+m:m; };
+  // у настройки под итогом — что стало с каждым шагом
+  // под итогом — что успело выполниться; несделанное с причинами уже названо в самом итоге
+  const steps=it=>{ const r=it.result||{}, all=r.steps||[], nm=s=>TG_STEPS[s.key]||s.key;
+    const by=k=>all.filter(s=>s.status===k), line=t=>'<div style="font-size:13px;color:var(--muted)">'+t+'</div>';
+    return (by("ok").length?line("сделано: "+esc(by("ok").map(nm).join(", "))):"")+
+      (by("skipped").length?line("не выполнялось: "+esc(by("skipped").map(nm).join(", "))):"")+
+      (r.note?line(esc(r.note)):""); };
   return tgInfoModal(d.job.title+" №"+d.job.id,
     '<div style="max-height:52vh;overflow-y:auto;margin:0 -6px;padding:0 6px">'+d.items.map(it=>
       '<div style="display:flex;gap:9px;padding:8px 0;border-top:1px solid var(--line2)">'+
         '<span class="dot'+(it.status==="running"?" live":"")+'" style="flex:none;width:7px;height:7px;border-radius:50%;margin-top:6px;background:'+(col[it.status]||col.queued)+'"></span>'+
         '<div style="min-width:0"><div style="font-size:13px;font-weight:500;color:var(--text)">'+esc(it.name)+'</div>'+
-        '<div style="font-size:13px">'+esc(text(it))+'</div></div></div>').join("")+'</div>');
+        '<div style="font-size:13px">'+esc(text(it))+'</div>'+steps(it)+'</div></div>').join("")+'</div>');
+}
+// --- настройка аккаунтов ----------------------------------------------------------
+// Окно в два шага: что поставить → проверить, кому что достанется. Второй шаг — не
+// формальность: имена и username раздаются по порядку списка, и сдвиг на строку
+// видно только в готовой раскладке. Серверу уходит уже она, а не сырые списки.
+const TG_STEPS={name:"имя", username:"username", avatar:"аватар", drop_avatars:"прежние аватарки", privacy:"приватность", password:"пароль 2FA", bio:"«о себе»", folders:"папки чатов"};
+const TG_UNFIT=new Set(["dead","banned"]);      // по последней проверке не работает — не трогаем
+const TG_PRIVACY="Номер, время захода, пересылка, звонки, день рождения — никто. Фото, «о себе», подарки — все. Приглашения в группы — только Premium.";
+function tgSetupModal(g, ids){
+  const all=(TGITEMS||[]).filter(c=>ids.includes(c.id)&&tgCheckable(c));
+  const list=all.filter(c=>!TG_UNFIT.has(c.check_state)).sort((a,b)=>packCmp(a.name,b.name));
+  const unfit=all.length-list.length, n=list.length;
+  if(!n) return toast(unfit?"Выбранные аккаунты по последней проверке не работают":"Здесь нет аккаунтов, которые можно настроить");
+  const st={names:"", users:"", files:[], drop:true, privacy:true, bio:true, folders:true, pass:"", hint:""};
+  const o=document.createElement("div"); o.className="over";
+  o.innerHTML='<div class="modal tgs" style="width:620px"><div style="padding:18px 22px;border-bottom:1px solid var(--line)">'+
+    '<div style="font-size:16px;font-weight:600">Настроить аккаунты</div>'+
+    '<div style="font-size:13px;color:var(--muted);margin-top:3px">'+tgName(g)+' · '+n+' '+plural(n,"аккаунт","аккаунта","аккаунтов")+
+      (unfit?' · не работают и пропущены: '+unfit:'')+'</div></div>'+
+    '<div id="tgsbody" style="padding:6px 22px 18px;overflow-y:auto"></div>'+
+    '<div id="tgsfoot" style="padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:10px"></div>'+
+    '<input type="file" id="tgsfiles" multiple accept=".jpg,.jpeg,.png" style="display:none"></div>';
+  const body=o.querySelector("#tgsbody"), foot=o.querySelector("#tgsfoot"), inp=o.querySelector("#tgsfiles");
+  let busy=false;
+  const close=()=>{ if(busy) return; document.removeEventListener("keydown",onKey); o.remove(); };
+  const onKey=e=>{ if(e.key==="Escape") close(); };
+  const lines=t=>t.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+  const cleanUser=u=>u.replace(/^(https?:\/\/)?t\.me\//i,"").replace(/^@/,"").replace(/\/+$/,"").trim();
+  // Раскладка: кому какое имя, username и аватар. Правила — как в исходной программе:
+  // имён меньше, чем аккаунтов — остальным последнее; аватарок меньше — остальным первая.
+  const build=()=>{
+    const names=lines(st.names), users=lines(st.users).map(cleanUser).filter(Boolean);
+    const files=st.files.slice().sort((a,b)=>natCmp(a.name,b.name)).slice(0,n);
+    return {names, users, files, spare:users.slice(n),
+      items:list.map((c,i)=>({c, name:names.length?names[Math.min(i,names.length-1)]:"",
+        username:users[i]||"", avatar:files.length?(i<files.length?i:0):null}))};
+  };
+  // Что не так с введённым — словами, до запроса на сервер (он проверит то же самое).
+  const problems=p=>{
+    const out=[], seen=new Set();
+    if(!p.names.length&&!p.users.length&&!p.files.length&&!st.drop&&!st.privacy&&!st.bio&&!st.folders&&!st.pass) out.push("Не выбрано ни одного действия.");
+    p.names.forEach(x=>{ const parts=x.split(/\s+/); if(parts[0].length>64||parts.slice(1).join(" ").length>64) out.push("Имя «"+x.slice(0,30)+"…» длиннее 64 знаков."); });
+    p.users.forEach(u=>{ const k=u.toLowerCase();
+      if(!/^[A-Za-z][A-Za-z0-9_]{3,30}[A-Za-z0-9]$/.test(u)||u.includes("__")) out.push("Username «"+u+"» не годится: 5–32 знака, латиница, цифры и «_», первая — буква.");
+      else if(seen.has(k)) out.push("Username «"+u+"» указан дважды.");
+      seen.add(k); });
+    st.files.forEach(f=>{ if(!/\.(jpe?g|png)$/i.test(f.name)) out.push(f.name+": нужен JPG или PNG."); else if(f.size>10*1024*1024) out.push(f.name+": больше 10 МБ."); });
+    if(st.pass){
+      if(st.pass!==st.pass.trim()) out.push("Пароль 2FA начинается или кончается пробелом.");
+      else if(st.pass.length<4) out.push("Пароль 2FA короче 4 знаков.");
+      if(st.hint&&st.hint.toLowerCase().includes(st.pass.toLowerCase())) out.push("Подсказка содержит сам пароль.");
+    }
+    return out;
+  };
+  const check=(id,key,label,title)=>'<label class="tgs-c"'+(title?' title="'+esc(title)+'"':'')+'><input type="checkbox" id="'+id+'"'+(st[key]?" checked":"")+'><span>'+label+'</span></label>';
+  const form=(errs)=>{
+    body.innerHTML=
+      '<div class="tgs-l">Имена</div><textarea class="f" id="tgsNames" rows="3" placeholder="Иван Петров&#10;Мария Орлова"></textarea>'+
+      '<div class="hint">По строке на аккаунт, в порядке списка. Строк меньше, чем аккаунтов — остальным достанется последняя.</div>'+
+      '<div class="tgs-l">Username</div><textarea class="f mono" id="tgsUsers" rows="3" placeholder="ivan_petrov&#10;maria_orlova"></textarea>'+
+      '<div class="hint">По строке на аккаунт. Лишние строки — запас: вместо занятого возьмётся следующий свободный.</div>'+
+      '<div class="tgs-l">Аватарки</div><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><button class="b2" id="tgsPick">'+ic("image")+'Выбрать файлы</button>'+
+        '<span id="tgsFilesNote" style="font-size:13px;color:var(--muted)"></span></div>'+
+      '<div class="hint">JPG или PNG, раздаются по порядку имён файлов. Файлов меньше, чем аккаунтов — остальным достанется первый.</div>'+
+      '<div class="tgs-l">Для всех аккаунтов</div>'+
+      check("tgsDrop","drop","Убрать прежние аватарки","Если новая аватарка не выбрана, у аккаунта не останется ни одной")+
+      check("tgsPriv","privacy","Приватность по шаблону",TG_PRIVACY)+
+      check("tgsBio","bio","Очистить «О себе»")+
+      check("tgsFold","folders","Удалить папки чатов")+
+      '<div class="tgs-l">Новый пароль 2FA</div><div style="display:flex;gap:8px"><input class="f" id="tgsPass" type="password" autocomplete="new-password" placeholder="не менять" style="flex:1;min-width:0">'+
+        '<button class="ib" id="tgsEye" title="Показать пароль" aria-label="Показать пароль">'+ic("eye")+'</button></div>'+
+      '<input class="f" id="tgsHint" placeholder="подсказка к паролю, необязательно" style="width:100%;margin-top:8px" maxlength="255">'+
+      '<div class="hint">Один пароль на все аккаунты. Сайт сначала запишет его в JSON аккаунта и только потом отправит в Telegram.</div>'+
+      (errs&&errs.length?'<div class="ck-banner bad">'+errs.map(esc).join("<br>")+'</div>':"");
+    foot.innerHTML='<button class="btn" id="tgsx">Отмена</button><button class="btn pri" id="tgsnext">Проверить раскладку</button>';
+    const q=s=>body.querySelector(s);
+    q("#tgsNames").value=st.names; q("#tgsUsers").value=st.users; q("#tgsPass").value=st.pass; q("#tgsHint").value=st.hint;
+    const note=()=>{ const k=st.files.length; q("#tgsFilesNote").textContent=k?(k+" "+plural(k,"файл","файла","файлов")):"не выбраны"; };
+    note();
+    q("#tgsPick").onclick=()=>inp.click();
+    inp.onchange=()=>{ st.files=[...inp.files]; note(); };
+    q("#tgsEye").onclick=()=>{ const p=q("#tgsPass"); p.type=p.type==="password"?"text":"password"; };
+    const read=()=>{ st.names=q("#tgsNames").value; st.users=q("#tgsUsers").value; st.pass=q("#tgsPass").value; st.hint=q("#tgsHint").value.trim();
+      st.drop=q("#tgsDrop").checked; st.privacy=q("#tgsPriv").checked; st.bio=q("#tgsBio").checked; st.folders=q("#tgsFold").checked; };
+    foot.querySelector("#tgsx").onclick=close;
+    foot.querySelector("#tgsnext").onclick=()=>{ read(); const p=build(), e=problems(p); if(e.length){ form(e); body.scrollTop=body.scrollHeight; } else review(p); };
+    if(!errs) q("#tgsNames").focus();
+  };
+  const review=p=>{
+    const common=[st.drop?(p.files.length?"убрать прежние аватарки":"убрать все аватарки — новая не выбрана"):"", st.privacy?"приватность по шаблону":"",
+      st.pass?"новый пароль 2FA ("+st.pass.length+" "+plural(st.pass.length,"знак","знака","знаков")+")":"", st.bio?"очистить «О себе»":"", st.folders?"удалить папки чатов":""].filter(Boolean);
+    const own=p.names.length||p.users.length||p.files.length;
+    const warn=[];
+    if(p.names.length>n) warn.push("Имён больше, чем аккаунтов: последние "+(p.names.length-n)+" не используются.");
+    if(p.names.length&&p.names.length<n) warn.push("Имён меньше, чем аккаунтов: «"+p.names[p.names.length-1]+"» получат "+(n-p.names.length+1)+" "+plural(n-p.names.length+1,"аккаунт","аккаунта","аккаунтов")+".");
+    if(p.users.length&&p.users.length<n) warn.push("Username хватит не всем: у "+(n-p.users.length)+" он не изменится.");
+    if(st.files.length>n) warn.push("Аватарок больше, чем аккаунтов: лишние не используются.");
+    if(p.files.length&&p.files.length<n) warn.push("Аватарок меньше, чем аккаунтов: «"+p.files[0].name+"» получат "+(n-p.files.length+1)+".");
+    // шагов на аккаунт × ~12 с, плюс подключение и пауза между аккаунтами
+    const k=(p.names.length?1:0)+(p.users.length?1:0)+(p.files.length?1:0)+common.length;
+    const min=Math.max(1,Math.round(n*(k*12+55)/60));
+    const cell=t=>'<div class="td one">'+(t||'<span class="mu">—</span>')+'</div>';
+    body.innerHTML='<div class="ck-banner wait" style="margin-top:12px">До любых изменений сайт сохранит копию файлов каждого аккаунта и проверит, что сессия жива'+(st.pass?" и что пароль 2FA из JSON подходит":"")+
+        '. Флуд, блокировка или отказ сессии остановят всю задачу.</div>'+
+      (own?'<div class="tgs-l">Каждому аккаунту</div><div class="tgs-t"><div class="tr h"><div class="td">Аккаунт</div><div class="td">Имя</div><div class="td">Username</div><div class="td">Аватар</div></div>'+
+        p.items.map(x=>'<div class="tr">'+cell(esc(x.c.name))+cell(esc(x.name))+cell(x.username?"@"+esc(x.username):"")+cell(x.avatar===null?"":esc(p.files[x.avatar].name))+'</div>').join("")+'</div>'
+        +(p.spare.length?'<div class="hint">В запасе на случай занятых: '+p.spare.map(u=>"@"+esc(u)).join(", ")+'</div>':""):"")+
+      (common.length?'<div class="tgs-l">Всем '+n+'</div><div style="font-size:14px;line-height:1.6">'+common.map(esc).join(" · ")+'</div>':"")+
+      (warn.length?'<div class="ck-banner warn">'+warn.map(esc).join("<br>")+'</div>':"")+
+      '<div class="hint">По очереди, с паузами между шагами и аккаунтами — около '+min+' мин. Страницу можно закрыть.</div>'+
+      '<div id="tgsErr"></div>';
+    body.scrollTop=0;
+    foot.innerHTML='<button class="btn" id="tgsback">Назад</button><button class="btn pri" id="tgsgo">Запустить · '+n+'</button>';
+    foot.querySelector("#tgsback").onclick=()=>form();
+    foot.querySelector("#tgsgo").onclick=()=>send(p);
+  };
+  const send=async p=>{
+    busy=true; foot.querySelectorAll("button").forEach(b=>b.disabled=true);
+    const fd=new FormData();
+    fd.append("plan", JSON.stringify({
+      items:p.items.map(x=>{ const it={client_id:x.c.id}; if(x.name) it.name=x.name; if(x.username) it.username=x.username; if(x.avatar!==null) it.avatar=x.avatar; return it; }),
+      spare_usernames:p.spare, steps:{drop_avatars:st.drop, privacy:st.privacy, bio:st.bio, folders:st.folders},
+      password:st.pass||null, hint:st.hint }));
+    p.files.forEach(f=>fd.append("avatars", f, f.name));
+    const h={}; if(tg&&tg.initData) h["X-Telegram-Init-Data"]=tg.initData;
+    try{
+      const r=await fetch("/api/tg/jobs/setup",{method:"POST",headers:h,body:fd});
+      if(!r.ok){ let m="Ошибка "+r.status; try{ m=(await r.json()).detail||m; }catch(e){} throw new Error(m); }
+      const d=await r.json();
+      let m="Настройка поставлена: "+d.total+" "+plural(d.total,"аккаунт","аккаунта","аккаунтов");
+      const skip=(d.skipped_not_ready||0)+(d.skipped_busy||0)+(d.skipped_unfit||0);
+      if(skip) m+=" · пропущено: "+skip;
+      busy=false; close(); toast(m,4000);
+      TGSEL.clear(); TGCLSIG=""; tgJobWatch();
+    }catch(e){
+      busy=false; foot.querySelectorAll("button").forEach(b=>b.disabled=false);
+      body.querySelector("#tgsErr").innerHTML='<div class="ck-banner bad">'+esc(e.message)+'</div>'; body.scrollTop=body.scrollHeight;
+    }
+  };
+  o.onclick=e=>{ if(e.target===o) close(); };
+  document.addEventListener("keydown",onKey);
+  document.body.appendChild(o);
+  form();
 }
 // --- загрузка файлов -------------------------------------------------------------
 // Перенос файлов мышью работает по всему разделу: постоянной зоны на пол-экрана нет,

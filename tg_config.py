@@ -350,3 +350,103 @@ def find_code(text) -> str | None:
     """Код подтверждения в тексте сообщения от Telegram (5 или 6 цифр)."""
     m = _CODE_RE.search(str(text or ""))
     return m.group(0) if m else None
+
+
+# --- пароль 2FA и username -------------------------------------------------------
+
+# Под какими названиями в JSON лежит пароль двухэтапной проверки. Первое — основное.
+PASSWORD_KEYS = ("twoFA", "2fa", "twofa", "2FA", "password")
+# Новый пароль на время смены. Он записывается в файл ДО отправки в Telegram и
+# убирается, когда исход смены известен: оборвись операция посередине, в файле
+# останутся оба пароля, и какой из них действует, можно проверить.
+PASSWORD_PENDING = "twoFA_new"
+
+_USERNAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{3,30}[A-Za-z0-9]$")
+
+
+def stored_password(raw: dict) -> tuple[str, str]:
+    """(название поля, пароль 2FA) из JSON. Пароля нет — название основное, пароль ""."""
+    for key in PASSWORD_KEYS:
+        value = raw.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            value = str(value)          # пароль из одних цифр продавцы пишут числом
+        if isinstance(value, str) and value:
+            return key, value
+    return PASSWORD_KEYS[0], ""
+
+
+def pending_password(raw: dict) -> str:
+    """Новый пароль от смены, исход которой остался неизвестен (или "")."""
+    value = raw.get(PASSWORD_PENDING)
+    return value if isinstance(value, str) else ""
+
+
+def password_problem(value) -> str:
+    """Почему строка не годится в пароли 2FA ("" — годится).
+
+    Пустой пароль в Telegram означает «снять двухэтапную проверку» — исходная
+    программа так сняла бы её со всех аккаунтов разом. Здесь это не пароль.
+    """
+    if not isinstance(value, str) or not value:
+        return "пароль пустой"
+    if value != value.strip():
+        return "пароль начинается или кончается пробелом"
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        return "в пароле есть перевод строки или другой служебный символ"
+    if len(value) < 4:
+        return "пароль короче 4 символов"
+    if len(value) > 128:
+        return "пароль длиннее 128 символов"
+    return ""
+
+
+def clean_username(value) -> str:
+    """Username без «@», ссылки и пробелов по краям."""
+    text = str(value or "").strip()
+    for prefix in ("https://t.me/", "http://t.me/", "t.me/", "@"):
+        if text.lower().startswith(prefix):
+            text = text[len(prefix):]
+    return text.strip().strip("/")
+
+
+def username_problem(value) -> str:
+    """Почему строка не годится в username ("" — годится). Правила Telegram: 5–32
+    знака, латиница, цифры и «_», начинается с буквы, не кончается на «_»."""
+    text = str(value or "")
+    if not _USERNAME_RE.match(text):
+        return "нужно 5–32 знака: латиница, цифры и «_», первая — буква, последняя — не «_»"
+    if "__" in text:
+        return "два подчёркивания подряд Telegram не принимает"
+    return ""
+
+
+# --- имя и аватар ----------------------------------------------------------------
+
+NAME_MAX = 64                 # предел Telegram на имя и на фамилию, знаков
+AVATAR_EXTS = (".jpg", ".jpeg", ".png")
+AVATAR_MAX_BYTES = 10 * 1024 * 1024
+
+
+def split_name(full) -> tuple[str, str]:
+    """«Иван Петров Старший» → («Иван», «Петров Старший»): делим по первому пробелу."""
+    parts = str(full or "").split(maxsplit=1)
+    return (parts[0] if parts else ""), (" ".join(parts[1].split()) if len(parts) > 1 else "")
+
+
+def name_problem(full) -> str:
+    """Почему строка не годится в имя профиля ("" — годится)."""
+    first, last = split_name(full)
+    if not first:
+        return "имя пустое"
+    if len(first) > NAME_MAX or len(last) > NAME_MAX:
+        return f"имя или фамилия длиннее {NAME_MAX} знаков"
+    return ""
+
+
+def image_kind(blob: bytes) -> str:
+    """".jpg" / ".png" по первым байтам файла или "" — это не картинка."""
+    if blob[:3] == b"\xff\xd8\xff":
+        return ".jpg"
+    if blob[:8] == b"\x89PNG\r\n\x1a\n":
+        return ".png"
+    return ""

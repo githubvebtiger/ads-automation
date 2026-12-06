@@ -61,6 +61,12 @@ _ERRORS: tuple[tuple[str, str, str], ...] = (
     ("PhoneNumberBannedError", "banned", "номер заблокирован"),
     ("SessionPasswordNeededError", "need_2fa", "требуется пароль двухэтапной проверки"),
     ("AuthKeyError", "dead", "ошибка ключа авторизации"),
+    # Сервер «не знает» ключ: так бывает и с давно удалённой сессией, и при сбое на
+    # стороне Telegram — библиотека сама не берётся судить. Мёртвой не называем
+    # (аккаунт ушёл бы на замену), но и сырой английский текст человеку не отдаём.
+    ("AuthKeyNotFound", "error",
+     "Telegram не узнаёт ключ этой сессии — повторите позже; если повторится, "
+     "сессия удалена и нужен новый файл"),
     # Общий «401 без подробностей» — после частных случаев выше (бан, отзыв, 2FA).
     ("UnauthorizedError", "dead", "сессия не авторизована — нужен новый файл сессии"),
     ("ProxyTimeoutError", "network", "прокси не ответил вовремя"),
@@ -89,7 +95,9 @@ def explain(exc: BaseException) -> ScriptError:
                 text = f"{text} {seconds} с"
             return ScriptError(text, state, **extra)
     if "database is locked" in str(exc).lower():
-        return ScriptError("файл сессии занят другим процессом", "error")
+        # Файл держит программа, которая наших замков не берёт. О самой сессии мы
+        # ничего не узнали — «busy», и прошлый итог проверки остаётся в силе.
+        return ScriptError("файл сессии занят другим процессом — повторите позже", "busy")
     return ScriptError(f"{type(exc).__name__}: {exc}", "error")
 
 
