@@ -881,10 +881,12 @@ function openEmpPicker(list, anchor){
 // заявки, поданные подряд, слипались в одну. Старые строки (до ticket) — по минуте.
 function ticketsOf(rows){
   const g={}, at={};
-  rows.forEach(a=>{ const tm=String(a.requested_at||a.updated_at||"—").slice(0,16);
+  rows.forEach(a=>{ const full=String(a.requested_at||a.updated_at||""), tm=full.slice(0,16)||"—";
     const key=a.ticket?("t:"+a.ticket):tm;
     (g[key]=g[key]||[]).push(a);
-    if(!at[key] || tm>at[key]) at[key]=tm; });        // подпись пачки — самое свежее время
+    // подпись пачки — самое свежее время, ЦЕЛИКОМ: обрезка до минуты срезала и часовой
+    // пояс (+00:00), браузер читал UTC как местное время, и заявка «старела» на пару часов
+    if(!at[key] || full>at[key]) at[key]=full; });
   const list=Object.keys(g).map(k=>{ const items=g[k];
     return {key:k, at:at[k], items, done:items.filter(a=>a.cls==="ok").length,
             open:items.some(a=>{const b=bucket(a);return b==="waiting"||b==="problem"||b==="progress";})}; });
