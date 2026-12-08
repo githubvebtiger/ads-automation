@@ -82,7 +82,7 @@ def test_set_proxy_does_not_hold_the_lock(client, writes_while_called):
                                     {"name": "1.2.4 Пётр", "proxy": "1.2.3.4:80:u:p"}]},
                     headers=_hdr())
     assert r.status_code == 200 and r.json()["done"]
-    assert writes_while_called["calls"] == 2          # сеть действительно дёрнули
+    assert writes_while_called["calls"] == 1          # сеть дёрнули (у 1.2.4 профиля нет — к нему не ходим)
     assert writes_while_called["blocked"] == []       # и база при этом была свободна
 
 
@@ -102,8 +102,9 @@ def test_handoff_does_not_hold_the_lock(client, writes_while_called):
     assert writes_while_called["blocked"] == []
 
 
-def test_proxy_autofill_does_not_hold_the_lock(client, writes_while_called):
+def test_proxy_autofill_does_not_hold_the_lock(client, writes_while_called, monkeypatch):
     """Прокси берётся у аккаунта с тем же A.C из другой пачки — заводим такую пару."""
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: [{"id": "PID5", "name": "1.5.3 Клон"}])
     with db.connect() as c:
         db.set_proxy(c, "1.2.3 Иван", "9.9.9.9:80:u:p")
         db.upsert_account(c, {"name": "1.5.3 Клон", "vk_login": "+7", "vk_password": "p"})

@@ -300,6 +300,7 @@ a.fo:hover{color:var(--ink)}
     position:absolute;left:0;top:0;font:400 14px/20px var(--font);color:var(--muted)}
   .pxt .r>.was::before{content:"Было"}
   .pxt .r>.now::before{content:"Станет"}
+  .pxt.past .r>.now::before{content:"Стало"}
   .pxt.shr .r>.mono::before{content:"Прокси"}
   .pxt .r>.shr-w::before{content:"Ещё у"}
 }
@@ -1387,17 +1388,34 @@ function wireDetRows(box){
   // «Сохранено» запоминаем только после ответа сервера; inflight — значение в пути
   // (второй blur его не шлёт), rejected — отклонённое сервером (не шлём его снова,
   // поле красное, пока его не исправят).
+  // Спросить ДО записи тут нельзя (поле сохраняется само, а следом могут нажать «Выдать»),
+  // поэтому смену прежнего прокси показываем сразу после, с кнопкой «Вернуть прежний».
   box.querySelectorAll(".px").forEach(inp=>{ let last=inp.value, inflight=null, rejected=null;
-    const push=()=>{ const v=inp.value.trim(); if(!v||v===last.trim()||v===inflight||v===rejected) return;
-      inflight=v;
-      api("/api/profiles/set_proxy",{method:"POST",body:JSON.stringify({items:[{name:inp.dataset.name,proxy:v}]})}).then(r=>{
+    const nm=inp.dataset.name;
+    // back — это «Вернуть прежний»: {guess} — прежний был догадкой из пачки, ею и остаётся
+    const send=(v, back)=>{ inflight=v;
+      // shown — прокси профиля в антике: в базе его может не быть, а смена всё равно смена
+      api("/api/profiles/set_proxy",{method:"POST",body:JSON.stringify({items:[{name:nm,proxy:v,shown:PXCACHE[nm]||"",guess:!!(back&&back.guess)}]})}).then(r=>{
         if((r.bad||[]).length){ rejected=v; inp.style.color="var(--bad-text)";
           return toast("Неверный формат прокси — нужно ip:порт или ip:порт:логин:пароль"); }
-        last=v; inp.style.color="inherit"; inp.classList.remove("need"); inp.title=v; toast("Прокси сохранён"); proxyNoticeModal(r); })
+        // пока окно было открыто, таблицу мог перерисовать опрос — красим поле, что на экране
+        const cur=box.querySelector('.px[data-name="'+cssq(nm)+'"]')||inp;
+        last=v; if(back) cur.value=v;        // при обычном сохранении поле не трогаем: в нём могут уже печатать дальше
+        cur.style.color="inherit"; cur.classList.toggle("need",!!(back&&back.guess)); cur.title=v;
+        if(back){ if((r.profile_failed||[]).length) return proxySaved({profile_failed:r.profile_failed, antik_down:r.antik_down});
+          return toast("Прежний прокси возвращён"); }
+        toast((r.profile_failed||[]).length?"Прокси сохранён только в панели":"Прокси сохранён");
+        const c=(r.changes||[])[0]||{};
+        proxySaved(r, {undo:validProxy(c.prev||"")?()=>send(c.prev,{guess:c.guess}):null}); })
         .catch(err=>toast(err.message)).finally(()=>{ inflight=null; }); };
+    const push=()=>{ const v=inp.value.trim(); if(!v||v===last.trim()||v===inflight||v===rejected) return; send(v); };
     inp.addEventListener("keydown",e=>{ if(e.key==="Enter") inp.blur(); });
     inp.addEventListener("blur",push); });
 }
+// Прокси профилей из ответа /api/profiles/status — в кэш. Профиля нет или прокси с него
+// сняли — забываем: иначе проверка смены прокси сравнивала бы с давно снятым.
+function pxRemember(items){ Object.keys(items||{}).forEach(n=>{ const s=items[n]; if(!s) return;
+  if(typeof s.proxy==="string"&&s.proxy) PXCACHE[n]=s.proxy; else if(s.proxy===""||s.exists===false) delete PXCACHE[n]; }); }
 // подпись под именем: облако · папка / выбранная папка (создастся тут) / нет профиля.
 // rows — массив аккаунтов (нужны name + folder — желаемая папка из БД). Ссылка «в папку…»
 // присутствует всегда (её вешает wireDetRows), тут обновляем только текст статуса.
@@ -1411,7 +1429,7 @@ async function loadDetStatus(rows,box,attempt,gen){
   let data; try{ data=await api("/api/profiles/status",{method:"POST",body:JSON.stringify({names})}); }catch(e){ retry(); return; }  // связь моргнула — повторим
   if(gen!==DETGEN) return;               // пока ждали ответ — таблицу перерисовали
   const items=data.items||{};
-  Object.keys(items).forEach(n=>{ const s=items[n]; if(s&&typeof s.proxy==="string"&&s.proxy) PXCACHE[n]=s.proxy; });  // запомним прокси профиля
+  pxRemember(items);                     // запомним прокси профиля
   const unknown=st=>!st||st.exists===null||st.exists===undefined;   // антидетект не смог проверить
   box.querySelectorAll("[data-fld]").forEach(el=>{ const nm=el.dataset.fld, st=items[nm], tgt=fmap[nm]||"", guess=!!gmap[nm];
     if(unknown(st)) return;                 // пока не знаем — остаётся то, что пришло с основным списком
@@ -1608,26 +1626,36 @@ function openPaste(box){
   if(!editable.length) return toast("В этой заявке нет аккаунтов, которым можно вписать данные");
   pasteGrid({title:"Массовая вставка", okText:"Заполнить", cols:["cred","proxy","vkid"], names:editable.map(inp=>inp.dataset.name||""),
     hint:"Щёлкните ячейку и вставьте список — он разойдётся вниз, по строке на аккаунт. Прокси и ID — необязательно.",
-    apply(rows, close){
-      let n=0; const drafts=[], pxItems=[], idItems=[];
+    async apply(rows, close){
+      const pxOf=nm=>box.querySelector('.px[data-name="'+cssq(nm)+'"]');
+      let pxItems=rows.filter(r=>r.proxy).map(r=>({name:r.name,proxy:r.proxy,shown:PXCACHE[r.name]||""})), pxErr="";
+      // прокси спрашиваем ДО того, как что-либо вписано: «Исправить» возвращает в таблицу как была.
+      // Проверка не прошла (сеть) — прокси без неё не ставим, а логины и ID вписываем как обычно.
+      try{ if(pxItems.length&&!await confirmProxySave(pxItems,"Всё верно, заполнить")) return; }
+      catch(e){ pxErr=e.message; pxItems=[]; }
+      const pxSet=new Set(pxItems.map(x=>x.name));
+      let n=0; const drafts=[], idItems=[];
       rows.forEach((r,i)=>{
         // таблицу под окном мог перерисовать уже начатый опрос — поле берём заново по имени
         const inp=box.querySelector('.cr[data-name="'+cssq(r.name)+'"]')||editable[i], c=r.cred&&parseCred(r.cred);
         if(c){ inp.value=c.login+":"+c.password; n++;       // «логин пароль» через пробел — тоже в общий вид
           if(inp.classList.contains("draftcr")) drafts.push({name:r.name,login:c.login,password:c.password}); }
-        if(r.proxy){ const pin=box.querySelector('.px[data-name="'+cssq(r.name)+'"]'); if(pin){ pin.value=r.proxy; pin.style.color="inherit"; } pxItems.push({name:r.name,proxy:r.proxy}); }
+        if(pxSet.has(r.name)){ const pin=pxOf(r.name); if(pin){ pin.value=r.proxy; pin.style.color="inherit"; } }
         if(r.vkid){ const iin=box.querySelector('.vkid[data-name="'+cssq(r.name)+'"]'); if(iin){ iin.value=r.vkid; iin.style.color="inherit"; } idItems.push({name:r.name,vk_id:r.vkid}); } });
       saveDraftsBulk(drafts);
       // прокси уже подставлены в поля выше; refresh() здесь НЕ делаем — он перерисовал бы
       // таблицу и стёр только что вставленные креды (черновик успевает не всегда)
       if(pxItems.length) api("/api/profiles/set_proxy",{method:"POST",body:JSON.stringify({items:pxItems})}).then(r=>{
         // неверные подсвечиваем в самих полях — иначе они выглядят сохранёнными
-        (r.bad||[]).forEach(nm=>{ const pin=box.querySelector('.px[data-name="'+cssq(nm)+'"]'); if(pin) pin.style.color="var(--bad-text)"; });
+        (r.bad||[]).forEach(nm=>{ const pin=pxOf(nm); if(pin) pin.style.color="var(--bad-text)"; });
         if((r.bad||[]).length) toast("Прокси НЕ сохранён (неверный формат) у: "+r.bad.join(", "));
-        proxyNoticeModal(r); }).catch(err=>toast(err.message));
+        // смену уже подтвердили до записи — тут только те, у кого прокси не встал на профиль
+        if((r.profile_failed||[]).length) proxySaved({profile_failed:r.profile_failed, antik_down:r.antik_down});
+        }).catch(err=>toast(err.message));
       if(idItems.length) api("/api/vkid",{method:"POST",body:JSON.stringify({items:idItems})}).catch(err=>toast(err.message));
       close(); toast("Заполнено: кредов "+n+(pxItems.length?", прокси "+pxItems.length:"")
-        +(idItems.length?", ID "+idItems.length:"")); } });
+        +(idItems.length?", ID "+idItems.length:"")
+        +(pxErr?". Прокси не сохранены — не удалось их проверить ("+pxErr+"), вставьте их ещё раз":"")); } });
 }
 
 // Итог заявки — ОКНОМ, с действиями. Плашка снизу исчезала через секунды и звучала
@@ -1675,11 +1703,24 @@ function requestResultModal(r, retry){
 }
 // Предупреждения по прокси: смена уже стоящего (changes) и общий с другими аккаунтами
 // (shared). Общий прокси допустим — это не запрет, а «посмотри, у кого ещё такой».
-// ask=true — с выбором «Исправить / Всё верно» (перед отправкой заявки), иначе просто
-// «Понятно» (прокси уже сохранён). Возвращает Promise<boolean> — продолжать ли.
-function proxyNoticeModal(r, ask){
-  const changes=(r&&r.changes)||[], shared=(r&&r.shared)||[];
-  if(!changes.length&&!shared.length) return Promise.resolve(true);
+// opt.ask — с выбором «Исправить / Всё верно» (до записи: opt.ok — подпись кнопки,
+// opt.request — это отправка заявки), иначе просто «Понятно»: прокси уже сохранён, и
+// opt.undo() (если передан) возвращает прежний. opt=true — то же, что {ask,request}.
+// После записи r.profile_failed — у кого прокси в панели записан, а на профиль в антике
+// не встал; opt.retry() пробует поставить ещё раз. Возвращает Promise<boolean> — продолжать ли.
+function proxyNoticeModal(r, opt){
+  opt=opt===true?{ask:true,request:true,ok:"Всё верно, отправить"}:(opt||{});
+  const ask=!!opt.ask, past=!ask, undo=past&&opt.undo;
+  const changes=(r&&r.changes)||[], shared=(r&&r.shared)||[], failed=past?((r&&r.profile_failed)||[]):[];
+  if(!changes.length&&!shared.length&&!failed.length) return Promise.resolve(true);
+  const flt=failed.length?'<div class="rq-cap">'+(r.antik_down?"Антик не ответил":"На профиле в антике не сменился")+' <span class="mu">'+failed.length+'</span></div>'+
+    '<div class="rq-t">'+(r.antik_down
+      ?"Прокси записан только в панели: антик не ответил, поэтому на профили его не ставили — и неизвестно, у кого из них профиль есть."+
+        " Если есть, он пока ходит через тот прокси, что стоял на нём до этого: и вход в VK, и ручное открытие."
+      :"Прокси записан в панели, а на сам профиль не встал — антик отказал."+
+        " Пока так, профиль ходит через тот прокси, что стоял на нём до этого: и вход в VK, и ручное открытие.")+
+    " Пересоздание профиля возьмёт прокси из панели."+(opt.retry?" «Повторить» попробует поставить его ещё раз.":"")+'</div>'+
+    rqNames(failed):"";
   // Таблица вместо списка: у каждого аккаунта «было» и «станет» стоят в своих столбцах,
   // и глаз идёт по столбцу, а не разбирает строку. Прежний прокси приглушён, новый — в полную силу.
   const cell=(t,cls)=>'<div class="'+(cls||"")+'" title="'+esc(t)+'">'+esc(t)+'</div>';
@@ -1690,24 +1731,29 @@ function proxyNoticeModal(r, ask){
       (was?cell(was,"mono was"):'<div class="was">прежний</div>')+'<div class="ar">'+ic("arrow")+'</div>'+
       (c.same_host?'<div class="now"><span class="mono">'+esc(c.new)+'</span><span class="nt">новые логин и пароль</span></div>':cell(c.new,"mono now"))+'</div>'; }).join("");
   const same=changes.filter(c=>c.same_host).length, one=changes.length===1;
-  const chgText="У "+(one?"этого аккаунта":"этих аккаунтов")+" уже стоит "+
-    (same===changes.length?"тот же прокси с другими логином и паролем — заявка поставит новые."
-      :same?"другой прокси или другие логин и пароль к нему — заявка поставит новые."
-      :"другой прокси — заявка поставит новый.");
+  const end=past?[" — теперь стоят новые."," — теперь стоит новый."]
+    :opt.request?[" — заявка поставит новые."," — заявка поставит новый."]
+    :[" — они будут заменены новыми."," — он будет заменён новым."];
+  const chgText="У "+(one?"этого аккаунта":"этих аккаунтов")+(past?" стоял ":" уже стоит ")+
+    (same===changes.length?"тот же прокси с другими логином и паролем"+end[0]
+      :same?"другой прокси или другие логин и пароль к нему"+end[0]
+      :"другой прокси"+end[1]);
   const shr=shared.map(s=>'<div class="r">'+cell(s.name,"nm")+cell(s.proxy,"mono")+
     '<div class="wr shr-w">'+(s.with||[]).map(esc).join(", ")+'</div></div>').join("");
   return new Promise(resolve=>{
     const o=document.createElement("div"); o.className="over";
     o.innerHTML='<div class="modal" style="width:660px"><div style="padding:22px 24px;overflow-y:auto;min-height:0">'+
-      '<div style="font-size:17px;font-weight:600;margin-bottom:6px">Проверьте прокси</div>'+
-      (chg?'<div class="rq-cap">Прокси сменится <span class="mu">'+changes.length+'</span></div>'+
+      '<div style="font-size:17px;font-weight:600;margin-bottom:6px">Проверьте прокси</div>'+flt+
+      (chg?'<div class="rq-cap">'+(past?"Прокси сменился":"Прокси сменится")+' <span class="mu">'+changes.length+'</span></div>'+
         '<div class="rq-t">'+chgText+'</div>'+
-        '<div class="pxt chg"><div class="r h"><div>Аккаунт</div><div>Было</div><div></div><div>Станет</div></div>'+chg+'</div>':"")+
+        '<div class="pxt chg'+(past?" past":"")+'"><div class="r h"><div>Аккаунт</div><div>Было</div><div></div><div>'+(past?"Стало":"Станет")+'</div></div>'+chg+'</div>':"")+
       (shr?'<div class="rq-cap">Один прокси на несколько аккаунтов <span class="mu">'+shared.length+'</span></div>'+
         '<div class="rq-t">Так можно — проверьте, что это задумано, а не ошибка при вставке.</div>'+
         '<div class="pxt shr"><div class="r h"><div>Аккаунт</div><div>Прокси</div><div>Он же стоит у</div></div>'+shr+'</div>':"")+
       '</div><div style="flex:none;padding:14px 24px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap">'+
-      (ask?'<button class="btn" id="pnBack">Исправить</button><button class="btn pri" id="pnOk">Всё верно, отправить</button>':'<button class="btn pri" id="pnOk">Понятно</button>')+
+      (ask?'<button class="btn" id="pnBack">Исправить</button><button class="btn pri" id="pnOk">'+esc(opt.ok||"Всё верно")+'</button>'
+          :(undo&&chg?'<button class="btn" id="pnUndo">Вернуть прежний</button>':'')+
+            (flt&&opt.retry?'<button class="btn" id="pnRetry">Повторить</button>':'')+'<button class="btn pri" id="pnOk">Понятно</button>')+
       '</div></div>';
     const done=v=>{ document.removeEventListener("keydown",onKey); o.remove(); resolve(v); };
     const onKey=e=>{ if(e.key==="Escape") done(!ask); };
@@ -1716,7 +1762,32 @@ function proxyNoticeModal(r, ask){
     document.body.appendChild(o);
     o.querySelector("#pnOk").onclick=()=>done(true);
     const bk=o.querySelector("#pnBack"); if(bk) bk.onclick=()=>done(false);
+    const un=o.querySelector("#pnUndo"); if(un) un.onclick=()=>{ done(true); undo(); };
+    const rt=o.querySelector("#pnRetry"); if(rt) rt.onclick=()=>{ done(true); opt.retry(); };
   });
+}
+// После записи прокси: показать смену и тех, у кого он не встал на профиль, с «Повторить».
+// Повтор ставит на профиль то, что в базе СЕЙЧАС, и базу не трогает: пока окно было
+// открыто, прокси могли сменить ещё раз — старый из окна вернуть было бы ошибкой.
+function proxySaved(r, opt){
+  const f=r.profile_failed||[];
+  return proxyNoticeModal(r, Object.assign({}, opt, {retry:f.length?()=>proxyRetry(f):null}));
+}
+function proxyRetry(names){
+  return api("/api/profiles/reapply_proxy",{method:"POST",body:JSON.stringify({names})}).then(r=>{
+    const f=r.profile_failed||[], ok=r.applied||[], none=r.noproxy||[];
+    if(none.length) toast("В панели нет прокси у: "+none.join(", ")+" — ставить на профиль нечего");
+    if(f.length) return proxySaved({profile_failed:f, antik_down:r.antik_down});
+    if(ok.length) toast(ok.length===1?"Прокси на профиле в антике обновлён":"Прокси на профилях в антике обновлены: "+ok.length); })
+    .catch(err=>toast(err.message));
+}
+// Перед назначением прокси пачкой: у кого уже стоит другой и у кого окажется общий —
+// показать и спросить ДО записи (после неё прокси уже стоит на живом профиле в антике).
+// items — [{name, proxy, shown}]; shown — что панель показывала у аккаунта (прокси с
+// профиля, которого может не быть в базе). Возвращает true, если можно сохранять.
+async function confirmProxySave(items, ok){
+  const p=await api("/api/profiles/set_proxy/preview",{method:"POST",body:JSON.stringify({items})});
+  return proxyNoticeModal(p, {ask:true, ok});
 }
 // Список имён в окнах заявки: по одному в строке, длинное обрезается (целиком — в подсказке).
 function rqNames(a){ return '<div class="rq-names">'+a.map(n=>'<div title="'+esc(n)+'">'+esc(n)+'</div>').join("")+'</div>'; }
@@ -2218,10 +2289,17 @@ function openProxyPaste(names){
   if(!targets.length) return toast("Ничего не выбрано");
   pasteGrid({title:"Назначить прокси пачкой", okText:"Назначить", cols:["proxy"], names:targets, width:640,
     hint:"Щёлкните первую ячейку и вставьте список прокси — он разойдётся вниз, по строке на аккаунт.",
-    async apply(rows, close){ const items=rows.filter(r=>r.proxy).map(r=>({name:r.name,proxy:r.proxy}));
-      try{ const r=await api("/api/profiles/set_proxy",{method:"POST",body:JSON.stringify({items})});
+    async apply(rows, close){ const todo=rows.filter(r=>r.proxy);
+      // у кого прокси в базе нет — он может стоять на профиле в антике: дочитываем, чтобы
+      // смену было видно (карточку заявки, где это делается само, могли и не открывать)
+      const inDb=new Set(ACC.filter(a=>a.proxy).map(a=>a.name)), ask=todo.map(r=>r.name).filter(n=>!inDb.has(n)&&!PXCACHE[n]);
+      if(ask.length) try{ pxRemember((await api("/api/profiles/status",{method:"POST",body:JSON.stringify({names:ask})})).items); }catch(e){}
+      const items=todo.map(r=>({name:r.name,proxy:r.proxy,shown:PXCACHE[r.name]||""}));
+      try{ if(!await confirmProxySave(items,"Всё верно, назначить")) return;      // «Исправить» — назад в таблицу
+        const r=await api("/api/profiles/set_proxy",{method:"POST",body:JSON.stringify({items})});
         toast("Прокси назначен: "+(r.done||[]).length+((r.failed||[]).length?", не удалось: "+r.failed.length:"")
-          +((r.bad||[]).length?". Неверный формат у: "+r.bad.join(", "):"")); close(); ASEL.clear(); refresh(); proxyNoticeModal(r); }catch(e){ toast(e.message); } } });
+          +((r.bad||[]).length?". Неверный формат у: "+r.bad.join(", "):"")); close(); ASEL.clear(); refresh();
+        if((r.profile_failed||[]).length) proxySaved({profile_failed:r.profile_failed, antik_down:r.antik_down}); }catch(e){ toast(e.message); } } });
 }
 
 // --- ЭКРАН: Аккаунты ---------------------------------------------------------
@@ -2346,7 +2424,8 @@ function drawAcc(){
       toast("Папка по пачке: "+(r.filled||[]).length+((r.nofound||[]).length?", не найдено: "+r.nofound.length:"")+(mf.length?(" · в антике не перенесли: "+mf.slice(0,5).join(", ")+(mf.length>5?" и ещё "+(mf.length-5):"")):""), mf.length?9000:0); ASEL.clear(); refresh(); }catch(e){ toast(e.message); } };
   const proxyPack=async()=>{
     try{ const r=await api("/api/proxy_autofill",{method:"POST",body:JSON.stringify({names:[...ASEL]})});
-      toast("Прокси из пачки: "+(r.filled||[]).length+((r.nofound||[]).length?", не найдено: "+r.nofound.length:"")); ASEL.clear(); refresh(); }catch(e){ toast(e.message); } };
+      toast("Прокси из пачки: "+(r.filled||[]).length+((r.nofound||[]).length?", не найдено: "+r.nofound.length:"")); ASEL.clear(); refresh();
+      if((r.profile_failed||[]).length) proxySaved({profile_failed:r.profile_failed, antik_down:r.antik_down}); }catch(e){ toast(e.message); } };
   on("#aMore",b=>openMenu(b, [
     {label:"Папка по пачке", icon:"folder", title:"Подобрать папку по пачке — где лежат аккаунты с той же средней цифрой", onClick:folderPack},
     {label:"Прокси из пачки", icon:"globe", title:"Взять прокси у соседа по папке (та же вторая цифра)", onClick:proxyPack} ]));

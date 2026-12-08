@@ -429,6 +429,210 @@ def test_set_proxy_swap_is_not_reported_as_shared(client, monkeypatch):
     assert r.json()["shared"] == []
 
 
+def test_set_proxy_preview_reports_changes_and_writes_nothing(client, monkeypatch):
+    """Проверка до записи: у кого уже стоит другой прокси (было -> станет), общий и
+    неверный формат. В базу и в антик ничего не уходит."""
+    called = []
+    monkeypatch.setattr(undetectable, "resolve_profile_id", lambda *a, **k: called.append(a) or "1")
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        c.execute("INSERT INTO accounts(name, proxy) VALUES('a', '1.1.1.1:80:a:b')")
+        c.execute("INSERT INTO accounts(name, proxy) VALUES('b', '2.2.2.2:80:a:b')")
+        c.execute("INSERT INTO accounts(name, proxy) VALUES('c', '3.3.3.3:80:a:b')")
+        c.execute("INSERT INTO accounts(name) VALUES('d')")
+    r = client.post("/api/profiles/set_proxy/preview", json={"items": [
+        {"name": "a", "proxy": "9.9.9.9:80:u:p"},          # другой адрес
+        {"name": "b", "proxy": "2.2.2.2:80:a:zzz"},        # тот же адрес, другой пароль
+        {"name": "c", "proxy": "3.3.3.3:80:a:b"},          # тот же — не смена
+        {"name": "d", "proxy": "2.2.2.2:80:a:b"},          # прежнего не было; общий с b
+        {"name": "e", "proxy": "10:30"}]}, headers=_hdr({"id": 777}))
+    assert r.status_code == 200
+    body = r.json()
+    assert body["bad"] == ["e"]
+    assert body["changes"] == [
+        {"name": "a", "old": "1.1.1.1:80", "new": "9.9.9.9:80", "same_host": False},
+        {"name": "b", "old": "2.2.2.2:80", "new": "2.2.2.2:80", "same_host": True}]
+    assert {"name": "d", "proxy": "2.2.2.2:80", "with": ["b"]} in body["shared"]
+    assert not called
+    with db.connect() as c:
+        assert db.get_account(c, "a")["proxy"] == "1.1.1.1:80:a:b"
+        assert not db.get_account(c, "d")["proxy"]
+
+
+def test_set_proxy_preview_uses_shown_when_db_is_empty(client):
+    """Прокси стоит только на профиле в антике (в базе пусто): панель присылает то, что
+    показывала в поле, и смену видно. Если в базе прокси есть — верим базе, не клиенту.
+    Мусор в shown не принимаем."""
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        c.execute("INSERT INTO accounts(name) VALUES('a')")
+        c.execute("INSERT INTO accounts(name, proxy) VALUES('b', '2.2.2.2:80:a:b')")
+        c.execute("INSERT INTO accounts(name) VALUES('c')")
+        c.execute("INSERT INTO accounts(name) VALUES('d')")
+    body = client.post("/api/profiles/set_proxy/preview", json={"items": [
+        {"name": "a", "proxy": "9.9.9.9:80:u:p", "shown": "u:p@1.1.1.1:80"},
+        {"name": "b", "proxy": "9.9.9.8:80:u:p", "shown": "7.7.7.7:80:x:y"},
+        {"name": "c", "proxy": "9.9.9.7:80:u:p", "shown": "9.9.9.7:80:u:p"},
+        {"name": "d", "proxy": "9.9.9.6:80:u:p", "shown": "не прокси"}]},
+        headers=_hdr({"id": 777})).json()
+    assert body["changes"] == [
+        {"name": "a", "old": "1.1.1.1:80", "new": "9.9.9.9:80", "same_host": False},
+        {"name": "b", "old": "2.2.2.2:80", "new": "9.9.9.8:80", "same_host": False}]
+
+
+def test_set_proxy_returns_changes_with_prev_for_undo(client, monkeypatch):
+    """Запись возвращает, что стояло до неё: панель показывает «было -> стало» и по
+    кнопке возвращает прежний прокси целиком (prev)."""
+    monkeypatch.setattr(undetectable, "resolve_profile_id",
+                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no api")))
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        c.execute("INSERT INTO accounts(name, proxy) VALUES('a', '1.1.1.1:80:a:b')")
+        c.execute("INSERT INTO accounts(name) VALUES('b')")
+    h = _hdr({"id": 777})
+    body = client.post("/api/profiles/set_proxy", json={"items": [
+        {"name": "a", "proxy": "9.9.9.9:80:u:p"}, {"name": "b", "proxy": "8.8.8.8:80:u:p"}]},
+        headers=h).json()
+    assert body["done"] == ["a", "b"]
+    assert body["changes"] == [{"name": "a", "old": "1.1.1.1:80", "new": "9.9.9.9:80",
+                                "same_host": False, "prev": "1.1.1.1:80:a:b", "guess": False}]
+    back = client.post("/api/profiles/set_proxy", json={"items": [
+        {"name": "a", "proxy": body["changes"][0]["prev"]}]}, headers=h).json()
+    assert back["done"] == ["a"]
+    with db.connect() as c:
+        assert db.get_account(c, "a")["proxy"] == "1.1.1.1:80:a:b"
+
+
+def test_set_proxy_undo_keeps_guess_flag_and_plain_format(client, monkeypatch):
+    """Прежний прокси был догадкой из пачки и записан как login:pass@host:port: prev
+    приходит в виде, который принимает назначение, а возврат сохраняет пометку «проверьте»."""
+    monkeypatch.setattr(undetectable, "resolve_profile_id",
+                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no api")))
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        c.execute("INSERT INTO accounts(name, proxy, proxy_guess) VALUES('a', 'u:p@1.1.1.1:80', 1)")
+    h = _hdr({"id": 777})
+    ch = client.post("/api/profiles/set_proxy", json={"items": [
+        {"name": "a", "proxy": "9.9.9.9:80:x:y"}]}, headers=h).json()["changes"][0]
+    assert ch["prev"] == "1.1.1.1:80:u:p" and ch["guess"] is True
+    with db.connect() as c:
+        assert db.get_account(c, "a")["proxy_guess"] == 0          # ручная правка — подтверждён
+    client.post("/api/profiles/set_proxy", json={"items": [
+        {"name": "a", "proxy": ch["prev"], "guess": ch["guess"]}]}, headers=h)
+    with db.connect() as c:
+        acc = db.get_account(c, "a")
+        assert acc["proxy"] == "1.1.1.1:80:u:p" and acc["proxy_guess"] == 1
+
+
+def test_set_proxy_repeated_name_counts_the_row_that_is_written(client, monkeypatch):
+    """Имя дважды в одной пачке: пишется последняя строка, по ней и считаем смену."""
+    monkeypatch.setattr(undetectable, "resolve_profile_id",
+                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no api")))
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        c.execute("INSERT INTO accounts(name, proxy) VALUES('a', '1.1.1.1:80:a:b')")
+    body = client.post("/api/profiles/set_proxy", json={"items": [
+        {"name": "a", "proxy": "9.9.9.9:80:u:p"}, {"name": "a", "proxy": "1.1.1.1:80:a:b"}]},
+        headers=_hdr({"id": 777})).json()
+    assert body["done"] == ["a"] and body["changes"] == [] and body["shared"] == []
+    with db.connect() as c:
+        assert db.get_account(c, "a")["proxy"] == "1.1.1.1:80:a:b"
+
+
+def test_set_proxy_reports_profiles_where_proxy_did_not_apply(client, monkeypatch):
+    """Прокси в базе записан всегда; на профиль в антике — у кого вышло. Не вышло —
+    отдаём имя (раньше молча глотали). Профиля нет — не ошибка: прокси возьмёт создание."""
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: [
+        {"id": "P1", "name": "a"}, {"id": "P2", "name": "b"}])
+    applied = []
+
+    def upd(pid, cfg):
+        if pid == "P2":
+            raise undetectable.UndetectableError("отказ")
+        applied.append((pid, cfg["proxy"]))
+        return {}
+    monkeypatch.setattr(undetectable, "update_profile", upd)
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        for n in ("a", "b", "c"):
+            c.execute("INSERT INTO accounts(name) VALUES(?)", (n,))
+    body = client.post("/api/profiles/set_proxy", json={"items": [
+        {"name": n, "proxy": "9.9.9.9:80:u:p"} for n in ("a", "b", "c")]},
+        headers=_hdr({"id": 777})).json()
+    assert body["done"] == ["a", "b", "c"]
+    assert body["profile_failed"] == ["b"] and body["antik_down"] is False
+    assert [p for p, _ in applied] == ["P1"]
+    with db.connect() as c:
+        assert all(db.get_account(c, n)["proxy"] == "9.9.9.9:80:u:p" for n in ("a", "b", "c"))
+
+
+def test_set_proxy_antik_down_marks_all_as_not_applied(client):
+    """Антик не ответил на /list (в тестах он всегда недоступен) — не знаем, у кого есть
+    профиль, поэтому «не встал» у всех; в базу записано."""
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        c.execute("INSERT INTO accounts(name) VALUES('a')")
+    body = client.post("/api/profiles/set_proxy", json={"items": [
+        {"name": "a", "proxy": "9.9.9.9:80:u:p"}]}, headers=_hdr({"id": 777})).json()
+    assert body["profile_failed"] == ["a"] and body["antik_down"] is True
+    with db.connect() as c:
+        assert db.get_account(c, "a")["proxy"] == "9.9.9.9:80:u:p"
+
+
+def test_proxy_autofill_reports_failed_profiles_and_normalizes(client, monkeypatch):
+    """Прокси из пачки (у соседа записан как login:pass@host) встаёт на профиль в виде
+    host:port:login:pass; не встал — имя в profile_failed."""
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: [
+        {"id": "P1", "name": "1.2.3 Б"}, {"id": "P2", "name": "1.2.4 В"}])
+    sent = []
+
+    def upd(pid, cfg):
+        if pid == "P2":
+            raise undetectable.UndetectableError("x")
+        sent.append(cfg["proxy"])
+        return {}
+    monkeypatch.setattr(undetectable, "update_profile", upd)
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        c.execute("INSERT INTO accounts(name, proxy) VALUES('1.1.3 А', 'a:b@1.1.1.1:80')")
+        c.execute("INSERT INTO accounts(name, proxy) VALUES('1.1.4 Г', '2.2.2.2:80:a:b')")
+        c.execute("INSERT INTO accounts(name) VALUES('1.2.3 Б')")
+        c.execute("INSERT INTO accounts(name) VALUES('1.2.4 В')")
+    body = client.post("/api/proxy_autofill", json={"names": ["1.2.3 Б", "1.2.4 В"]},
+                       headers=_hdr({"id": 777})).json()
+    assert body["filled"] == ["1.2.3 Б", "1.2.4 В"] and body["profile_failed"] == ["1.2.4 В"]
+    assert sent == ["http://1.1.1.1:80:a:b"]
+
+
+def test_reapply_proxy_uses_current_db_value_and_never_writes(client, monkeypatch):
+    """«Повторить» ставит на профиль то, что в базе сейчас (его могли сменить, пока окно
+    было открыто), и базу не трогает: пометка «догадка» остаётся."""
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: [{"id": "P1", "name": "a"}])
+    sent = []
+    monkeypatch.setattr(undetectable, "update_profile", lambda pid, cfg: sent.append((pid, cfg["proxy"])) or {})
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        c.execute("INSERT INTO accounts(name, proxy, proxy_guess) VALUES('a', '3.3.3.3:80:u:p', 1)")
+        c.execute("INSERT INTO accounts(name) VALUES('b')")
+    body = client.post("/api/profiles/reapply_proxy", json={"names": ["a", "b"]},
+                       headers=_hdr({"id": 777})).json()
+    assert body == {"applied": ["a"], "noproxy": ["b"], "profile_failed": [], "antik_down": False}
+    assert sent == [("P1", "http://3.3.3.3:80:u:p")]
+    with db.connect() as c:
+        acc = db.get_account(c, "a")
+        assert acc["proxy"] == "3.3.3.3:80:u:p" and acc["proxy_guess"] == 1
+
+
+def test_set_proxy_preview_is_staff_only(client):
+    with db.connect() as c:
+        db.set_role(c, "555", "user")
+    r = client.post("/api/profiles/set_proxy/preview",
+                    json={"items": [{"name": "a", "proxy": "9.9.9.9:80:u:p"}]}, headers=_hdr({"id": 555}))
+    assert r.status_code == 403
+    r = client.post("/api/profiles/reapply_proxy", json={"names": ["a"]}, headers=_hdr({"id": 555}))
+    assert r.status_code == 403
+
+
 def test_request_preview_marks_same_host_change(client):
     with db.connect() as c:
         db.set_role(c, "777", "issuer")

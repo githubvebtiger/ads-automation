@@ -174,6 +174,8 @@ class FolderBody(BaseModel):
 class ProxyItem(BaseModel):
     name: str
     proxy: str                      # host:port:login:pass
+    shown: str = ""                 # что панель показывала у аккаунта до правки (прокси с профиля)
+    guess: bool = False             # «Вернуть прежний»: прокси был догадкой из пачки — ею и остаётся
 
 
 class ProxyBody(BaseModel):
@@ -564,6 +566,29 @@ def _proxy_shared(conn, pairs, viewer=None) -> list[dict]:
     return out
 
 
+def _proxy_changes(olds: dict, pairs, show_old: bool = True) -> list[dict]:
+    """У кого из pairs [(имя, прокси)] уже стоит ДРУГОЙ прокси: было → станет.
+    olds — {имя: прежний прокси}. same_host — ip:порт тот же, меняются только логин и
+    пароль. show_old=False — прежний адрес не отдаём (сотруднику: прокси — данные штата)."""
+    out = []
+    for name, proxy in pairs:
+        old = (olds.get(name) or "").strip()
+        if old and not _same_proxy(old, proxy):
+            out.append({"name": name, "old": _proxy_key(old) if show_old else "",
+                        "new": _proxy_key(proxy),
+                        "same_host": _proxy_key(old) == _proxy_key(proxy)})
+    return out
+
+
+def _proxy_plain(proxy) -> str:
+    """Прокси в виде host:port[:login:pass] — в каком его принимает назначение. В базе
+    и на профиле встречаются записи login:pass@host:port и со схемой; не привёлся —
+    отдаём как есть."""
+    creds = _proxy_creds(proxy)
+    plain = _proxy_key(proxy) + (":" + ":".join(creds) if creds else "")
+    return plain if _valid_proxy(plain) else (proxy or "").strip()
+
+
 def _proxy_creds(proxy) -> list:
     """Логин и пароль прокси — в любом из форматов, что понимает _proxy_key."""
     p = (proxy or "").strip().split("://")[-1]
@@ -694,13 +719,8 @@ def api_request_preview(body: RequestBody, u: dict = Depends(require("admin", "i
                 folder = (acc.get("folder") or "").strip() or live_folders.get(name, "")
                 return not owner or owner == chat or _folder_is_mine(folder, nick)
             pairs = [(n, p) for n, p in pairs if _mine(n)]
-        changes = []
-        for name, proxy in pairs:
-            old = (accs[name].get("proxy") or "").strip()
-            if old and not _same_proxy(old, proxy):
-                changes.append({"name": name, "old": _proxy_key(old) if staff else "",
-                                "new": _proxy_key(proxy),
-                                "same_host": _proxy_key(old) == _proxy_key(proxy)})
+        changes = _proxy_changes({n: accs[n].get("proxy") for n, _ in pairs}, pairs,
+                                 show_old=staff)
         shared = _proxy_shared(conn, pairs, None if staff else (chat, nick))
     return {"bad": bad, "wrong": wrong, "fixed": fixed if wrong else "",
             "changes": changes, "shared": shared}
@@ -1617,13 +1637,51 @@ def _move_to_folder(names, group: str, reasons: dict | None = None,
                                       allow_unlock=allow_unlock)
 
 
-def _set_profile_proxy_quietly(name: str, proxy: str, ptype: str) -> None:
-    """Применяет прокси к живому профилю. Тоже только вне транзакции (см. выше)."""
+def _apply_profile_proxies(pairs, ptype: str) -> tuple[list[str], bool]:
+    """Ставит прокси [(имя, прокси)] на живые профили в антике. Только вне транзакции
+    (см. выше). Раньше ошибку глотали молча, и панель писала «сохранён», хотя профиль
+    ходил через прежний прокси, — теперь отдаём, у кого не вышло.
+    Возвращает (имена, у кого прокси на профиль не встал; антик не ответил на /list).
+    Профиля нет — это не ошибка: прокси из базы возьмёт создание профиля. Не ответил
+    /list — не знаем, есть ли профиль, поэтому считаем «не встал» у всех."""
+    if not pairs:
+        return [], False
     try:
-        pid = undetectable.resolve_profile_id(name)
-        undetectable.update_profile(pid, {"proxy": f"{ptype}://{proxy}"})
+        find = _index_profiles(undetectable.list_profiles())      # один /list на всю пачку
     except Exception:
-        pass
+        return [n for n, _ in pairs], True
+    failed = []
+    for name, proxy in pairs:
+        p = find(name)
+        if not p:
+            continue
+        plain = _proxy_plain(proxy)            # в базе бывают login:pass@host и со схемой
+        if not _valid_proxy(plain):            # не ставим мусор вида http://http://…
+            failed.append(name)
+            continue
+        try:
+            undetectable.update_profile(str(p.get("id")), {"proxy": f"{ptype}://{plain}"})
+        except Exception:
+            failed.append(name)
+    return failed, False
+
+
+@app.post("/api/profiles/reapply_proxy")
+def api_reapply_proxy(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
+    """«Повторить»: ставит на живой профиль тот прокси, что СЕЙЧАС записан в базе. Базу
+    не трогает — иначе повтор из окна, открытого давно, вернул бы прокси, который с тех
+    пор успели сменить. noproxy — в базе прокси нет, ставить нечего."""
+    ptype = os.environ.get("VK_PROXY_TYPE", "http")
+    pairs, noproxy = [], []
+    with db.connect() as conn:
+        for n in dict.fromkeys((x or "").strip() for x in body.names):
+            if not n:
+                continue
+            p = ((db.get_account(conn, n) or {}).get("proxy") or "").strip()
+            (pairs.append((n, p)) if p else noproxy.append(n))
+    profile_failed, antik_down = _apply_profile_proxies(pairs, ptype)
+    return {"applied": [n for n, _ in pairs if n not in profile_failed], "noproxy": noproxy,
+            "profile_failed": profile_failed, "antik_down": antik_down}
 
 
 def _pack_key(name: str):
@@ -1733,21 +1791,46 @@ def api_proxy_autofill(body: NamesBody, u: dict = Depends(require("admin", "issu
             db.log_event(conn, n, "proxy", "прокси из пачки (другой A.C) — проверить")
             filled.append(n)
             to_apply.append((n, src))
-    for n, src in to_apply:                                # сеть — после коммита
-        _set_profile_proxy_quietly(n, src, ptype)
-    return {"filled": filled, "nofound": nofound}
+    profile_failed, antik_down = _apply_profile_proxies(to_apply, ptype)   # сеть — после коммита
+    return {"filled": filled, "nofound": nofound,
+            "profile_failed": profile_failed, "antik_down": antik_down}
 
 
 @app.post("/api/profiles/set_proxy")
 def api_set_proxy(body: ProxyBody, u: dict = Depends(require("admin", "issuer"))):
     """Назначает прокси профилям пачкой: применяет к профилю Undetectable И пишет в
     БД (применится и при пересоздании). Если профиль не нашли — прокси всё равно
-    сохраняем в БД. proxy — строка host:port:login:pass."""
+    сохраняем в БД. proxy — строка host:port:login:pass. profile_failed — у кого
+    профиль есть, а прокси на него не встал (в БД записан); antik_down — антик не
+    ответил, и на профили не ставили вовсе."""
     ptype = os.environ.get("VK_PROXY_TYPE", "http")
-    # Прокси в неверном формате не сохраняем (bad), остальные — да: здесь прокси
-    # назначают построчно, и одна опечатка не должна терять всю вставленную пачку.
+    bad, failed, good = _split_proxy_items(body.items)
+    done, to_apply = [], []
+    with db.connect() as conn:
+        shared = _proxy_shared(conn, good)
+        olds, guessed = _old_proxies(conn, body.items, good)    # до записи: что стояло
+        changes = _proxy_changes(olds, good)
+        for c in changes:                                   # целиком — чтобы панель могла вернуть
+            c["prev"] = _proxy_plain(olds[c["name"]])
+            c["guess"] = c["name"] in guessed
+        keep_guess = {(it.name or "").strip() for it in body.items if it.guess}
+        for name, proxy in good:
+            db.set_proxy(conn, name, proxy, guess=name in keep_guess)   # в БД — всегда
+            db.log_event(conn, name, "proxy", "назначен прокси")
+            done.append(name)
+            to_apply.append((name, proxy))
+    # и к живому профилю — без транзакции; у кого не встал, панель скажет и даст повторить
+    profile_failed, antik_down = _apply_profile_proxies(to_apply, ptype)
+    return {"done": done, "failed": failed, "bad": bad, "shared": shared, "changes": changes,
+            "profile_failed": profile_failed, "antik_down": antik_down}
+
+
+def _split_proxy_items(items):
+    """Строки назначения прокси → (bad, failed, good). Прокси в неверном формате не
+    сохраняем (bad), остальные — да: здесь прокси назначают построчно, и одна опечатка
+    не должна терять всю вставленную пачку. failed — нет имени или прокси."""
     bad, failed, good = [], [], []
-    for it in body.items:
+    for it in items:
         n, p = (it.name or "").strip(), (it.proxy or "").strip()
         if p and not _valid_proxy(p):
             bad.append(n or "(без имени)")
@@ -1755,17 +1838,40 @@ def api_set_proxy(body: ProxyBody, u: dict = Depends(require("admin", "issuer"))
             failed.append(n or "(без имени)")
         else:
             good.append((n, p))
-    done, to_apply = [], []
+    # имя повторилось — запишется последняя строка; по ней же считаем «было → станет»
+    return bad, failed, list(dict(good).items())
+
+
+def _old_proxies(conn, items, good):
+    """Прежний прокси каждого аккаунта из good: из БД, а если там пусто — тот, что
+    панель показывала в поле (shown: прокси с профиля в антике, в БД его может не быть).
+    shown приходит от клиента, поэтому берём его, только если в нём читается ip:порт.
+    Возвращает ({имя: прокси}, имена, чей прокси в БД — догадка из пачки)."""
+    shown = {}
+    for it in items:
+        s = (it.shown or "").strip()
+        if s and len(s) <= 300 and re.fullmatch(r"[\w.-]+:\d{1,5}", _proxy_key(s)):
+            shown.setdefault((it.name or "").strip(), s)
+    olds, guessed = {}, set()
+    for name, _ in good:
+        acc = db.get_account(conn, name) or {}
+        old = (acc.get("proxy") or "").strip()
+        if old and acc.get("proxy_guess"):
+            guessed.add(name)
+        olds[name] = old or shown.get(name, "")
+    return olds, guessed
+
+
+@app.post("/api/profiles/set_proxy/preview")
+def api_set_proxy_preview(body: ProxyBody, u: dict = Depends(require("admin", "issuer"))):
+    """Проверка назначения прокси ДО записи, ничего не пишет и антик не трогает:
+    bad — неверный формат; changes — у аккаунта уже стоит другой прокси (было → станет);
+    shared — такой прокси уже стоит у других аккаунтов."""
+    bad, _failed, good = _split_proxy_items(body.items)
     with db.connect() as conn:
-        shared = _proxy_shared(conn, good)
-        for name, proxy in good:
-            db.set_proxy(conn, name, proxy)                 # в БД — всегда
-            db.log_event(conn, name, "proxy", "назначен прокси")
-            done.append(name)
-            to_apply.append((name, proxy))
-    for name, proxy in to_apply:                            # и к живому профилю — без транзакции
-        _set_profile_proxy_quietly(name, proxy, ptype)
-    return {"done": done, "failed": failed, "bad": bad, "shared": shared}
+        olds, _guessed = _old_proxies(conn, body.items, good)
+        return {"bad": bad, "changes": _proxy_changes(olds, good),
+                "shared": _proxy_shared(conn, good)}
 
 
 @app.post("/api/handoff")
