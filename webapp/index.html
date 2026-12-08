@@ -280,6 +280,33 @@ a.fo:hover{color:var(--ink)}
 .rq-t{font-size:14px;color:var(--muted);line-height:1.55;margin-top:6px;text-wrap:pretty}
 .rq-t b{font-weight:500;color:var(--text)}
 .rq-names{margin:8px 0 4px;padding:6px 0;max-height:30vh;overflow-y:auto;background:var(--soft);border:1px solid var(--line);border-radius:8px}
+.pxt{margin:10px 0 4px;border:1px solid var(--line);border-radius:10px;max-height:38vh;overflow-y:auto}
+.pxt .r{display:grid;gap:12px;align-items:center;padding:7px 12px;font-size:14px;line-height:20px;border-bottom:1px solid var(--line2)}
+.pxt.chg .r{grid-template-columns:minmax(0,1fr) 172px 14px 172px}
+.pxt.shr .r{grid-template-columns:minmax(0,1fr) 172px minmax(0,1.1fr);align-items:start}
+.pxt .r:last-child{border-bottom:0}
+.pxt .r.h{position:sticky;top:0;z-index:1;background:var(--soft);font-weight:500;color:var(--muted);border-bottom-color:var(--line);border-radius:10px 10px 0 0}
+.pxt .r>div{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pxt .r>.wr,.pxt .r>.mono,.pxt .r>.now{white-space:normal;overflow-wrap:anywhere}
+.pxt .shr-w{color:var(--sub)}
+.pxt .nt{display:block;font-weight:400;color:var(--sub)}
+@media (max-width:640px){
+  /* На телефоне два адреса в ряд не помещаются: строка складывается в столбик с подписями слева. */
+  .pxt.chg .r,.pxt.shr .r{grid-template-columns:minmax(0,1fr);gap:2px}
+  .pxt .r.h,.pxt .r>.ar{display:none}
+  .pxt .r>.nm{font-weight:500}
+  .pxt .r>.was,.pxt .r>.now,.pxt.shr .r>.mono,.pxt .r>.shr-w{position:relative;padding-left:66px}
+  .pxt .r>.was::before,.pxt .r>.now::before,.pxt.shr .r>.mono::before,.pxt .r>.shr-w::before{
+    position:absolute;left:0;top:0;font:400 14px/20px var(--font);color:var(--muted)}
+  .pxt .r>.was::before{content:"Было"}
+  .pxt .r>.now::before{content:"Станет"}
+  .pxt.shr .r>.mono::before{content:"Прокси"}
+  .pxt .r>.shr-w::before{content:"Ещё у"}
+}
+.pxt .was{color:var(--muted)}
+.pxt .now{font-weight:500}
+.pxt .ar{display:flex;color:var(--idle)}
+.pxt .ar svg{width:14px;height:14px}
 .rq-names div{padding:3px 12px;font-size:14px;line-height:22px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tgp-r{display:flex;align-items:center;gap:8px;min-height:40px;font-size:14px}
 .tgp-r .n{flex:1;min-width:0}
@@ -533,6 +560,7 @@ const I={
  cookie:'<path d="M12 2a10 10 0 1 0 10 10 4 4 0 0 1-5-5 4 4 0 0 1-5-5"/><path d="M8.5 8.5v.01"/><path d="M16 15.5v.01"/><path d="M12 12v.01"/><path d="M11 17v.01"/><path d="M7 14v.01"/>',
  pause:'<rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/>',
  more:'<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
+ arrow:'<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
  timer:'<line x1="10" x2="14" y1="2" y2="2"/><line x1="12" x2="15" y1="14" y2="11"/><circle cx="12" cy="14" r="8"/>',
  monitor:'<rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/>'
 };
@@ -1512,16 +1540,32 @@ function requestResultModal(r, retry){
 function proxyNoticeModal(r, ask){
   const changes=(r&&r.changes)||[], shared=(r&&r.shared)||[];
   if(!changes.length&&!shared.length) return Promise.resolve(true);
-  const box=a=>'<div class="mono" style="margin:8px 0 12px;padding:10px 12px;background:var(--soft);border:1px solid var(--line);border-radius:8px;font-size:13px;line-height:1.7">'+a.join("<br>")+'</div>';
-  const chg=changes.map(c=>esc(c.name)+": "+(c.same_host?"тот же "+esc(c.new)+", другой логин/пароль"
-    :(c.old?esc(c.old)+" → ":"заменится на ")+esc(c.new)));
-  const shr=shared.map(s=>esc(s.name)+" ("+esc(s.proxy)+"): "+(s.with||[]).map(esc).join(", "));
+  // Таблица вместо списка: у каждого аккаунта «было» и «станет» стоят в своих столбцах,
+  // и глаз идёт по столбцу, а не разбирает строку. Прежний прокси приглушён, новый — в полную силу.
+  const cell=(t,cls)=>'<div class="'+(cls||"")+'" title="'+esc(t)+'">'+esc(t)+'</div>';
+  // Сотруднику прежний прокси не отдают (old пуст). Если меняются только логин и пароль,
+  // адрес тот же, что он сам вписал, — его и показываем, иначе в строке не было бы ни одного адреса.
+  const chg=changes.map(c=>{ const was=c.old||(c.same_host?c.new:"");
+    return '<div class="r">'+cell(c.name,"nm")+
+      (was?cell(was,"mono was"):'<div class="was">прежний</div>')+'<div class="ar">'+ic("arrow")+'</div>'+
+      (c.same_host?'<div class="now"><span class="mono">'+esc(c.new)+'</span><span class="nt">новые логин и пароль</span></div>':cell(c.new,"mono now"))+'</div>'; }).join("");
+  const same=changes.filter(c=>c.same_host).length, one=changes.length===1;
+  const chgText="У "+(one?"этого аккаунта":"этих аккаунтов")+" уже стоит "+
+    (same===changes.length?"тот же прокси с другими логином и паролем — заявка поставит новые."
+      :same?"другой прокси или другие логин и пароль к нему — заявка поставит новые."
+      :"другой прокси — заявка поставит новый.");
+  const shr=shared.map(s=>'<div class="r">'+cell(s.name,"nm")+cell(s.proxy,"mono")+
+    '<div class="wr shr-w">'+(s.with||[]).map(esc).join(", ")+'</div></div>').join("");
   return new Promise(resolve=>{
     const o=document.createElement("div"); o.className="over";
-    o.innerHTML='<div class="modal" style="width:540px"><div style="padding:22px 24px;overflow-y:auto;min-height:0">'+
+    o.innerHTML='<div class="modal" style="width:660px"><div style="padding:22px 24px;overflow-y:auto;min-height:0">'+
       '<div style="font-size:17px;font-weight:600;margin-bottom:6px">Проверьте прокси</div>'+
-      (chg.length?'<div style="font-size:14px;font-weight:500;margin-top:10px">Прокси сменится ('+chg.length+'):</div>'+box(chg):"")+
-      (shr.length?'<div style="font-size:14px;font-weight:500;margin-top:10px">Такой же прокси уже стоит ('+shr.length+'):</div>'+box(shr):"")+
+      (chg?'<div class="rq-cap">Прокси сменится <span class="mu">'+changes.length+'</span></div>'+
+        '<div class="rq-t">'+chgText+'</div>'+
+        '<div class="pxt chg"><div class="r h"><div>Аккаунт</div><div>Было</div><div></div><div>Станет</div></div>'+chg+'</div>':"")+
+      (shr?'<div class="rq-cap">Один прокси на несколько аккаунтов <span class="mu">'+shared.length+'</span></div>'+
+        '<div class="rq-t">Так можно — проверьте, что это задумано, а не ошибка при вставке.</div>'+
+        '<div class="pxt shr"><div class="r h"><div>Аккаунт</div><div>Прокси</div><div>Он же стоит у</div></div>'+shr+'</div>':"")+
       '</div><div style="flex:none;padding:14px 24px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap">'+
       (ask?'<button class="btn" id="pnBack">Исправить</button><button class="btn pri" id="pnOk">Всё верно, отправить</button>':'<button class="btn pri" id="pnOk">Понятно</button>')+
       '</div></div>';
