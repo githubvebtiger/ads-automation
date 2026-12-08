@@ -374,20 +374,100 @@ def _norm_reason(reason: str) -> str | None:
     return None
 
 
-def _split_name_proxy(line: str):
-    """Строка заявки «имя_профиля [прокси]». Прокси — последний пробельный токен,
-    если содержит ':' (host:port[:login:pass]); остальное — имя (в имени бывают
-    пробелы). Возвращает (имя, прокси)."""
-    line = (line or "").strip()
-    if not line:
-        return "", ""
-    toks = line.split()
-    if len(toks) >= 2 and ":" in toks[-1]:
-        return " ".join(toks[:-1]).strip(), toks[-1].strip()
-    return line, ""
-
-
+# Невидимые символы, которые приезжают при копировании из таблиц и мессенджеров
+# (нулевой ширины, метки направления письма). Один такой в конце строки делал
+# последним «словом» не прокси, и вся строка — вместе с тем, что стояло после имени, —
+# уходила в имя профиля. Меняем на пробел, а не выбрасываем: слова не должны слипаться.
+_INVISIBLE = dict.fromkeys(
+    [0x00AD, 0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0x2060, 0xFEFF,
+     *range(0x202A, 0x202F), *range(0x2066, 0x206A)], " ")
 _PROXY_HOST = re.compile(r"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$")
+_INNER_COLON = re.compile(r"[^:]:[^:]")              # «что-то:что-то», а не «слово:» и не «:»
+_IP_LIKE = re.compile(r"^[0-9]+(\.[0-9]+)+$")
+# что не так со строкой заявки — словами, для окна «Заявка не отправлена»
+REQUEST_LINE_PROBLEMS = {
+    "creds": "после имени логин и пароль, а не прокси",
+    "proxy": "прокси записан неверно",
+    "unclear": "непонятно, где кончается имя",
+    "noname": "нет имени профиля",
+}
+
+
+def _proxy_like(token: str) -> bool:
+    """Похоже на прокси (пусть и записанный неверно), а не на логин с паролем: есть
+    схема, либо первое поле — IP, либо хост с точкой (или localhost) и числовой порт."""
+    if "://" in token:
+        return True
+    for side in token.rsplit("@", 1):                   # логин:пароль@хост:порт и наоборот
+        parts = side.split(":")
+        host, port = parts[0], parts[1] if len(parts) > 1 else ""
+        if _IP_LIKE.match(host):
+            return True
+        if (host == "localhost" or _PROXY_HOST.match(host)) and port.isdigit():
+            return True
+    return False
+
+
+def _parse_request_line(line: str):
+    """Строка заявки «имя_профиля [прокси]» → (имя, прокси, что не так, исправленная
+    строка).
+
+    Имя — слова до первого, в котором есть «:» (в имени бывают пробелы, двоеточий не
+    бывает). После имени допустим ровно один прокси в верном формате. Иначе — «что не
+    так», ключ REQUEST_LINE_PROBLEMS:
+      creds   — после имени логин:пароль (с прокси или без); раньше такой хвост либо
+                отклонялся как «прокси в неверном формате», либо молча становился частью
+                имени, и в списке аккаунтов появлялось имя с паролем внутри;
+      proxy   — прокси есть, но записан неверно (поля, порт, схема, пробел внутри);
+      unclear — двоеточие стоит отдельно от слов («логин : пароль», «Иван: …»): где
+                кончается имя, наверняка не сказать, и имя в ответ не отдаём — в нём
+                может оказаться логин;
+      noname  — строка начинается не с имени.
+    Исправленная строка есть только у creds: имя и прокси, если он там один, верный и
+    стоит последним. Остальное человек правит сам — угадывать за него нельзя."""
+    line = (line or "").translate(_INVISIBLE).strip()
+    if not line:
+        return "", "", "", ""
+    toks = line.split()
+    cut = next((i for i, t in enumerate(toks) if ":" in t), len(toks))
+    name, extra = " ".join(toks[:cut]), toks[cut:]
+    if not extra:
+        return name, "", "", name
+    if len(extra) == 1 and _valid_proxy(extra[0]) and name:
+        return name, extra[0], "", name + " " + extra[0]
+    if not _INNER_COLON.search(extra[0]):
+        return "", "", "unclear", ""
+    if not name:
+        return "", "", "noname", ""
+    rest = [t for t in extra if t.strip(":")]           # одиночные «:» — пустые поля
+    like = [t for t in rest if _proxy_like(t)]
+    if like and (len(like) == len(rest) or rest[0] in like):
+        return name, "", "proxy", ""                    # один неверный, два, через пробел
+    keep = like[0] if len(like) == 1 and like[0] == rest[-1] and _valid_proxy(like[0]) else ""
+    return name, "", "creds", (name + " " + keep).strip()
+
+
+def _split_name_proxy(line: str):
+    """(имя, прокси) строки заявки. У строки, с которой что-то не так, прокси пуст —
+    такие заявки отклоняются раньше (см. _request_problems)."""
+    name, proxy, _kind, _fixed = _parse_request_line(line)
+    return name, proxy
+
+
+def _request_problems(raw: str):
+    """Строки заявки, которые нельзя принять: ([{line, name, kind}], исправленный текст).
+    В исправленном тексте у строк с логином и паролем остаётся имя (и прокси, если он
+    там есть), пустые строки убраны, остальное — как набрано: такие строки человек
+    правит сам. В списке — только имена и номера строк, без того, что стояло после
+    имени: там бывают пароли."""
+    wrong, fixed = [], []
+    for i, line in enumerate((raw or "").split("\n"), 1):
+        name, _proxy, kind, clean = _parse_request_line(line)
+        if kind:
+            wrong.append({"line": i, "name": name, "kind": kind})
+        if line.strip():
+            fixed.append(clean or line.strip())
+    return wrong, "\n".join(fixed)
 
 
 def _valid_proxy(proxy: str) -> bool:
@@ -419,17 +499,18 @@ def _proxy_key(proxy) -> str:
 
 
 def _request_proxies(raw: str):
-    """Прокси из текста заявки: ([(имя, прокси)], [имена с прокси в неверном формате]).
-    Повтор имени не учитываем — как и сама заявка (берёт первую строку)."""
-    pairs, bad, seen = [], [], set()
+    """Прокси из текста заявки: [(имя, прокси)]. Только строки, которые заявка примет
+    (см. _parse_request_line). Повтор имени не учитываем — как и сама заявка (берёт
+    первую строку)."""
+    pairs, seen = [], set()
     for line in (raw or "").split("\n"):
         name, proxy = _split_name_proxy(line)
         if not name or name in seen:
             continue
         seen.add(name)
         if proxy:
-            (pairs.append((name, proxy)) if _valid_proxy(proxy) else bad.append(name))
-    return pairs, bad
+            pairs.append((name, proxy))
+    return pairs
 
 
 def _bad_proxy_error(names) -> HTTPException:
@@ -437,6 +518,20 @@ def _bad_proxy_error(names) -> HTTPException:
         status_code=400,
         detail="Прокси в неверном формате у: " + ", ".join(names)
                + ". Нужно ip:порт или ip:порт:логин:пароль.")
+
+
+def _request_lines_error(wrong) -> HTTPException:
+    """Отказ по строкам заявки. В тексте — только имена и номера строк."""
+    if all(w["kind"] == "proxy" for w in wrong):
+        return _bad_proxy_error([w["name"] for w in wrong])
+    shown = [w["name"] or ("строка " + str(w["line"])) for w in wrong[:10]]
+    more = len(wrong) - len(shown)
+    return HTTPException(
+        status_code=400,
+        detail="Заявка не отправлена, строки записаны неверно: "
+               + ", ".join(shown) + (f" и ещё {more}" if more else "")
+               + ". В строке — имя профиля и, если нужно, прокси ip:порт:логин:пароль. "
+                 "Логин и пароль аккаунта в заявку не пишут.")
 
 
 def _proxy_shared(conn, pairs, viewer=None) -> list[dict]:
@@ -513,9 +608,9 @@ def api_request(body: RequestBody, u: dict = Depends(require("admin", "issuer", 
     reason = _norm_reason(body.reason)
     if not reason:
         raise HTTPException(status_code=400, detail="Укажите причину замены.")
-    _, bad_proxy = _request_proxies(body.names)
-    if bad_proxy:                                   # до записи: заявка целиком или никак
-        raise _bad_proxy_error(bad_proxy)
+    wrong, _fixed = _request_problems(body.names)
+    if wrong:                                       # до записи: заявка целиком или никак
+        raise _request_lines_error(wrong)
     target = (body.target or "").strip()
     if u["role"] == "user":                         # сотрудник — всегда на себя
         target = ""
@@ -580,8 +675,12 @@ def api_request_preview(body: RequestBody, u: dict = Depends(require("admin", "i
     его аккаунты, а чужие строки заявки (их api_request всё равно пропустит) не
     разбираем вовсе. «Свой» — по тем же правилам, что в api_request (папка из БД,
     а если её нет — из живого профиля).
-    same_host — у аккаунта тот же ip:порт, меняются только логин/пароль."""
-    pairs, bad = _request_proxies(body.names)
+    same_host — у аккаунта тот же ip:порт, меняются только логин/пароль.
+    wrong — строки, которые заявка не примет ([{line, name, kind}], kind — ключ
+    REQUEST_LINE_PROBLEMS); fixed — тот же текст заявки без логинов и паролей после имён."""
+    pairs = _request_proxies(body.names)
+    wrong, fixed = _request_problems(body.names)
+    bad = list(dict.fromkeys(w["name"] for w in wrong if w["name"]))   # прежнее поле ответа
     staff = u["role"] in ("admin", "issuer")
     chat = str(u["chat_id"])
     live_folders = _live_folders([n for n, _ in pairs]) if pairs and not staff else {}
@@ -603,7 +702,8 @@ def api_request_preview(body: RequestBody, u: dict = Depends(require("admin", "i
                                 "new": _proxy_key(proxy),
                                 "same_host": _proxy_key(old) == _proxy_key(proxy)})
         shared = _proxy_shared(conn, pairs, None if staff else (chat, nick))
-    return {"bad": bad, "changes": changes, "shared": shared}
+    return {"bad": bad, "wrong": wrong, "fixed": fixed if wrong else "",
+            "changes": changes, "shared": shared}
 
 
 def _no_profile(conn, acc: dict) -> bool:

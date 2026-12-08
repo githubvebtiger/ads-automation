@@ -275,6 +275,12 @@ a.fo:hover{color:var(--ink)}
 .tgs-l{font-size:13px;font-weight:500;color:var(--sub);margin:16px 0 6px}
 .tgs textarea.f{display:block;width:100%;min-height:68px;resize:vertical}
 .tgs .hint{margin-top:6px}
+.rq-cap{font-size:14px;font-weight:500;line-height:20px;margin-top:16px}
+.rq-cap .mu{font-weight:400;color:var(--muted)}
+.rq-t{font-size:14px;color:var(--muted);line-height:1.55;margin-top:6px;text-wrap:pretty}
+.rq-t b{font-weight:500;color:var(--text)}
+.rq-names{margin:8px 0 4px;padding:6px 0;max-height:30vh;overflow-y:auto;background:var(--soft);border:1px solid var(--line);border-radius:8px}
+.rq-names div{padding:3px 12px;font-size:14px;line-height:22px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tgp-r{display:flex;align-items:center;gap:8px;min-height:40px;font-size:14px}
 .tgp-r .n{flex:1;min-width:0}
 .tgp-r .mu{color:var(--muted)}
@@ -1463,7 +1469,6 @@ function openPaste(box){
 function requestResultModal(r, retry){
   const created=r.created||0, unknown=(r&&r.unknown)||[], foreign=(r&&r.foreign)||[];
   if(!unknown.length&&!foreign.length){ toast("Заявок создано: "+created); return Promise.resolve(); }
-  const list=a=>'<div class="mono" style="margin:8px 0 12px;padding:10px 12px;background:var(--soft);border:1px solid var(--line);border-radius:8px;font-size:13px;line-height:1.7">'+a.map(esc).join("<br>")+'</div>';
   return new Promise(resolve=>{
     const o=document.createElement("div"); o.className="over";
     // Тело модалки скроллится САМО (overflow+min-height:0), а кнопки прибиты снизу:
@@ -1471,9 +1476,11 @@ function requestResultModal(r, retry){
     // и окно нечем было закрыть.
     o.innerHTML='<div class="modal" style="width:480px"><div style="padding:22px 24px;overflow-y:auto;min-height:0">'+
       '<div style="font-size:17px;font-weight:600;margin-bottom:6px">Заявка создана'+(created?': '+created+' '+plural(created,"аккаунт","аккаунта","аккаунтов"):"")+'</div>'+
-      (foreign.length?'<div style="font-size:14px;color:var(--muted);line-height:1.55;margin-top:10px">Не в ваших папках, пропущены ('+foreign.length+'):</div>'+list(foreign):"")+
-      (unknown.length?'<div style="font-size:14px;color:var(--text);line-height:1.55;margin-top:10px;font-weight:500">В антике нет профилей ('+unknown.length+'):</div>'+list(unknown)+
-        '<div style="font-size:14px;color:var(--muted);line-height:1.55">Это новые аккаунты или опечатка в имени? Новые создадутся с нуля при выдаче — им понадобятся прокси и папка, выдающий увидит подсказку.</div>':"")+
+      (foreign.length?'<div class="rq-cap">Пропущены: не в ваших папках <span class="mu">'+foreign.length+'</span></div>'+rqNames(foreign)+
+        '<div class="rq-t">Если профили ваши — попросите выдающего оформить заявку на вас, после этого они закрепятся за вами.</div>':"")+
+      (unknown.length?'<div class="rq-cap">Профилей с такими именами нет в антике <span class="mu">'+unknown.length+'</span></div>'+rqNames(unknown)+
+        '<div class="rq-t"><b>Опечатка в имени</b> — нажмите «Опечатка — исправить»: заявка на эти имена отменится, а имена вернутся в форму.</div>'+
+        '<div class="rq-t"><b>Аккаунты новые</b> — нажмите «Это новые аккаунты»: профили создадутся при выдаче, им понадобятся прокси и папка.</div>':"")+
       '</div><div style="flex:none;padding:14px 24px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap">'+
       (unknown.length?'<button class="btn" id="rrFix">Опечатка — исправить</button><button class="btn pri" id="rrNew">Это новые аккаунты</button>':'<button class="btn pri" id="rrOk">Понятно</button>')+
       '</div></div>';
@@ -1527,12 +1534,55 @@ function proxyNoticeModal(r, ask){
     const bk=o.querySelector("#pnBack"); if(bk) bk.onclick=()=>done(false);
   });
 }
-// Перед отправкой заявки: прокси в неверном формате — стоп; смена/общий прокси —
+// Список имён в окнах заявки: по одному в строке, длинное обрезается (целиком — в подсказке).
+function rqNames(a){ return '<div class="rq-names">'+a.map(n=>'<div title="'+esc(n)+'">'+esc(n)+'</div>').join("")+'</div>'; }
+// Заявка не прошла проверку строк: что не так и как исправить. Логины и пароли после
+// имён кнопка убирает сама; остальное человек правит руками — угадывать за него нельзя.
+// Возвращает Promise<boolean> — убрать ли логины и пароли из формы.
+const RQ_WRONG={
+  creds:["После имени логин и пароль","Логин и пароль аккаунта в заявку не пишут — их вписывает выдающий при выдаче."],
+  proxy:["Прокси записан неверно","Прокси — одно слово без пробелов: ip:порт или ip:порт:логин:пароль, без http:// в начале."],
+  unclear:["Непонятно, где кончается имя","Двоеточие стоит отдельно от слов. Уберите пробелы вокруг него, а логин и пароль аккаунта сотрите."],
+  noname:["Нет имени профиля","Строка должна начинаться с имени профиля."]};
+function requestWrongModal(p){
+  const wrong=p.wrong||[], kinds=Object.keys(RQ_WRONG).filter(k=>wrong.some(w=>w.kind===k));
+  const n=wrong.length, auto=wrong.filter(w=>w.kind==="creds").length, hand=n-auto;
+  const groups=kinds.map(k=>{ const rows=wrong.filter(w=>w.kind===k);
+    return '<div class="rq-cap">'+RQ_WRONG[k][0]+' <span class="mu">'+rows.length+'</span></div>'+
+      rqNames(rows.map(w=>w.name||("строка "+w.line))); }).join("");
+  return new Promise(resolve=>{
+    const o=document.createElement("div"); o.className="over";
+    o.innerHTML='<div class="modal" style="width:480px"><div style="padding:22px 24px;overflow-y:auto;min-height:0">'+
+      '<div style="font-size:17px;font-weight:600;margin-bottom:6px">Заявка не отправлена</div>'+
+      '<div class="rq-t">'+n+' '+plural(n,"строка записана","строки записаны","строк записано")+' не так, как принимает заявка. Ничего не создано.</div>'+
+      groups+
+      '<div class="rq-cap">Как исправить</div>'+
+      '<div class="rq-t">В строке — имя профиля и, если нужно, прокси: <b>1.1.2 Виктор Дмитриевич 1.2.3.4:8000:логин:пароль</b>. '+
+        kinds.map(k=>RQ_WRONG[k][1]).join(" ")+'</div>'+
+      (auto?'<div class="rq-t">«Убрать логины и пароли» оставит в '+(hand?"этих ":"")+auto+' '+plural(auto,"строке","строках","строках")+' имя и прокси, если он там был.'+
+        (hand?' Остальные '+hand+' поправьте в форме сами.':' Проверьте форму и отправьте заявку ещё раз.')+'</div>':"")+
+      '</div><div style="flex:none;padding:14px 24px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap">'+
+      (auto?'<button class="btn" id="rwBack">Исправлю сам</button><button class="btn pri" id="rwFix">Убрать логины и пароли</button>'
+           :'<button class="btn pri" id="rwBack">Вернуться к заявке</button>')+'</div></div>';
+    const done=v=>{ document.removeEventListener("keydown",onKey); o.remove(); resolve(v); };
+    const onKey=e=>{ if(e.key==="Escape") done(false); };
+    document.addEventListener("keydown",onKey);
+    o.onclick=e=>{ if(e.target===o) done(false); };
+    document.body.appendChild(o);
+    o.querySelector("#rwBack").onclick=()=>done(false);
+    const fx=o.querySelector("#rwFix"); if(fx) fx.onclick=()=>done(true);
+    (fx||o.querySelector("#rwBack")).focus();
+  });
+}
+// Перед отправкой заявки: строка не «имя прокси» — стоп с объяснением; смена/общий прокси —
 // показать и спросить. Возвращает true, если можно отправлять.
-async function confirmRequestProxies(names, target){
-  if(!names.includes(":")) return true;          // ни одного прокси в заявке — проверять нечего
+// setText(текст) — заменить набранное в форме исправленным (кнопка «Убрать лишнее»).
+async function confirmRequestProxies(names, target, setText){
+  if(!names.includes(":")) return true;          // ни одного двоеточия в заявке — проверять нечего
   const p=await api("/api/request/preview",{method:"POST",body:JSON.stringify({names,target:target||""})});
-  if((p.bad||[]).length){ toast("Прокси в неверном формате у: "+p.bad.join(", ")+". Нужно ip:порт или ip:порт:логин:пароль."); return false; }
+  if((p.wrong||[]).length){
+    if(await requestWrongModal(p)&&setText){ setText(p.fixed||""); toast("Логины и пароли убраны — проверьте и отправьте"); }
+    return false; }
   return proxyNoticeModal(p, true);
 }
 // модалка «Запросить замену» — по умолчанию НА СЕБЯ, с выбором другого заявителя
@@ -1560,7 +1610,7 @@ function openRequest(person, prefill){
     if(!names.trim()) return toast("Впишите имена аккаунтов");
     const rr=readReason(o); if(!rr.ok) return toast(rr.need?("Впишите "+rr.need):"Выберите причину замены");
     ev.target.disabled=true;
-    try{ if(!(await confirmRequestProxies(names,target))){ ev.target.disabled=false; return; }
+    try{ if(!(await confirmRequestProxies(names,target,t=>{ o.querySelector("#rta").value=t; }))){ ev.target.disabled=false; return; }
       const r=await api("/api/request",{method:"POST",body:JSON.stringify({names,target,reason:rr.reason})}); o.remove();
       await requestResultModal(r, nms=>openRequest(person, nms)); refresh(); }catch(e){ toast(e.message); ev.target.disabled=false; } };
   document.body.appendChild(o); const rta=o.querySelector("#rta");
@@ -3274,7 +3324,7 @@ async function userHome(){
       root.querySelector("#uta").value="";
       userScreen("list"); await drawMyRequests();
       toast("Демо: заявка добавлена только на экран"); ev.target.disabled=false; return; }
-    try{ if(!(await confirmRequestProxies(names))) return;   // кнопку вернёт finally
+    try{ if(!(await confirmRequestProxies(names,"",t=>{ root.querySelector("#uta").value=t; }))) return;   // кнопку вернёт finally
       const r=await api("/api/request",{method:"POST",body:JSON.stringify({names,reason:rr.reason})});
       root.querySelector("#uta").value="";
       await requestResultModal(r, nms=>{ root.querySelector("#uta").value=nms.join("\n"); userScreen("new"); });

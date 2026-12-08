@@ -242,6 +242,111 @@ def test_request_with_bad_proxy_is_rejected_whole(client):
         assert db.get_account(c, "1.1.2 Пётр") is None          # пачка не записана частично
 
 
+@pytest.mark.parametrize("line, expected", [
+    ("1.1.1 Иван Петрович", ("1.1.1 Иван Петрович", "", "", "1.1.1 Иван Петрович")),
+    ("1.1.1 Иван 1.2.3.4:8000:u:p", ("1.1.1 Иван", "1.2.3.4:8000:u:p", "", "1.1.1 Иван 1.2.3.4:8000:u:p")),
+    ("vk-79990000000 proxy.example.com:8000",
+     ("vk-79990000000", "proxy.example.com:8000", "", "vk-79990000000 proxy.example.com:8000")),
+    # невидимые символы из таблиц и мессенджеров ничего не меняют и слова не склеивают
+    ("1.1.1\u200bИван 1.2.3.4:8000:u:p\u202c", ("1.1.1 Иван", "1.2.3.4:8000:u:p", "", "1.1.1 Иван 1.2.3.4:8000:u:p")),
+    # логин и пароль после имени — не прокси и не часть имени; исправление — одно имя
+    ("1.1.1 Иван 79001234567:S3cret!", ("1.1.1 Иван", "", "creds", "1.1.1 Иван")),
+    ("1.1.1 Иван 79001234567:S3cret!: :", ("1.1.1 Иван", "", "creds", "1.1.1 Иван")),
+    ("1.1.1 Иван 79001234567:S3cret!: : \u200b", ("1.1.1 Иван", "", "creds", "1.1.1 Иван")),
+    ("1.1.1 Иван mail@x.ru:pass", ("1.1.1 Иван", "", "creds", "1.1.1 Иван")),
+    ("1.1.1 Иван ivan.petrov:Pass1", ("1.1.1 Иван", "", "creds", "1.1.1 Иван")),
+    ("1.1.1 Иван 12:30", ("1.1.1 Иван", "", "creds", "1.1.1 Иван")),
+    # …а верный прокси, стоящий после них, при исправлении остаётся
+    ("1.1.1 Иван 79001234567:pw 9.9.9.9:80:x:y", ("1.1.1 Иван", "", "creds", "1.1.1 Иван 9.9.9.9:80:x:y")),
+    # прокси, но записан неверно — сам не исправляется: угадывать прокси нельзя
+    ("1.1.1 Иван 1.2.3.4:99999", ("1.1.1 Иван", "", "proxy", "")),
+    ("1.1.1 Иван 1.2.3.4:8000:u", ("1.1.1 Иван", "", "proxy", "")),
+    ("1.1.1 Иван http://1.2.3.4:8000", ("1.1.1 Иван", "", "proxy", "")),
+    ("1.1.1 Иван user:pass@1.2.3.4:8000", ("1.1.1 Иван", "", "proxy", "")),
+    ("1.1.1 Иван localhost:8000", ("1.1.1 Иван", "", "proxy", "")),
+    ("1.1.1 Иван 1.2.3.4:8000 user:pass", ("1.1.1 Иван", "", "proxy", "")),          # через пробел
+    ("1.1.1 Иван 1.2.3.4:8000:u:p 5.6.7.8:8000:u:p", ("1.1.1 Иван", "", "proxy", "")),  # два прокси
+    # двоеточие отдельно от слов: границу имени не угадываем и имя не отдаём
+    ("1.1.1 Иван 79001234567 : S3cret!", ("", "", "unclear", "")),
+    ("1.1.1 Иван 1.2.3.4 : 8000", ("", "", "unclear", "")),
+    ("1.1.1 Иван: 1.2.3.4:8000", ("", "", "unclear", "")),
+    ("79001234567:pass", ("", "", "noname", "")),
+    ("1.2.3.4:8000:u:p", ("", "", "noname", "")),
+    ("   ", ("", "", "", "")),
+])
+def test_request_line_is_a_name_and_at_most_one_proxy(line, expected):
+    assert webapp._parse_request_line(line) == expected
+
+
+def test_request_with_credentials_after_the_name_is_refused_and_nothing_is_saved(client):
+    """Строка «имя логин:пароль: :» раньше целиком становилась именем профиля — с
+    паролем внутри. Теперь заявка не создаётся, а в ответе пароля нет."""
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+    names = "1.1.1 Иван 79001234567:S3cret!: : \u200b\n1.1.2 Пётр"
+    r = client.post("/api/request", json={"names": names, "reason": "ban_hook"},
+                    headers=_hdr({"id": 777}))
+    assert r.status_code == 400
+    assert "1.1.1 Иван" in r.json()["detail"] and "S3cret" not in r.text
+    assert "79001234567" not in r.text
+    with db.connect() as c:
+        assert c.execute("SELECT COUNT(*) FROM accounts").fetchone()[0] == 0
+
+
+def test_request_with_a_detached_colon_is_refused_without_echoing_the_line(client):
+    """«логин : пароль» через пробелы: где кончается имя, не понять — в ответе только
+    номер строки, логин в него попасть не должен."""
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+    r = client.post("/api/request", headers=_hdr({"id": 777}),
+                    json={"names": "1.1.2 Пётр\n1.1.1 Иван 79001234567 : S3cret!", "reason": "ban_hook"})
+    assert r.status_code == 400 and "строка 2" in r.json()["detail"]
+    assert "79001234567" not in r.text and "S3cret" not in r.text
+    with db.connect() as c:
+        assert c.execute("SELECT COUNT(*) FROM accounts").fetchone()[0] == 0
+
+
+def test_request_preview_names_the_wrong_lines_and_offers_the_cleaned_text(client):
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+    names = ("1.1.1 Иван 79001234567:S3cret!: :\n"
+             "1.1.2 Пётр 1.2.3.4:8000:u:p\n"
+             "1.1.3 Олег 5.6.7.8:99999\n"
+             "\n"
+             "79009998877:pass\n"
+             "1.1.4 Глеб 79001112233:pw 9.9.9.9:80:x:y\n"
+             "1.1.5 Егор\n"
+             "1.1.6 Захар 79003334455 : pw")
+    r = client.post("/api/request/preview", json={"names": names}, headers=_hdr({"id": 777}))
+    body = r.json()
+    assert body["wrong"] == [
+        {"line": 1, "name": "1.1.1 Иван", "kind": "creds"},
+        {"line": 3, "name": "1.1.3 Олег", "kind": "proxy"},
+        {"line": 5, "name": "", "kind": "noname"},
+        {"line": 6, "name": "1.1.4 Глеб", "kind": "creds"},
+        {"line": 8, "name": "", "kind": "unclear"},
+    ]
+    # исправленный текст: у строк с логином и паролем — имя и прокси; остальное человек
+    # правит сам, эти строки возвращаются как набраны
+    assert body["fixed"] == ("1.1.1 Иван\n1.1.2 Пётр 1.2.3.4:8000:u:p\n1.1.3 Олег 5.6.7.8:99999\n"
+                             "79009998877:pass\n1.1.4 Глеб 9.9.9.9:80:x:y\n1.1.5 Егор\n"
+                             "1.1.6 Захар 79003334455 : pw")
+    assert "S3cret" not in r.text and "79001112233" not in r.text
+    assert body["bad"] == ["1.1.1 Иван", "1.1.3 Олег", "1.1.4 Глеб"]
+    # после исправления остаются только строки для ручной правки
+    again = client.post("/api/request/preview", json={"names": body["fixed"]},
+                        headers=_hdr({"id": 777})).json()
+    assert [w["kind"] for w in again["wrong"]] == ["proxy", "noname", "unclear"]
+
+
+def test_request_preview_of_a_clean_request_has_nothing_to_fix(client):
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+    body = client.post("/api/request/preview", json={"names": "1.1.1 Иван 1.2.3.4:8000:u:p"},
+                       headers=_hdr({"id": 777})).json()
+    assert body["wrong"] == [] and body["fixed"] == "" and body["bad"] == []
+
+
 def test_request_preview_shows_change_and_shared(client):
     """Предпросмотр: прокси сменится (было → станет) и такой же уже стоит у других —
     и в базе, и в самой заявке. Ничего не пишет."""
