@@ -307,6 +307,47 @@ a.fo:hover{color:var(--ink)}
 .pxt .now{font-weight:500}
 .pxt .ar{display:flex;color:var(--idle)}
 .pxt .ar svg{width:14px;height:14px}
+/* Окно вставки пачкой (pasteGrid): таблица — она же поле ввода, строка на аккаунт */
+.pg-h{flex:none;padding:18px 22px 14px;border-bottom:1px solid var(--line)}
+.pg-h .t{font-size:17px;font-weight:600}
+.pg-h .s{font-size:14px;line-height:1.5;color:var(--muted);margin-top:4px;text-wrap:pretty}
+.pg-h .s b{font-weight:500;color:var(--sub)}
+.pg-b{flex:1;min-height:0;overflow-y:auto}
+.pg-in{padding:14px 22px}
+.pg-in textarea{display:block;width:100%;resize:vertical}
+.pgt .r{display:grid;grid-template-columns:var(--pgc);gap:8px;align-items:center;min-height:38px;padding:3px 22px;border-bottom:1px solid var(--line2)}
+.pgt .r.h{position:sticky;top:0;z-index:1;background:var(--soft);border-bottom-color:var(--line);font-weight:500;color:var(--muted)}
+.pgt.pgs .r.h{border-top:1px solid var(--line)}
+.pgt .c{display:flex;align-items:center;gap:6px;min-width:0}
+.pgt .hb{padding:0;border:0;background:none;font:inherit;color:inherit;cursor:pointer;white-space:nowrap}
+.pgt .hb:hover{color:var(--text)}
+.pgt .hb.x{display:flex;flex:none}
+.pgt .hb[hidden]{display:none}
+.pgt .hb svg{width:14px;height:14px}
+.pgt .n{margin-left:auto;font-weight:400;white-space:nowrap}
+.pgt .nm,.pgt .v{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pgt .nm{font-weight:500}
+.pgt .sp{grid-column:2/-1}
+.pgt .bad{color:var(--bad-text)}
+.pgt .w{color:var(--warn-text)}
+.pgt .fi.bad{border-color:var(--bad-line);background:var(--bad-bg)}
+.pgt .fi.w{border-color:color-mix(in srgb,var(--warn) 40%,var(--line))}
+.pg-w{flex:none;max-height:30vh;overflow-y:auto}
+.pg-w .l{display:flex;align-items:center;gap:12px;padding:8px 22px;border-top:1px solid var(--line);font-size:14px;line-height:20px}
+.pg-w .l.bad{color:var(--bad-text)}
+.pg-w .l.w{color:var(--warn-text)}
+.pg-w .l .btn{margin-left:auto;flex:none}
+.pg-f{flex:none;display:flex;justify-content:flex-end;gap:8px;padding:14px 22px;border-top:1px solid var(--line)}
+@media (max-width:640px){
+  /* На телефоне столбцы в ряд не помещаются: аккаунт — блоком, поля под именем. */
+  .pgt .r{grid-template-columns:minmax(0,1fr);gap:6px;padding:10px 16px}
+  .pgt .r.h{position:static;display:flex;flex-wrap:wrap;gap:4px 16px}
+  .pgt .r.h>div:first-child,.pgt.pgs .r.h{display:none}
+  .pgt .n{margin-left:0}
+  .pgt .sp{grid-column:auto}
+  .pg-h,.pg-in,.pg-w .l,.pg-f{padding-left:16px;padding-right:16px}
+  .pg-w .l{flex-wrap:wrap}
+}
 .rq-names div{padding:3px 12px;font-size:14px;line-height:22px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tgp-r{display:flex;align-items:center;gap:8px;min-height:40px;font-size:14px}
 .tgp-r .n{flex:1;min-width:0}
@@ -1439,55 +1480,154 @@ function parseCred(s){ s=(s||"").trim(); if(!s) return null; let login,password;
   if(s.includes(":")){ const i=s.indexOf(":"); login=s.slice(0,i).trim(); password=s.slice(i+1).trim(); }
   else{ const p=s.split(/\s+/); login=p[0]; password=p.slice(1).join(" "); }
   return (login&&password)?{login,password}:null; }
+// --- вставка пачкой -----------------------------------------------------------
+// Таблица здесь сама и есть поле ввода: строка — аккаунт, столбец — вид данных.
+// Список вставляют в ячейку, и он расходится вниз, по строке на аккаунт: сразу видно,
+// кому что досталось, а ошибку можно поправить на месте. Раньше списки вставляли в
+// отдельные поля, а соответствие аккаунтам показывалось ниже — за прокруткой и обрезанным.
+// Тот же разбор, что на сервере (_valid_proxy): хост:порт или хост:порт:логин:пароль.
+function validProxy(p){ const a=String(p||"").trim().split(":");
+  if((a.length!==2&&a.length!==4)||a.some(x=>!x)) return false;
+  if(!/^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(a[0])||!/^[0-9]{1,5}$/.test(a[1])||+a[1]<1||+a[1]>65535) return false;
+  if(/^[0-9.]+$/.test(a[0])){ const o=a[0].split("."); return o.length===4&&o.every(x=>+x<=255); }
+  return true; }
+// check(v) → "bad" (в таком виде данные не уйдут), "colon" (подозрительно, но решает человек) или "".
+// uniq(v) → ключ, по которому значения столбца не должны повторяться.
+const PG_COLS={
+  cred:{label:"Логин и пароль", ph:"логин:пароль", fr:1.25, mono:true, need:"нужен вид логин:пароль",
+    check:v=>{ const c=parseCred(v); return !c?"bad":/:$/.test(c.password)?"colon":""; },
+    uniq:v=>{ const c=parseCred(v); return c?c.login.toLowerCase().replace(/^\+(?=\d+$)/,""):""; }},
+  proxy:{label:"Прокси", ph:"host:port:логин:пароль", fr:1.5, mono:true, need:"нужен вид host:port:логин:пароль",
+    check:v=>validProxy(v)?"":"bad"},
+  vkid:{label:"ID ВК", ph:"123456789", phm:"ID ВК", fr:.7, mono:false, need:"", check:()=>""}
+};
+const PG_COLON="в конце стоит двоеточие. Обычно это разделитель из файла, а не часть пароля — с ним вход не пройдёт.";
+function pgNotes(box, notes){
+  box.innerHTML=notes.map(x=>'<div class="l '+x.cls+'"><span>'+esc(x.text)+'</span>'+
+    (x.act?'<button class="btn" data-fix="'+esc(x.fix||"1")+'">'+esc(x.act)+'</button>':"")+'</div>').join(""); }
+// Список из буфера → строки. Из таблицы строка приходит столбцами через табуляцию — берём
+// последний. Пустая строка внутри списка — это «этому аккаунту ничего»: её сохраняем, иначе всё,
+// что ниже, съехало бы на чужие аккаунты. Исключение — список, набранный через пустую строку.
+function pgLines(txt){ let a=String(txt||"").split(/\r?\n/).map(l=>l.split("\t").pop().trim());
+  while(a.length&&!a[0]) a.shift();
+  while(a.length&&!a[a.length-1]) a.pop();
+  if(a.length>2&&a.every((l,i)=>(i%2===0)===!!l)) a=a.filter(Boolean);
+  return a; }
+// o: {title, hint, names, cols:[ключи PG_COLS], okText, width, apply(rows, close, btn)}
+function pasteGrid(o){
+  const names=o.names, cols=o.cols.map(k=>Object.assign({key:k},PG_COLS[k]));
+  // на телефоне шапки столбцов над ячейкой нет — подпись несёт каждое поле
+  const narrow=window.matchMedia("(max-width:640px)").matches;
+  const ov=document.createElement("div"); ov.className="over";
+  ov.innerHTML='<div class="modal" style="width:'+(o.width||920)+'px">'+
+    '<div class="pg-h"><div class="t">'+esc(o.title)+'</div><div class="s">'+esc(o.hint)+'</div></div>'+
+    '<div class="pg-b"><div class="pgt" style="--pgc:minmax(110px,1fr) '+cols.map(c=>"minmax(0,"+c.fr+"fr)").join(" ")+'">'+
+      '<div class="r h"><div>Аккаунт</div>'+cols.map(c=>'<div class="c">'+
+        '<button class="hb" data-hc="'+c.key+'" title="К первой пустой ячейке столбца">'+c.label+'</button>'+
+        '<span class="n" data-cnt="'+c.key+'"></span>'+
+        '<button class="hb x" data-clr="'+c.key+'" title="Очистить столбец" aria-label="Очистить столбец «'+c.label+'»" hidden>'+ic("x")+'</button></div>').join("")+'</div>'+
+      names.map((n,i)=>'<div class="r"><div class="nm" title="'+esc(n)+'">'+esc(n)+'</div>'+
+        cols.map(c=>'<input class="fi'+(c.mono?" mono":"")+'" data-c="'+c.key+'" data-i="'+i+'" placeholder="'+esc(narrow?(c.phm||c.ph):(i===0?c.ph:""))+
+          '" aria-label="'+esc(c.label+", "+n)+'" autocomplete="off" spellcheck="false">').join("")+'</div>').join("")+
+    '</div></div>'+
+    '<div class="pg-w"></div>'+
+    '<div class="pg-f"><button class="btn" id="pgCancel">Отмена</button><button class="btn pri" id="pgOk"></button></div></div>';
+  const inputs={}; cols.forEach(c=>{ inputs[c.key]=[...ov.querySelectorAll('input[data-c="'+c.key+'"]')]; });
+  const tbl=ov.querySelector(".pgt"), warnBox=ov.querySelector(".pg-w"), okBtn=ov.querySelector("#pgOk");
+  const over={};                     // сколько строк списка не поместилось при вставке в столбец
+  const undo={};                     // столбец до вставки, если она затёрла заполненные ячейки
+  let busy=false;                    // идёт отправка: кнопку не включаем, что бы ни печатали
+  const val=(k,i)=>inputs[k][i].value.trim();
+  const anyValue=()=>cols.some(c=>inputs[c.key].some(i=>i.value.trim()));
+  function sync(){
+    const notes=[]; let badAll=0;
+    cols.forEach(c=>{ const col=inputs[c.key], seen={}; let n=0, bad=0, colon=0, dup=0;
+      if(c.uniq) col.forEach(inp=>{ const v=inp.value.trim(), k=v&&c.uniq(v); if(k) seen[k]=(seen[k]||0)+1; });
+      col.forEach(inp=>{ const v=inp.value.trim(); let st=v?c.check(v):"";
+        if(v) n++;
+        if(v&&st!=="bad"&&c.uniq&&seen[c.uniq(v)]>1){ dup++; if(!st) st="dup"; }
+        if(st==="bad") bad++;
+        if(st==="colon") colon++;
+        inp.classList.toggle("bad",st==="bad"); inp.classList.toggle("w",st==="colon"||st==="dup");
+        inp.title=st==="bad"?("Не разобрать — "+c.need):st==="colon"?"Пароль кончается двоеточием":st==="dup"?"Этот логин стоит и в другой строке":v; });
+      if(!n){ over[c.key]=0; undo[c.key]=null; }
+      badAll+=bad;
+      ov.querySelector('[data-cnt="'+c.key+'"]').textContent=n+" из "+names.length;
+      ov.querySelector('[data-clr="'+c.key+'"]').hidden=!n;
+      if(bad) notes.push({cls:"bad",text:c.label+": "+bad+" "+plural(bad,"ячейку","ячейки","ячеек")+" не разобрать — "+c.need+"."});
+      if(colon) notes.push({cls:"w",text:"У "+colon+" "+plural(colon,"пароля","паролей","паролей")+" "+PG_COLON,act:"Убрать двоеточия",fix:"colon:"+c.key});
+      if(undo[c.key]) notes.push({cls:"w",text:c.label+": вставка заменила "+undo[c.key].n+" "+plural(undo[c.key].n,"заполненную ячейку","заполненные ячейки","заполненных ячеек")+".",act:"Вернуть как было",fix:"undo:"+c.key});
+      if(dup) notes.push({cls:"w",text:"Один и тот же логин стоит в "+dup+" "+plural(dup,"строке","строках","строках")+" — двум аккаунтам его не выдать."});
+      if(over[c.key]) notes.push({cls:"w",text:c.label+": не "+plural(over[c.key],"поместилась","поместились","поместилось")+" "+over[c.key]+" "+
+        plural(over[c.key],"строка","строки","строк")+" — в списке больше строк, чем аккаунтов от места вставки и ниже."});
+    });
+    notes.sort((a,b)=>(a.cls==="bad"?0:1)-(b.cls==="bad"?0:1));     // сначала то, что мешает отправить
+    pgNotes(warnBox, notes);
+    const rowsN=names.filter((_,i)=>cols.some(c=>val(c.key,i))).length;
+    okBtn.textContent=o.okText+(rowsN?" "+rowsN:""); okBtn.disabled=busy||!rowsN||!!badAll;
+    okBtn.title=badAll?"Сначала исправьте отмеченные ячейки":""; }
+  tbl.addEventListener("paste",e=>{ const inp=e.target.closest("input[data-c]"); if(!inp) return;
+    const txt=(e.clipboardData||window.clipboardData).getData("text")||"";
+    const lines=pgLines(txt);
+    if(!lines.length||(lines.length===1&&!txt.includes("\t"))) return;    // одна строка — обычная вставка в ячейку
+    e.preventDefault();
+    if(lines.length===1){ inp.value=lines[0]; sync(); return; }
+    const k=inp.dataset.c, col=inputs[k], from=+inp.dataset.i, fit=col.length-from, was=col.map(i=>i.value);
+    let lost=0;
+    lines.slice(0,fit).forEach((l,j)=>{ if(!l) return;                 // пустая строка списка — ячейку не трогаем
+      const t=col[from+j]; if(t.value.trim()&&t.value.trim()!==l) lost++; t.value=l; });
+    undo[k]=lost?{was,n:lost}:null;
+    over[k]=Math.max(0,lines.length-fit); sync();
+    // следующий список обычно вставляют следом — курсор в следующий пустой столбец, в ту же строку
+    const next=cols.slice(cols.findIndex(c=>c.key===k)+1).find(c=>inputs[c.key].every(i=>!i.value.trim()));
+    (next?inputs[next.key][from]:inp).focus(); });
+  tbl.addEventListener("input",sync);
+  tbl.addEventListener("keydown",e=>{ const inp=e.target.closest("input[data-c]"); if(!inp) return;
+    const d=(e.key==="Enter"||e.key==="ArrowDown")?1:e.key==="ArrowUp"?-1:0; if(!d) return;
+    const t=inputs[inp.dataset.c][+inp.dataset.i+d]; if(t){ e.preventDefault(); t.focus(); t.select(); } });
+  tbl.addEventListener("click",e=>{ const x=e.target.closest("[data-clr]"), h=e.target.closest("[data-hc]");
+    if(x){ const col=inputs[x.dataset.clr]; col.forEach(i=>{ i.value=""; }); sync(); col[0].focus(); }
+    else if(h){ const col=inputs[h.dataset.hc]; (col.find(i=>!i.value.trim())||col[0]).focus(); } });
+  warnBox.addEventListener("click",e=>{ const b=e.target.closest("[data-fix]"); if(!b) return;
+    const p=b.dataset.fix.split(":"), k=p[1], col=inputs[k];
+    if(p[0]==="undo"&&undo[k]){ undo[k].was.forEach((v,i)=>{ col[i].value=v; }); undo[k]=null; over[k]=0; }
+    else if(p[0]==="colon") col.forEach(i=>{ const v=i.value.trim(); if(v&&PG_COLS[k].check(v)==="colon") i.value=v.replace(/:+$/,""); });
+    sync(); });
+  const close=()=>ov.remove();
+  // мимо окна с уже вставленными данными не закрываем: промах мышью стоил бы всей вставки
+  ov.onclick=e=>{ if(e.target===ov&&!anyValue()) close(); };
+  ov.querySelector("#pgCancel").onclick=close;
+  okBtn.onclick=async()=>{ if(busy) return;
+    busy=true; sync();
+    try{ await o.apply(names.map((name,i)=>{ const r={name}; cols.forEach(c=>{ r[c.key]=val(c.key,i); }); return r; }), close); }
+    finally{ busy=false; if(ov.isConnected) sync(); } };
+  document.body.appendChild(ov); sync(); inputs[cols[0].key][0].focus();
+}
 function openPaste(box){
   const editable=[...box.querySelectorAll(".cr")];
-  const slots=editable.map(inp=>inp.dataset.name||"");
-  const taStyle="width:100%;height:110px;resize:vertical;padding:12px 14px;border:1px solid var(--line);border-radius:10px;font-family:var(--mono);font-size:13px;line-height:1.6;background:var(--soft)";
-  const capStyle="font-size:13px;font-weight:500;color:var(--sub);margin:0 0 6px";
-  const o=document.createElement("div"); o.className="over";
-  o.innerHTML='<div class="modal">'+
-    '<div style="padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:600;letter-spacing:-.01em">Массовая вставка</div><div style="font-size:13px;color:var(--muted);margin-top:3px">По строке на аккаунт, сверху вниз. Прокси и ID — необязательно.</div></div>'+
-    '<div style="padding:18px 22px;overflow-y:auto">'+
-      '<div style="'+capStyle+'">Логины : пароли</div>'+
-      '<textarea id="pta" placeholder="+79161234567:Qw34RtY&#10;+380671234567:Zx9CvBn&#10;…" style="'+taStyle+'"></textarea>'+
-      '<div style="'+capStyle+';margin-top:14px">Прокси <span style="color:var(--faint);font-weight:500">(необязательно) · host:port:логин:пароль</span></div>'+
-      '<textarea id="ptaP" placeholder="1.2.3.4:8000:user:pass&#10;5.6.7.8:8000:user:pass&#10;…" style="'+taStyle+'"></textarea>'+
-      '<div style="'+capStyle+';margin-top:14px">ID ВК <span style="color:var(--faint);font-weight:500">(необязательно) · по строке на аккаунт</span></div>'+
-      '<textarea id="ptaI" placeholder="123456789&#10;id987654321&#10;…" style="'+taStyle+'"></textarea>'+
-      '<div id="plabel" style="font-size:13px;font-weight:500;color:var(--sub);margin:16px 0 8px"></div>'+
-      '<div id="plist" style="border:1px solid var(--wash);border-radius:10px;overflow:hidden"></div></div>'+
-    '<div style="padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:10px"><button class="btn" id="pcancel" style="color:var(--sub);font-weight:500">Отмена</button><button class="btn pri" id="papply">Заполнить</button></div></div>';
-  const ta=o.querySelector("#pta"), taP=o.querySelector("#ptaP"), taI=o.querySelector("#ptaI"),
-        lab=o.querySelector("#plabel"), lst=o.querySelector("#plist"), applyBtn=o.querySelector("#papply");
-  const linesOf=t=>t.value.split(/\r?\n/).map(l=>l.split("\t").pop().trim()).filter(Boolean);
-  function render(){ const lines=linesOf(ta), plines=linesOf(taP), ilines=linesOf(taI),
-        matched=Math.min(lines.length,slots.length);
-    lab.textContent="Предпросмотр · "+matched+" из "+slots.length;
-    lst.innerHTML=slots.map((name,i)=>{ const cv=lines[i]||"", pv=plines[i]||"", iv=ilines[i]||"";
-      const cell=(v,col)=>v?'<span class="mono" style="font-size:13px;color:'+col+';white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(v)+'</span>':'<span style="font-size:13px;color:var(--idle)">пусто</span>';
-      return '<div style="display:grid;grid-template-columns:1fr 1.1fr 1.1fr 0.7fr;gap:10px;align-items:center;padding:9px 14px;border-top:1px solid var(--line2)"><span style="font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(name)+'</span>'+cell(cv,"var(--ok-text)")+cell(pv,"var(--run-text)")+cell(iv,"var(--warn-text)")+'</div>'; }).join("");
-    applyBtn.textContent="Заполнить"+(matched?" "+matched:""); }
-  ta.oninput=render; taP.oninput=render; taI.oninput=render; render();
-  o.onclick=e=>{ if(e.target===o) o.remove(); };
-  o.querySelector("#pcancel").onclick=()=>o.remove();
-  applyBtn.onclick=()=>{ const lines=linesOf(ta), plines=linesOf(taP), ilines=linesOf(taI);
-    let n=0; const drafts=[], pxItems=[], idItems=[];
-    editable.forEach((inp,i)=>{ if(lines[i]){ inp.value=lines[i]; n++;
-      if(inp.classList.contains("draftcr")){ const c=splitDraft(lines[i]); drafts.push({name:inp.dataset.name,login:c.login,password:c.password}); } }
-      if(plines[i]){ const pin=box.querySelector('.px[data-name="'+cssq(slots[i])+'"]'); if(pin){ pin.value=plines[i]; pin.style.color="inherit"; } pxItems.push({name:slots[i],proxy:plines[i]}); }
-      if(ilines[i]){ const iin=box.querySelector('.vkid[data-name="'+cssq(slots[i])+'"]'); if(iin){ iin.value=ilines[i]; iin.style.color="inherit"; } idItems.push({name:slots[i],vk_id:ilines[i]}); } });
-    saveDraftsBulk(drafts);
-    // прокси уже подставлены в поля выше; refresh() здесь НЕ делаем — он перерисовал бы
-    // таблицу и стёр только что вставленные креды (черновик успевает не всегда)
-    if(pxItems.length) api("/api/profiles/set_proxy",{method:"POST",body:JSON.stringify({items:pxItems})}).then(r=>{
-      // неверные подсвечиваем в самих полях — иначе они выглядят сохранёнными
-      (r.bad||[]).forEach(n=>{ const pin=box.querySelector('.px[data-name="'+cssq(n)+'"]'); if(pin) pin.style.color="var(--bad-text)"; });
-      if((r.bad||[]).length) toast("Прокси НЕ сохранён (неверный формат) у: "+r.bad.join(", "));
-      proxyNoticeModal(r); }).catch(err=>toast(err.message));
-    if(idItems.length) api("/api/vkid",{method:"POST",body:JSON.stringify({items:idItems})}).catch(err=>toast(err.message));
-    o.remove(); toast("Заполнено: кредов "+n+(pxItems.length?", прокси "+pxItems.length:"")
-      +(idItems.length?", ID "+idItems.length:"")); };
-  document.body.appendChild(o); ta.focus();
+  if(!editable.length) return toast("В этой заявке нет аккаунтов, которым можно вписать данные");
+  pasteGrid({title:"Массовая вставка", okText:"Заполнить", cols:["cred","proxy","vkid"], names:editable.map(inp=>inp.dataset.name||""),
+    hint:"Щёлкните ячейку и вставьте список — он разойдётся вниз, по строке на аккаунт. Прокси и ID — необязательно.",
+    apply(rows, close){
+      let n=0; const drafts=[], pxItems=[], idItems=[];
+      rows.forEach((r,i)=>{
+        // таблицу под окном мог перерисовать уже начатый опрос — поле берём заново по имени
+        const inp=box.querySelector('.cr[data-name="'+cssq(r.name)+'"]')||editable[i], c=r.cred&&parseCred(r.cred);
+        if(c){ inp.value=c.login+":"+c.password; n++;       // «логин пароль» через пробел — тоже в общий вид
+          if(inp.classList.contains("draftcr")) drafts.push({name:r.name,login:c.login,password:c.password}); }
+        if(r.proxy){ const pin=box.querySelector('.px[data-name="'+cssq(r.name)+'"]'); if(pin){ pin.value=r.proxy; pin.style.color="inherit"; } pxItems.push({name:r.name,proxy:r.proxy}); }
+        if(r.vkid){ const iin=box.querySelector('.vkid[data-name="'+cssq(r.name)+'"]'); if(iin){ iin.value=r.vkid; iin.style.color="inherit"; } idItems.push({name:r.name,vk_id:r.vkid}); } });
+      saveDraftsBulk(drafts);
+      // прокси уже подставлены в поля выше; refresh() здесь НЕ делаем — он перерисовал бы
+      // таблицу и стёр только что вставленные креды (черновик успевает не всегда)
+      if(pxItems.length) api("/api/profiles/set_proxy",{method:"POST",body:JSON.stringify({items:pxItems})}).then(r=>{
+        // неверные подсвечиваем в самих полях — иначе они выглядят сохранёнными
+        (r.bad||[]).forEach(nm=>{ const pin=box.querySelector('.px[data-name="'+cssq(nm)+'"]'); if(pin) pin.style.color="var(--bad-text)"; });
+        if((r.bad||[]).length) toast("Прокси НЕ сохранён (неверный формат) у: "+r.bad.join(", "));
+        proxyNoticeModal(r); }).catch(err=>toast(err.message));
+      if(idItems.length) api("/api/vkid",{method:"POST",body:JSON.stringify({items:idItems})}).catch(err=>toast(err.message));
+      close(); toast("Заполнено: кредов "+n+(pxItems.length?", прокси "+pxItems.length:"")
+        +(idItems.length?", ID "+idItems.length:"")); } });
 }
 
 // Итог заявки — ОКНОМ, с действиями. Плашка снизу исчезала через секунды и звучала
@@ -2072,34 +2212,16 @@ function openLegend(){
   document.body.appendChild(o);
 }
 
-// назначить прокси пачкой: по строке на аккаунт (host:port:login:pass), сверху вниз
+// назначить прокси пачкой: то же окно-таблица (pasteGrid), один столбец
 function openProxyPaste(names){
   const targets=(Array.isArray(names)?names:[names]).filter(Boolean).sort(natCmp);
   if(!targets.length) return toast("Ничего не выбрано");
-  const o=document.createElement("div"); o.className="over";
-  o.innerHTML='<div class="modal"><div style="padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:600">Назначить прокси пачкой</div><div style="font-size:13px;color:var(--muted);margin-top:3px">Строки <b style="color:var(--sub)">host:port:логин:пароль</b> — по одной на аккаунт, сверху вниз.</div></div>'+
-    '<div style="padding:18px 22px;overflow-y:auto"><textarea id="pxa" placeholder="1.2.3.4:8000:user:pass&#10;5.6.7.8:8000:user:pass&#10;…" style="width:100%;height:120px;resize:vertical;padding:12px 14px;border:1px solid var(--line);border-radius:10px;font-family:var(--mono);font-size:13px;line-height:1.6;background:var(--soft)"></textarea>'+
-      '<div id="pxlabel" style="font-size:13px;font-weight:500;color:var(--sub);margin:16px 0 8px"></div>'+
-      '<div id="pxlist" style="border:1px solid var(--wash);border-radius:10px;overflow:hidden"></div></div>'+
-    '<div style="padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:10px"><button class="btn" id="pxcancel" style="color:var(--sub);font-weight:500">Отмена</button><button class="btn pri" id="pxapply">Назначить</button></div></div>';
-  const ta=o.querySelector("#pxa"), lab=o.querySelector("#pxlabel"), lst=o.querySelector("#pxlist"), applyBtn=o.querySelector("#pxapply");
-  const linesOf=()=>ta.value.split(/\r?\n/).map(l=>l.trim()).filter(Boolean);
-  function render(){ const lines=linesOf(), matched=Math.min(lines.length,targets.length);
-    lab.textContent="Предпросмотр · "+matched+" из "+targets.length;
-    lst.innerHTML=targets.map((name,i)=>{ const val=lines[i]||"";
-      const right=val?'<span class="mono" style="font-size:13px;color:var(--ok-text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(val)+'</span>':'<span style="font-size:13px;color:var(--idle)">пусто</span>';
-      return '<div style="display:grid;grid-template-columns:1fr 1.3fr;gap:12px;align-items:center;padding:9px 14px;border-top:1px solid var(--line2)"><span style="font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(name)+'</span>'+right+'</div>'; }).join("");
-    applyBtn.textContent="Назначить"+(matched?" "+matched:""); }
-  ta.oninput=render; render();
-  o.onclick=e=>{ if(e.target===o) o.remove(); };
-  o.querySelector("#pxcancel").onclick=()=>o.remove();
-  applyBtn.onclick=async ev=>{ const lines=linesOf(), items=[];
-    targets.forEach((name,i)=>{ if(lines[i]) items.push({name,proxy:lines[i]}); });
-    if(!items.length) return toast("Впишите прокси"); ev.target.disabled=true;
-    try{ const r=await api("/api/profiles/set_proxy",{method:"POST",body:JSON.stringify({items})});
-      toast("Прокси назначен: "+(r.done||[]).length+((r.failed||[]).length?", не удалось: "+r.failed.length:"")
-        +((r.bad||[]).length?". Неверный формат у: "+r.bad.join(", "):"")); o.remove(); ASEL.clear(); refresh(); proxyNoticeModal(r); }catch(e){ toast(e.message); ev.target.disabled=false; } };
-  document.body.appendChild(o); ta.focus();
+  pasteGrid({title:"Назначить прокси пачкой", okText:"Назначить", cols:["proxy"], names:targets, width:640,
+    hint:"Щёлкните первую ячейку и вставьте список прокси — он разойдётся вниз, по строке на аккаунт.",
+    async apply(rows, close){ const items=rows.filter(r=>r.proxy).map(r=>({name:r.name,proxy:r.proxy}));
+      try{ const r=await api("/api/profiles/set_proxy",{method:"POST",body:JSON.stringify({items})});
+        toast("Прокси назначен: "+(r.done||[]).length+((r.failed||[]).length?", не удалось: "+r.failed.length:"")
+          +((r.bad||[]).length?". Неверный формат у: "+r.bad.join(", "):"")); close(); ASEL.clear(); refresh(); proxyNoticeModal(r); }catch(e){ toast(e.message); } } });
 }
 
 // --- ЭКРАН: Аккаунты ---------------------------------------------------------
@@ -2230,16 +2352,55 @@ function drawAcc(){
     {label:"Прокси из пачки", icon:"globe", title:"Взять прокси у соседа по папке (та же вторая цифра)", onClick:proxyPack} ]));
 }
 async function bulkAcc(path,key,msg){ const names=[...ASEL]; try{ const r=await api(path,{method:"POST",body:JSON.stringify({names})}); toast((r[key]||[]).length?msg:"Нет подходящих"); ASEL.clear(); refresh(); }catch(e){ toast(e.message); } }
+// «Заменить пачкой»: аккаунты заранее не выбраны — имя стоит в самой строке, поэтому
+// список вставляют одним полем, а таблица под ним показывает, как он понят. Строки,
+// которые разобрать не удалось, раньше молча отбрасывались; теперь они видны, и пока
+// они есть, замена не уходит — иначе часть пачки терялась бы незаметно.
+function bulkLines(text){ const out=[]; (text||"").split(/\r?\n/).forEach((raw,i)=>{ const line=raw.trim(); if(!line) return;
+  const p=parseBulk(line)[0]; out.push(p?Object.assign({line:i+1},p):{line:i+1,raw:line,bad:true}); }); return out; }
 function openBulkReplace(){
   const o=document.createElement("div"); o.className="over";
-  o.innerHTML='<div class="modal"><div style="padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:600">Заменить пачкой</div><div style="font-size:13px;color:var(--muted);margin-top:3px">Строки <b style="color:var(--sub)">имя логин:пароль</b> — сразу в очередь на пересоздание и вход.</div></div>'+
-    '<div style="padding:18px 22px"><textarea id="bta" style="width:100%;height:130px;resize:vertical;padding:12px 14px;border:1px solid var(--line);border-radius:10px;font-family:var(--mono);font-size:13px;line-height:1.6;background:var(--soft)" placeholder="vk-79990000000 79991112222:pass"></textarea></div>'+
-    '<div style="padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:10px"><button class="btn" id="bcancel">Отмена</button><button class="btn pri" id="bapply">Заменить</button></div></div>';
-  o.onclick=e=>{ if(e.target===o) o.remove(); };
-  o.querySelector("#bcancel").onclick=()=>o.remove();
-  o.querySelector("#bapply").onclick=async ev=>{ const items=parseBulk(o.querySelector("#bta").value); if(!items.length) return toast("Формат: имя логин:пароль"); ev.target.disabled=true;
-    try{ const r=await api("/api/replace",{method:"POST",body:JSON.stringify({items})}); toast("В очередь: "+r.done.length+(r.bad.length?", пропущено: "+r.bad.length:"")); o.remove(); showTaken(r.taken); refresh(); }catch(e){ toast(e.message); ev.target.disabled=false; } };
-  document.body.appendChild(o); o.querySelector("#bta").focus();
+  o.innerHTML='<div class="modal" style="width:720px">'+
+    '<div class="pg-h"><div class="t">Заменить пачкой</div><div class="s">По строке на аккаунт: <b>имя логин:пароль</b>. Аккаунты сразу встанут в очередь на пересоздание и вход.</div></div>'+
+    '<div class="pg-b"><div class="pg-in"><textarea class="f mono" id="bta" rows="6" placeholder="vk-79990000000 79991112222:pass" aria-label="Список: имя логин:пароль" autocomplete="off" spellcheck="false"></textarea></div>'+
+      '<div class="pgt pgs" id="btbl" style="--pgc:minmax(0,1.3fr) minmax(0,1fr) minmax(0,1fr)"></div></div>'+
+    '<div class="pg-w"></div>'+
+    '<div class="pg-f"><button class="btn" id="bcancel">Отмена</button><button class="btn pri" id="bapply"></button></div></div>';
+  const ta=o.querySelector("#bta"), tbl=o.querySelector("#btbl"), warnBox=o.querySelector(".pg-w"), ok=o.querySelector("#bapply");
+  const known=new Set((ACC||[]).map(a=>a.name));
+  const cell=(t,cls)=>'<div class="'+cls+'" title="'+esc(t)+'">'+esc(t)+'</div>';
+  let good=[], busy=false;
+  function render(){ const ls=bulkLines(ta.value); good=ls.filter(x=>!x.bad);
+    const bad=ls.length-good.length, cnt={}; good.forEach(x=>{ cnt[x.name]=(cnt[x.name]||0)+1; });
+    const fresh=x=>known.size>0&&!known.has(x.name), colonOf=x=>/:$/.test(x.password);
+    const dup=Object.keys(cnt).filter(k=>cnt[k]>1).length, nw=good.filter(fresh).length, colon=good.filter(colonOf).length;
+    tbl.innerHTML=ls.length?'<div class="r h"><div>Аккаунт</div><div>Логин</div><div>Пароль</div></div>'+
+      ls.map(x=>x.bad?'<div class="r"><div class="nm bad">строка '+x.line+'</div>'+cell(x.raw,"v mono bad sp")+'</div>'
+        :'<div class="r">'+cell(x.name,"nm"+((cnt[x.name]>1||fresh(x))?" w":""))+cell(x.login,"v mono")+cell(x.password,"v mono"+(colonOf(x)?" w":""))+'</div>').join(""):"";
+    const notes=[];
+    if(bad) notes.push({cls:"bad",text:bad+" "+plural(bad,"строку","строки","строк")+" не разобрать — нужен вид имя логин:пароль. Исправьте или удалите."});
+    if(colon) notes.push({cls:"w",text:"У "+colon+" "+plural(colon,"пароля","паролей","паролей")+" "+PG_COLON,act:"Убрать двоеточия",fix:"colon"});
+    if(dup) notes.push({cls:"w",text:dup+" "+plural(dup,"аккаунт указан","аккаунта указаны","аккаунтов указано")+" больше одного раза — оставьте по одной строке."});
+    if(nw) notes.push({cls:"w",text:nw+" "+plural(nw,"имени","имён","имён")+" нет в списке аккаунтов на сайте — проверьте, не опечатка ли."});
+    pgNotes(warnBox, notes);
+    ok.textContent="Заменить"+(good.length?" "+good.length:""); ok.disabled=busy||!good.length||!!bad;
+    ok.title=bad?"Сначала исправьте или удалите непонятные строки":""; }
+  ta.oninput=render;
+  warnBox.addEventListener("click",e=>{ if(!e.target.closest("[data-fix]")) return;
+    // двоеточия снимаем у самого пароля (первое слово после «логин:»), а не у конца строки
+    ta.value=ta.value.split(/\r?\n/).map(l=>{ const p=parseBulk(l)[0], ci=l.indexOf(":");
+      return (p&&/:$/.test(p.password))?l.slice(0,ci+1)+l.slice(ci+1).replace(/^(\s*\S*?):+(?=\s|$)/,"$1"):l; }).join("\n"); render(); });
+  const close=()=>o.remove();
+  o.onclick=e=>{ if(e.target===o&&!ta.value.trim()) close(); };
+  o.querySelector("#bcancel").onclick=close;
+  ok.onclick=async()=>{ if(busy) return;
+    const items=good.map(x=>({name:x.name,login:x.login,password:x.password})); busy=true; render();
+    try{ const r=await api("/api/replace",{method:"POST",body:JSON.stringify({items})}), np=r.need_proxy||[];
+      // без профиля и без прокси замену не ставят — говорим, кого именно, иначе строка терялась молча
+      toast("В очередь: "+r.done.length+(r.bad.length?", пропущено: "+r.bad.length:"")+
+        (np.length?" · нет профиля и прокси — не поставлены: "+np.slice(0,5).join(", ")+(np.length>5?" и ещё "+(np.length-5):""):""), np.length?10000:0);
+      close(); showTaken(r.taken); refresh(); }catch(e){ toast(e.message); busy=false; render(); } };
+  document.body.appendChild(o); render(); ta.focus();
 }
 function parseBulk(text){ const out=[]; (text||"").split(/\r?\n/).forEach(line=>{ line=line.trim(); const ci=line.indexOf(":"); if(ci<0) return;
   const before=line.slice(0,ci).trim().split(/\s+/).filter(Boolean); const after=line.slice(ci+1).trim().split(/\s+/).filter(Boolean);
