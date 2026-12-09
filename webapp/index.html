@@ -509,6 +509,9 @@ a.fo:hover{color:var(--ink)}
 .ck-more:hover{background:var(--hover);color:var(--ink)}
 
 /* ---------- узкие экраны ---------- */
+/* строка управления в одну линию не вмещает подпись «Сверить с антиком» — остаётся значок
+   (подсказка — в title); на ≤1000 строка переносится, и подпись снова есть где показать */
+@media (min-width:1000.02px) and (max-width:1359.98px){ #antikBtn .lb{display:none} #antikBtn{padding:0 9px} }
 /* уже 1240: меню значками, чтобы таблице хватало ширины */
 @media (max-width:1239px){
   .app{grid-template-columns:60px minmax(0,1fr)}
@@ -947,7 +950,7 @@ function drawDetBody(p,tickets,list){
     '<div class="btns">'+searchField("iq",IQ,"поиск аккаунта")+
       '<button class="b2'+(ITAB==="all"?"":" fon")+'" id="itFilter" title="Показать только аккаунты с выбранным статусом">'+(ITAB==="all"?ft[1]:ft[1]+" · "+cnt[ITAB])+ic("down")+'</button>'+
       '<button class="b1" id="giveAll"'+(waitN?'':' disabled title="Здесь нечего выдавать"')+'>Выдать всё · '+waitN+'</button>'+
-      '<button class="b2" id="moreBtn" title="Ещё действия для заявки">Ещё'+ic("down")+'</button></div></header>';
+      antikBtn()+'<button class="b2" id="moreBtn" title="Ещё действия для заявки">Ещё'+ic("down")+'</button></div></header>';
   const headRow='<div class="tr e h"><input type="checkbox" id="selall" title="Отметить все — тогда выдастся только отмеченное" aria-label="Отметить все">'+
     '<div class="td">Аккаунт</div><div class="td">Статус</div><div class="fl"><div>Логин : пароль</div><div>Прокси</div><div>ID ВК</div></div><div></div></div>';
   let body="", lastG=null;
@@ -987,6 +990,7 @@ function drawDetBody(p,tickets,list){
       const np=(r.no_profile||[]).length;
       toast("Возвращено в очередь: "+(r.resumed||[]).length+(np?(" · без профиля: "+np+" — впишите прокси и «Заменить»"):""));
       refresh(); }catch(e){ toast(e.message); } };
+  const ab=box.querySelector("#antikBtn"); if(ab) ab.onclick=()=>antikSync();
   const mb=box.querySelector("#moreBtn"); if(mb) mb.onclick=()=>{
     // копируем отмеченные, а если ничего не отмечено — всю заявку
     const sel=selectedNames(box), only=sel.size?" — отмеченные":"";
@@ -1289,6 +1293,11 @@ function showTaken(list){ if(!list||!list.length) return;
 // освобождаем только после подтверждения: человек видит имена, а сервер перепроверяет их
 // по свежему списку антика — один неполный ответ антика не должен разрешить дубль.
 let ANTIK_BUSY=false;
+// Кнопка «Сверить с антиком» — отдельно в строке управления (заявка и «Аккаунты»),
+// а не в меню «Ещё»: ею пользуются часто, в меню её не находили.
+function antikBtn(){ const at=CACHE.antikAt?agoText(CACHE.antikAt):"";
+  return '<button class="b2" id="antikBtn" title="Обновить папки из антика и найти аккаунты, чей профиль там удалён (их логины можно освободить). Само это происходит раз в несколько часов'+
+    (at?". Последняя сверка — "+esc(at):"")+'" aria-label="Сверить с антиком">'+ic("refresh")+'<span class="lb">Сверить с антиком</span></button>'; }
 async function antikSync(btn){
   if(ANTIK_BUSY) return; ANTIK_BUSY=true;
   const tst=document.getElementById("toast");
@@ -2359,7 +2368,7 @@ function drawAcc(){
   const head='<header class="top"><div class="cx"><h1><button class="pk" id="accPick" title="Выбрать папку" aria-haspopup="true"><span>'+esc(title)+'</span>'+ic("down")+'</button></h1></div>'+
     '<div class="btns">'+searchField("accq",ACCQ,"профиль или заявитель")+
       '<button class="b2'+(ACCTAB==="all"?"":" fon")+'" id="accFilter" title="Показать только аккаунты с выбранным статусом">'+(ACCTAB==="all"?f[1]:f[1]+" · "+cnt[ACCTAB])+ic("down")+'</button>'+
-      '<button class="b1" id="bulkRepl">'+ic("plus")+'Заменить пачкой</button>'+
+      '<button class="b1" id="bulkRepl">'+ic("plus")+'Заменить пачкой</button>'+antikBtn()+
       '<button class="b2" id="accMore" title="Ещё действия для раздела">Ещё'+ic("down")+'</button></div></header>';
   const allSel=page.length>0&&page.every(a=>ASEL.has(a.name)), someSel=page.some(a=>ASEL.has(a.name));
   const allT=pages>1?"Отметить все на странице":"Отметить все";
@@ -2402,9 +2411,8 @@ function drawAcc(){
   wrap.querySelector("#accFilter").onclick=ev=>openMenu(ev.currentTarget, ACCTABS.map(d=>({label:d[1], note:cnt[d[0]], on:ACCTAB===d[0],
     onClick:()=>{ ACCTAB=d[0]; ASEL.clear(); _accScroll=0; ACCPAGE=0; drawAcc(); }})), {width:230});
   wrap.querySelector("#bulkRepl").onclick=openBulkReplace;
+  wrap.querySelector("#antikBtn").onclick=()=>antikSync();
   wrap.querySelector("#accMore").onclick=ev=>openMenu(ev.currentTarget, [
-    {label:"Сверить с антиком", icon:"refresh", note:CACHE.antikAt?agoText(CACHE.antikAt):"",
-     title:"Обновить папки из антика и найти аккаунты, чей профиль там удалён (их логины можно освободить). Само это происходит раз в несколько часов", onClick:()=>antikSync()},
     {label:"Что значат статусы", icon:"help", onClick:openLegend} ], {width:270});
   const aa=wrap.querySelector("#accAll"); if(aa){ aa.indeterminate=someSel&&!allSel;
     aa.onclick=()=>{ if(allSel) page.forEach(a=>ASEL.delete(a.name)); else page.forEach(a=>ASEL.add(a.name)); drawAcc(); }; }
