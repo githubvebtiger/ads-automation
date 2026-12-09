@@ -17,6 +17,7 @@ import os
 import re
 import shutil
 import threading
+import time
 
 from contextlib import asynccontextmanager, contextmanager
 
@@ -44,6 +45,16 @@ import webauth
 WEBAPP_DIR = Path(__file__).parent / "webapp"
 LOGS_DIR = Path(__file__).parent / "logs"     # скриншоты/дампы входа (logs/<имя>_XX_*.png)
 INIT_MAX_AGE = int(os.environ.get("VK_WEBAPP_INIT_MAX_AGE", "86400"))
+# Сессия сайта в браузере. Раньше жила сутки от входа и не продлевалась — выкидывало
+# посреди работы. Теперь живёт SESSION_MAX_AGE с ПОСЛЕДНЕГО захода: раз в
+# SESSION_RENEW_AFTER cookie перевыпускается со свежим временем. Права при этом не
+# копятся: роль читается заново на каждом запросе (снятому с роли сессия не поможет).
+SESSION_MAX_AGE = int(os.environ.get("VK_WEBAPP_SESSION_MAX_AGE", str(30 * 86400)))
+SESSION_RENEW_AFTER = int(os.environ.get("VK_WEBAPP_SESSION_RENEW_AFTER", str(12 * 3600)))
+if SESSION_MAX_AGE <= 0:                 # 0 у cookie — «удалить сразу», а не «без срока»
+    SESSION_MAX_AGE = 30 * 86400
+if not 0 < SESSION_RENEW_AFTER < SESSION_MAX_AGE:
+    SESSION_RENEW_AFTER = SESSION_MAX_AGE // 2
 # Срок жизни ссылки-автологина из бота (короткий: ссылка одноразовая по смыслу).
 LINK_MAX_AGE = int(os.environ.get("VK_WEBAPP_LINK_MAX_AGE", "300"))
 # Имя бота без @ — для кнопки «Войти через Telegram» на сайте.
@@ -68,6 +79,67 @@ async def _lifespan(_app):
 app = FastAPI(title="ads-automation webapp", lifespan=_lifespan)
 
 _token_cache = {"v": None}
+
+
+def _session_gen(chat_id) -> int:
+    """Поколение сессий человека: «Выйти» его увеличивает, и все выданные ему раньше
+    сессии сайта (в том числе скопированные с его браузера) перестают действовать."""
+    with db.connect() as conn:
+        return int(db.get_setting(conn, f"websess:{int(chat_id)}", "0") or 0)
+
+
+def _bump_session_gen(chat_id) -> None:
+    with db.connect() as conn:
+        key = f"websess:{int(chat_id)}"
+        db.set_setting(conn, key, str(int(db.get_setting(conn, key, "0") or 0) + 1), by="logout")
+
+
+def _set_session_cookie(resp, payload: dict) -> None:
+    # kind=web — сессия сайта; g — поколение (см. _session_gen). Ссылка входа из бота
+    # подписана тем же секретом и того же вида, но без kind — сессией она не продлевается
+    cid = int(payload["chat_id"])
+    tok = webauth.make_session({"chat_id": cid, "username": payload.get("username"),
+                                "kind": "web", "g": _session_gen(cid)}, _session_secret())
+    resp.set_cookie(COOKIE, tok, max_age=SESSION_MAX_AGE, httponly=True,
+                    secure=True, samesite="lax")
+
+
+def _read_web_session(tok: str) -> dict | None:
+    """Сессия сайта из cookie. Своя (kind=web) — до SESSION_MAX_AGE с последнего
+    продления и пока не нажали «Выйти» (поколение совпадает). Без kind — выданные до
+    продления сессий (и ссылка из бота, если её вставить вместо cookie) — как раньше:
+    до INIT_MAX_AGE от выдачи и без продления."""
+    s = webauth.read_session(tok, _session_secret(), 0)
+    if not s or not s.get("chat_id"):
+        return None
+    age = time.time() - int(s.get("ts") or 0)
+    if s.get("kind") == "web":
+        if age > SESSION_MAX_AGE or int(s.get("g") or 0) != _session_gen(s["chat_id"]):
+            return None
+    elif INIT_MAX_AGE and age > INIT_MAX_AGE:
+        return None
+    return s
+
+
+@app.middleware("http")
+async def _renew_session(request: Request, call_next):
+    """Продлевает сессию сайта, пока ею пользуются (см. SESSION_MAX_AGE). Не трогаем
+    ответы, которые сами ставят или стирают cookie (вход, выход): иначе выход тут же
+    отменился бы перевыпуском."""
+    resp = await call_next(request)
+    tok = request.cookies.get(COOKIE)
+    if (not tok or resp.status_code >= 400 or "set-cookie" in resp.headers
+            or request.url.path.startswith("/auth/")):
+        return resp
+    try:
+        s = _read_web_session(tok)
+        # только своя сессия (не ссылка из бота) и только тому, у кого есть роль
+        if (s and s.get("kind") == "web" and time.time() - int(s.get("ts") or 0) > SESSION_RENEW_AFTER
+                and bot._role(s["chat_id"], s.get("username"))):
+            _set_session_cookie(resp, s)
+    except Exception as exc:                    # продление — не повод ронять ответ
+        print(f"[webapp] сессию не продлили: {exc!r}", flush=True)
+    return resp
 
 
 def _bot_token() -> str:
@@ -114,7 +186,7 @@ def current_user(request: Request,
             return _user(u.get("id"), u.get("username"), _tg_name(u))
     tok = request.cookies.get(COOKIE)
     if tok:
-        s = webauth.read_session(tok, _session_secret(), INIT_MAX_AGE)
+        s = _read_web_session(tok)
         if s:
             return _user(s.get("chat_id"), s.get("username"))
     raise HTTPException(status_code=401, detail="Не авторизовано.")
@@ -295,16 +367,18 @@ def auth_tg(s: str = ""):
     if not data or not data.get("chat_id"):
         raise HTTPException(status_code=401, detail="Ссылка входа недействительна или истекла.")
     bot._remember_contact(data.get("chat_id"), data.get("username"))
-    tok = webauth.make_session({"chat_id": int(data["chat_id"]), "username": data.get("username")},
-                               _session_secret())
     resp = RedirectResponse("/", status_code=302)
-    resp.set_cookie(COOKIE, tok, max_age=INIT_MAX_AGE, httponly=True,
-                    secure=True, samesite="lax")
+    _set_session_cookie(resp, data)
     return resp
 
 
 @app.get("/auth/logout")
-def auth_logout():
+def auth_logout(request: Request):
+    # «Выйти» гасит все сессии сайта этого человека, а не только cookie в этом браузере:
+    # сессия живёт месяц, и скопированная иначе пережила бы выход
+    s = _read_web_session(request.cookies.get(COOKIE) or "")
+    if s:
+        _bump_session_gen(s["chat_id"])
     resp = RedirectResponse("/", status_code=302)
     resp.delete_cookie(COOKIE)
     return resp

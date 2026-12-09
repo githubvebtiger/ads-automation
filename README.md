@@ -80,7 +80,9 @@ python batch_login.py     # все аккаунты с profile_id из accounts.
 | `VK_WEBAPP_URL` | публичный HTTPS-адрес Mini App (пусто = веб-интерфейс выкл.) | — |
 | `VK_TEST_WEBAPP_URL` | адрес тестовой копии сайта для команды `/testsite` (пусто = команды нет) | — |
 | `VK_WEBAPP_PORT` | локальный порт бэкенда Mini App (uvicorn) | `8080` |
-| `VK_WEBAPP_INIT_MAX_AGE` | макс. возраст подписи Telegram (initData/виджет/сессия), с | `86400` |
+| `VK_WEBAPP_INIT_MAX_AGE` | макс. возраст подписи Telegram (initData) и старых сессий без продления, с | `86400` |
+| `VK_WEBAPP_SESSION_MAX_AGE` | сессия сайта в браузере: сколько живёт с последнего захода, с | `2592000` (30 дней) |
+| `VK_WEBAPP_SESSION_RENEW_AFTER` | как часто продлевать сессию (перевыпуск cookie), с | `43200` (12 ч) |
 | `VK_BOT_USERNAME` | имя бота без `@` — для кнопки «Войти через Telegram» на сайте | — |
 | `VK_WEBAPP_SECRET` | секрет подписи cookie-сессии (по умолчанию — производный от токена) | — |
 

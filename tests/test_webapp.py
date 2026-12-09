@@ -1,5 +1,7 @@
 """Тесты веб-API Mini App. Требуют FastAPI (на CI есть; локально — пропускаются)."""
 
+import time
+
 import pytest
 
 pytest.importorskip("fastapi")
@@ -61,6 +63,96 @@ def test_auth_tg_link_logs_in(client):
     assert r.status_code == 302                         # ссылка принята, cookie поставлена
     me = client.get("/api/me")
     assert me.status_code == 200 and me.json()["role"] == "admin"
+
+
+def test_session_lasts_beyond_a_day_and_renews(client, monkeypatch):
+    """Сессия сайта не кончается через сутки: старше суток, но моложе SESSION_MAX_AGE —
+    пускает и перевыпускает cookie со свежим временем. Старше SESSION_MAX_AGE — 401."""
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+    secret = webauth.session_secret(TOKEN)
+    now = int(time.time())
+    client.cookies.set(webapp.COOKIE, webauth.make_session({"chat_id": 555, "username": "boss", "kind": "web"},
+                                                           secret, now=now - 3 * 86400))
+    r = client.get("/api/me")
+    assert r.status_code == 200 and r.json()["role"] == "admin"
+    renewed = (r.cookies.get(webapp.COOKIE) or "").strip('"')      # значение приходит в кавычках
+    assert renewed and webauth.read_session(renewed, secret, 60)["chat_id"] == 555   # ts — свежий
+    # свежую сессию не перевыпускаем на каждом запросе
+    client.cookies.clear()                  # в банке клиента осталась и cookie из ответа
+    client.cookies.set(webapp.COOKIE, renewed)
+    assert client.get("/api/me").cookies.get(webapp.COOKIE) is None
+    client.cookies.clear()
+    client.cookies.set(webapp.COOKIE, webauth.make_session(
+        {"chat_id": 555, "kind": "web"}, secret, now=now - webapp.SESSION_MAX_AGE - 10))
+    assert client.get("/api/me").status_code == 401
+
+
+def test_session_without_kind_lives_only_a_day_and_is_not_renewed(client):
+    """Токен без kind=web (cookie до продления сессий или ссылка из бота, вставленная
+    вместо cookie) — как раньше: не дольше суток и без продления, иначе утёкшая ссылка
+    из бота превращалась бы в вечную сессию."""
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+    secret = webauth.session_secret(TOKEN)
+    now = int(time.time())
+    client.cookies.set(webapp.COOKIE, webauth.make_session({"chat_id": 555}, secret, now=now - 2 * 86400))
+    assert client.get("/api/me").status_code == 401
+    client.cookies.clear()
+    client.cookies.set(webapp.COOKIE, webauth.make_session({"chat_id": 555}, secret, now=now - 13 * 3600))
+    r = client.get("/api/me")
+    assert r.status_code == 200 and r.cookies.get(webapp.COOKIE) is None
+
+
+def test_logout_revokes_all_web_sessions_of_the_user(client):
+    """«Выйти» гасит и скопированную сессию: поколение сессий человека растёт."""
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+    secret = webauth.session_secret(TOKEN)
+    tok = webauth.make_session({"chat_id": 555, "kind": "web", "g": 0}, secret)
+    client.cookies.set(webapp.COOKIE, tok)
+    assert client.get("/api/me").status_code == 200
+    client.get("/auth/logout", follow_redirects=False)
+    client.cookies.clear()
+    client.cookies.set(webapp.COOKIE, tok)                 # копия старой cookie
+    assert client.get("/api/me").status_code == 401
+    # новый вход после выхода работает
+    client.cookies.clear()
+    r = client.get("/auth/tg", params={"s": webauth.make_session({"chat_id": 555}, secret)},
+                   follow_redirects=False)
+    client.cookies.set(webapp.COOKIE, (r.cookies.get(webapp.COOKIE) or "").strip('"'))
+    assert client.get("/api/me").status_code == 200
+
+
+def test_session_is_not_renewed_without_role(client):
+    """Роль сняли — сессию не продлеваем (иначе она жила бы вечно на опросах с 403)."""
+    secret = webauth.session_secret(TOKEN)
+    client.cookies.set(webapp.COOKIE, webauth.make_session(
+        {"chat_id": 556, "kind": "web"}, secret, now=int(time.time()) - 3 * 86400))
+    assert client.get("/api/me").cookies.get(webapp.COOKIE) is None
+
+
+def test_auth_tg_link_sets_web_session(client):
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+    secret = webauth.session_secret(TOKEN)
+    r = client.get("/auth/tg", params={"s": webauth.make_session({"chat_id": 555}, secret)},
+                   follow_redirects=False)
+    s = webauth.read_session((r.cookies.get(webapp.COOKIE) or "").strip('"'), secret, 60)
+    assert s["chat_id"] == 555 and s["kind"] == "web"
+
+
+def test_logout_is_not_undone_by_renewal(client):
+    """Выход стирает cookie; продление не должно тут же поставить её обратно (сессия
+    живая и уже просится на продление)."""
+    with db.connect() as c:
+        db.set_role(c, "555", "admin")
+    secret = webauth.session_secret(TOKEN)
+    client.cookies.set(webapp.COOKIE, webauth.make_session(
+        {"chat_id": 555, "kind": "web"}, secret, now=int(time.time()) - 13 * 3600))
+    r = client.get("/auth/logout", follow_redirects=False)
+    sc = r.headers.get_list("set-cookie") if hasattr(r.headers, "get_list") else [r.headers.get("set-cookie", "")]
+    assert len(sc) == 1 and ('Max-Age=0' in sc[0] or 'expires=' in sc[0].lower())
 
 
 def test_auth_tg_rejects_expired_and_garbage(client):
