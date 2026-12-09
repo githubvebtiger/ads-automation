@@ -688,7 +688,9 @@ def api_request(body: RequestBody, u: dict = Depends(require("admin", "issuer", 
     # только на этапе входа, часами позже. Не блокируем — Undetectable может лежать,
     # да и профиль иногда создаётся позже; просто предупреждаем.
     unknown = sorted(bot._unknown_profiles(names_made)) if names_made else []
-    return {"created": created, "foreign": foreign, "unknown": unknown}
+    # ticket и chat — чтобы панель сразу открыла созданную заявку (у кого она и какая)
+    return {"created": created, "foreign": foreign, "unknown": unknown,
+            "ticket": ticket if created else "", "chat": chat if created else ""}
 
 
 @app.post("/api/request/preview")

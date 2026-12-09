@@ -1878,6 +1878,8 @@ function openRequest(person, prefill){
     ev.target.disabled=true;
     try{ if(!(await confirmRequestProxies(names,target,t=>{ o.querySelector("#rta").value=t; }))){ ev.target.disabled=false; return; }
       const r=await api("/api/request",{method:"POST",body:JSON.stringify({names,target,reason:rr.reason})}); o.remove();
+      // сразу открываем созданную заявку — у того, на кого она оформлена; искать её в списке не нужно
+      if(r.ticket){ PERSON=String(r.chat); SELTICKET="t:"+r.ticket; ITAB="all"; IQ=""; _detScroll=0; }
       await requestResultModal(r, nms=>openRequest(person, nms)); refresh(); }catch(e){ toast(e.message); ev.target.disabled=false; } };
   document.body.appendChild(o); const rta=o.querySelector("#rta");
   if(prefill&&prefill.length) rta.value=prefill.join("\n");

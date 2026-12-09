@@ -195,6 +195,8 @@ def test_request_on_behalf_of_employee(client):
     accs = client.get("/api/accounts", headers=h).json()["items"]
     row = next(i for i in accs if i["name"] == "vk-x")
     assert row["requested_chat"] == "900" and row["requested_by"] == "Иван Иванов"
+    # панель сразу открывает созданную заявку: у кого она и её id
+    assert r.json()["chat"] == "900" and r.json()["ticket"] == row["ticket"] != ""
 
 
 def test_request_with_proxy_sets_account_proxy(client):
