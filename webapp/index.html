@@ -1422,6 +1422,19 @@ function wireDetRows(box){
     const push=()=>{ const v=inp.value.trim(); if(!v||v===last.trim()||v===inflight||v===rejected) return; send(v); };
     inp.addEventListener("keydown",e=>{ if(e.key==="Enter") inp.blur(); });
     inp.addEventListener("blur",push); });
+  // В поле «логин : пароль» строки вставили логин:пароль:прокси — прокси уходит в поле
+  // «Прокси» этой строки и сохраняется как обычно (с проверкой смены), иначе он оказался бы
+  // в пароле и вход не прошёл бы.
+  // Только когда поле пустое или выделено целиком — иначе это правка, и вставка обычная.
+  box.querySelectorAll(".cr").forEach(inp=>inp.addEventListener("paste",e=>{
+    const txt=((e.clipboardData||window.clipboardData).getData("text")||"").trim();
+    if(!txt||/[\r\n]/.test(txt)) return;
+    const whole=!inp.value.trim()||(inp.selectionStart===0&&inp.selectionEnd===inp.value.length);
+    const s=whole&&splitCredProxy(credPxCells(txt.split("\t"))), pin=s&&box.querySelector('.px[data-name="'+cssq(inp.dataset.name)+'"]');
+    if(!pin) return;
+    e.preventDefault();
+    inp.value=s.cred; inp.dispatchEvent(new Event("input",{bubbles:true}));   // черновик сохранится как при наборе
+    pin.value=s.proxy; pin.dispatchEvent(new Event("blur")); }));   // сохранение скажет «Прокси сохранён» (или что не так)
 }
 // Прокси профилей из ответа /api/profiles/status — в кэш. Профиля нет или прокси с него
 // сняли — забываем: иначе проверка смены прокси сравнивала бы с давно снятым.
@@ -1520,11 +1533,32 @@ function validProxy(p){ const a=String(p||"").trim().split(":");
   if(!/^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(a[0])||!/^[0-9]{1,5}$/.test(a[1])||+a[1]<1||+a[1]>65535) return false;
   if(/^[0-9.]+$/.test(a[0])){ const o=a[0].split("."); return o.length===4&&o.every(x=>+x<=255); }
   return true; }
-// check(v) → "bad" (в таком виде данные не уйдут), "colon" (подозрительно, но решает человек) или "".
+// «логин:пароль» и прокси одной строкой: логин:пароль:хост:порт[:логин:пароль], или через
+// пробел. → {cred, proxy} или null. Прокси ищем с конца: сперва 4 поля, затем 2 — и только если
+// перед ним остаётся полноценный «логин:пароль». Без этого вся строка ушла бы в пароль, и вход
+// не прошёл бы. Через двоеточие прокси из 2 полей принимаем только с IP: в пароле бывают
+// двоеточия, и «…:Pass.word:123» иначе приняли бы за прокси.
+const PX_IP=/^\d{1,3}(\.\d{1,3}){3}:/;
+function splitCredProxy(s){ s=String(s||"").trim(); if(!s) return null;
+  const ws=s.split(/\s+/);
+  if(ws.length>1){ const px=ws[ws.length-1], left=ws.slice(0,-1).join(" ");
+    if(validProxy(px)&&left.includes(":")&&parseCred(left)) return {cred:left, proxy:px}; }
+  const p=s.split(":");
+  for(const n of [4,2]){ if(p.length<n+2) continue;
+    const px=p.slice(-n).join(":"), left=p.slice(0,-n).join(":"), c=parseCred(left);
+    if(validProxy(px)&&(n===4||PX_IP.test(px))&&c&&!/\s/.test(left)) return {cred:left, proxy:px}; }
+  return null; }
+// Строка из таблицы (ячейки через табуляцию): «логин:пароль ⇥ прокси» в двух последних
+// ячейках → «логин:пароль прокси»; иначе — последняя ячейка, как раньше. Пустые ячейки не
+// выкидываем: пустая последняя — это «этому аккаунту ничего», а не повод взять имя слева.
+function credPxCells(cells){ const l=(cells[cells.length-1]||"").trim(), p=(cells[cells.length-2]||"").trim();
+  return (cells.length>1&&l&&p&&splitCredProxy(p+" "+l))?p+" "+l:l; }
+// check(v) → "bad" (в таком виде данные не уйдут), "colon" (подозрительно, но решает человек),
+// "px" (в ячейке и логин:пароль, и прокси — разнести по столбцам) или "".
 // uniq(v) → ключ, по которому значения столбца не должны повторяться.
 const PG_COLS={
   cred:{label:"Логин и пароль", ph:"логин:пароль", fr:1.25, mono:true, need:"нужен вид логин:пароль",
-    check:v=>{ const c=parseCred(v); return !c?"bad":/:$/.test(c.password)?"colon":""; },
+    check:v=>{ const c=parseCred(v); return !c?"bad":splitCredProxy(v)?"px":/:$/.test(c.password)?"colon":""; },
     uniq:v=>{ const c=parseCred(v); return c?c.login.toLowerCase().replace(/^\+(?=\d+$)/,""):""; }},
   proxy:{label:"Прокси", ph:"host:port:логин:пароль", fr:1.5, mono:true, need:"нужен вид host:port:логин:пароль",
     check:v=>validProxy(v)?"":"bad"},
@@ -1537,7 +1571,8 @@ function pgNotes(box, notes){
 // Список из буфера → строки. Из таблицы строка приходит столбцами через табуляцию — берём
 // последний. Пустая строка внутри списка — это «этому аккаунту ничего»: её сохраняем, иначе всё,
 // что ниже, съехало бы на чужие аккаунты. Исключение — список, набранный через пустую строку.
-function pgLines(txt){ let a=String(txt||"").split(/\r?\n/).map(l=>l.split("\t").pop().trim());
+// pick(ячейки) — что взять из строки таблицы (по умолчанию последний столбец).
+function pgLines(txt, pick){ let a=String(txt||"").split(/\r?\n/).map(l=>(pick||(c=>c.pop()))(l.split("\t")).trim());
   while(a.length&&!a[0]) a.shift();
   while(a.length&&!a[a.length-1]) a.pop();
   if(a.length>2&&a.every((l,i)=>(i%2===0)===!!l)) a=a.filter(Boolean);
@@ -1570,22 +1605,29 @@ function pasteGrid(o){
   const anyValue=()=>cols.some(c=>inputs[c.key].some(i=>i.value.trim()));
   function sync(){
     const notes=[]; let badAll=0;
-    cols.forEach(c=>{ const col=inputs[c.key], seen={}; let n=0, bad=0, colon=0, dup=0;
+    cols.forEach(c=>{ const col=inputs[c.key], seen={}; let n=0, bad=0, colon=0, dup=0, px=0;
       if(c.uniq) col.forEach(inp=>{ const v=inp.value.trim(), k=v&&c.uniq(v); if(k) seen[k]=(seen[k]||0)+1; });
       col.forEach(inp=>{ const v=inp.value.trim(); let st=v?c.check(v):"";
         if(v) n++;
         if(v&&st!=="bad"&&c.uniq&&seen[c.uniq(v)]>1){ dup++; if(!st) st="dup"; }
         if(st==="bad") bad++;
         if(st==="colon") colon++;
-        inp.classList.toggle("bad",st==="bad"); inp.classList.toggle("w",st==="colon"||st==="dup");
-        inp.title=st==="bad"?("Не разобрать — "+c.need):st==="colon"?"Пароль кончается двоеточием":st==="dup"?"Этот логин стоит и в другой строке":v; });
+        if(st==="px") px++;
+        inp.classList.toggle("bad",st==="bad"||st==="px"); inp.classList.toggle("w",st==="colon"||st==="dup");
+        inp.title=st==="bad"?("Не разобрать — "+c.need):st==="colon"?"Пароль кончается двоеточием":st==="dup"?"Этот логин стоит и в другой строке"
+          :st==="px"?"В ячейке и логин:пароль, и прокси":v; });
       if(!n){ over[c.key]=0; undo[c.key]=null; }
       badAll+=bad;
       ov.querySelector('[data-cnt="'+c.key+'"]').textContent=n+" из "+names.length;
       ov.querySelector('[data-clr="'+c.key+'"]').hidden=!n;
       if(bad) notes.push({cls:"bad",text:c.label+": "+bad+" "+plural(bad,"ячейку","ячейки","ячеек")+" не разобрать — "+c.need+"."});
       if(colon) notes.push({cls:"w",text:"У "+colon+" "+plural(colon,"пароля","паролей","паролей")+" "+PG_COLON,act:"Убрать двоеточия",fix:"colon:"+c.key});
-      if(undo[c.key]) notes.push({cls:"w",text:c.label+": вставка заменила "+undo[c.key].n+" "+plural(undo[c.key].n,"заполненную ячейку","заполненные ячейки","заполненных ячеек")+".",act:"Вернуть как было",fix:"undo:"+c.key});
+      // без разноса прокси ушёл бы в пароль — не отправляем, пока не разнесут
+      if(px) notes.push({cls:"bad",text:"В "+px+" "+plural(px,"ячейке","ячейках","ячейках")+" вместе с логином и паролем стоит прокси"+
+        (inputs.proxy?" — его нужно перенести в столбец «Прокси».":" — здесь его вписать некуда, уберите его из строки."),
+        act:inputs.proxy?"Разнести по столбцам":"",fix:"px:"+c.key});
+      badAll+=px;
+      if(undo[c.key]) notes.push({cls:"w",text:(undo[c.key].also?"Логины и прокси":c.label)+": вставка заменила "+undo[c.key].n+" "+plural(undo[c.key].n,"заполненную ячейку","заполненные ячейки","заполненных ячеек")+".",act:"Вернуть как было",fix:"undo:"+c.key});
       if(dup) notes.push({cls:"w",text:"Один и тот же логин стоит в "+dup+" "+plural(dup,"строке","строках","строках")+" — двум аккаунтам его не выдать."});
       if(over[c.key]) notes.push({cls:"w",text:c.label+": не "+plural(over[c.key],"поместилась","поместились","поместилось")+" "+over[c.key]+" "+
         plural(over[c.key],"строка","строки","строк")+" — в списке больше строк, чем аккаунтов от места вставки и ниже."});
@@ -1595,18 +1637,35 @@ function pasteGrid(o){
     const rowsN=names.filter((_,i)=>cols.some(c=>val(c.key,i))).length;
     okBtn.textContent=o.okText+(rowsN?" "+rowsN:""); okBtn.disabled=busy||!rowsN||!!badAll;
     okBtn.title=badAll?"Сначала исправьте отмеченные ячейки":""; }
+  // Строку «логин:пароль» с прокси раскладываем в два столбца: ячейка прокси той же строки.
+  // was/lost — для «Вернуть как было» по каждому столбцу, который вставка затронула.
+  const credPx=inputs.cred&&inputs.proxy;
+  // Отмена разнесённой вставки возвращает оба столбца разом: иначе «Вернуть как было» у
+  // логинов оставила бы вставленные прокси, и их назначили бы чужим аккаунтам.
+  const pairUndo=touched=>{ const n=(touched.cred?touched.cred.n:0)+(touched.proxy?touched.proxy.n:0);
+    undo.cred=n?{was:(touched.cred||{was:inputs.cred.map(x=>x.value)}).was, n, also:touched.proxy?touched.proxy.was:null}:null; };
+  const putRow=(i, l, touched)=>{ const s=credPx&&splitCredProxy(l);
+    const set=(k,v)=>{ const t=inputs[k][i]; if(!touched[k]) touched[k]={was:inputs[k].map(x=>x.value),n:0};
+      if(t.value.trim()&&t.value.trim()!==v) touched[k].n++; t.value=v; };
+    if(s){ set("cred",s.cred); set("proxy",s.proxy); } else set("cred",l); };
   tbl.addEventListener("paste",e=>{ const inp=e.target.closest("input[data-c]"); if(!inp) return;
     const txt=(e.clipboardData||window.clipboardData).getData("text")||"";
-    const lines=pgLines(txt);
-    if(!lines.length||(lines.length===1&&!txt.includes("\t"))) return;    // одна строка — обычная вставка в ячейку
+    const k=inp.dataset.c, cp=k==="cred"&&credPx;
+    // из таблицы «логин:пароль⇥прокси» — оба последних столбца, если это они и есть
+    const lines=pgLines(txt, cp?credPxCells:null);
+    const split=cp&&lines.some(l=>l&&splitCredProxy(l));
+    if(!lines.length||(lines.length===1&&!txt.includes("\t")&&!split)) return;    // одна строка — обычная вставка в ячейку
     e.preventDefault();
-    if(lines.length===1){ inp.value=lines[0]; sync(); return; }
-    const k=inp.dataset.c, col=inputs[k], from=+inp.dataset.i, fit=col.length-from, was=col.map(i=>i.value);
-    let lost=0;
-    lines.slice(0,fit).forEach((l,j)=>{ if(!l) return;                 // пустая строка списка — ячейку не трогаем
-      const t=col[from+j]; if(t.value.trim()&&t.value.trim()!==l) lost++; t.value=l; });
-    undo[k]=lost?{was,n:lost}:null;
-    over[k]=Math.max(0,lines.length-fit); sync();
+    const col=inputs[k], from=+inp.dataset.i, fit=col.length-from, touched={};
+    if(lines.length===1&&!split){ inp.value=lines[0]; sync(); return; }
+    if(cp){ lines.slice(0,fit).forEach((l,j)=>{ if(l) putRow(from+j, l, touched); });
+      pairUndo(touched); }
+    else{ touched[k]={was:col.map(i=>i.value),n:0};
+      lines.slice(0,fit).forEach((l,j)=>{ if(!l) return;               // пустая строка списка — ячейку не трогаем
+        const t=col[from+j]; if(t.value.trim()&&t.value.trim()!==l) touched[k].n++; t.value=l; });
+      undo[k]=touched[k].n?touched[k]:null; }
+    Object.keys(touched).forEach(c=>{ over[c]=Math.max(0,lines.length-fit); });
+    sync();
     // следующий список обычно вставляют следом — курсор в следующий пустой столбец, в ту же строку
     const next=cols.slice(cols.findIndex(c=>c.key===k)+1).find(c=>inputs[c.key].every(i=>!i.value.trim()));
     (next?inputs[next.key][from]:inp).focus(); });
@@ -1619,8 +1678,13 @@ function pasteGrid(o){
     else if(h){ const col=inputs[h.dataset.hc]; (col.find(i=>!i.value.trim())||col[0]).focus(); } });
   warnBox.addEventListener("click",e=>{ const b=e.target.closest("[data-fix]"); if(!b) return;
     const p=b.dataset.fix.split(":"), k=p[1], col=inputs[k];
-    if(p[0]==="undo"&&undo[k]){ undo[k].was.forEach((v,i)=>{ col[i].value=v; }); undo[k]=null; over[k]=0; }
+    if(p[0]==="undo"&&undo[k]){ undo[k].was.forEach((v,i)=>{ col[i].value=v; });
+      if(undo[k].also){ undo[k].also.forEach((v,i)=>{ inputs.proxy[i].value=v; }); undo.proxy=null; over.proxy=0; }
+      undo[k]=null; over[k]=0; }
     else if(p[0]==="colon") col.forEach(i=>{ const v=i.value.trim(); if(v&&PG_COLS[k].check(v)==="colon") i.value=v.replace(/:+$/,""); });
+    else if(p[0]==="px"&&credPx){ const touched={};
+      inputs.cred.forEach((i,j)=>{ const v=i.value.trim(); if(v&&splitCredProxy(v)) putRow(j, v, touched); });
+      if(touched.proxy&&touched.proxy.n){ touched.cred.n=0; pairUndo(touched); } }   // отмена — если затёрли прокси
     sync(); });
   const close=()=>ov.remove();
   // мимо окна с уже вставленными данными не закрываем: промах мышью стоил бы всей вставки
@@ -1636,7 +1700,7 @@ function openPaste(box){
   const editable=[...box.querySelectorAll(".cr")];
   if(!editable.length) return toast("В этой заявке нет аккаунтов, которым можно вписать данные");
   pasteGrid({title:"Массовая вставка", okText:"Заполнить", cols:["cred","proxy","vkid"], names:editable.map(inp=>inp.dataset.name||""),
-    hint:"Щёлкните ячейку и вставьте список — он разойдётся вниз, по строке на аккаунт. Прокси и ID — необязательно.",
+    hint:"Щёлкните ячейку и вставьте список — он разойдётся вниз, по строке на аккаунт. Прокси и ID — необязательно. Строки логин:пароль:прокси сами разойдутся по двум столбцам.",
     async apply(rows, close){
       const pxOf=nm=>box.querySelector('.px[data-name="'+cssq(nm)+'"]');
       let pxItems=rows.filter(r=>r.proxy).map(r=>({name:r.name,proxy:r.proxy,shown:PXCACHE[r.name]||""})), pxErr="";
