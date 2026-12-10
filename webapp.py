@@ -1907,7 +1907,8 @@ def _split_proxy_items(items):
     не должна терять всю вставленную пачку. failed — нет имени или прокси."""
     bad, failed, good = [], [], []
     for it in items:
-        n, p = (it.name or "").strip(), (it.proxy or "").strip()
+        # пробелов в прокси не бывает: «ip : порт» из чата — те же данные, а не ошибка
+        n, p = (it.name or "").strip(), re.sub(r"\s+", "", it.proxy or "")
         if p and not _valid_proxy(p):
             bad.append(n or "(без имени)")
         elif not (n and p):
@@ -2733,7 +2734,7 @@ def api_tg_create(body: TgCreateBody, u: dict = Depends(require("admin", "issuer
         phone = tg_config.clean_phone(body.phone)
     except tg_config.ConfigError as exc:
         raise HTTPException(status_code=400, detail=str(exc).capitalize())
-    proxy = (body.proxy or "").strip()
+    proxy = re.sub(r"\s+", "", body.proxy or "")       # «ip : порт» из чата — тот же прокси
     try:
         tg_config.parse_proxy(proxy)
     except tg_config.ConfigError as exc:

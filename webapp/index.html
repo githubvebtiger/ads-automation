@@ -1419,7 +1419,8 @@ function wireDetRows(box){
         const c=(r.changes||[])[0]||{};
         proxySaved(r, {undo:validProxy(c.prev||"")?()=>send(c.prev,{guess:c.guess}):null}); })
         .catch(err=>toast(err.message)).finally(()=>{ inflight=null; }); };
-    const push=()=>{ const v=inp.value.trim(); if(!v||v===last.trim()||v===inflight||v===rejected) return; send(v); };
+    const push=()=>{ const v=tidyProxy(inp.value); if(v&&v!==inp.value.trim()) inp.value=v;
+      if(!v||v===last.trim()||v===inflight||v===rejected) return; send(v); };
     inp.addEventListener("keydown",e=>{ if(e.key==="Enter") inp.blur(); });
     inp.addEventListener("blur",push); });
   // В поле «логин : пароль» строки вставили логин:пароль:прокси — прокси уходит в поле
@@ -1539,10 +1540,20 @@ function validProxy(p){ const a=String(p||"").trim().split(":");
 // не прошёл бы. Через двоеточие прокси из 2 полей принимаем только с IP: в пароле бывают
 // двоеточия, и «…:Pass.word:123» иначе приняли бы за прокси.
 const PX_IP=/^\d{1,3}(\.\d{1,3}){3}:/;
-function splitCredProxy(s){ s=String(s||"").trim(); if(!s) return null;
+// Пробелы из файлов и чатов: «логин : пароль : ip : порт». В прокси пробелов не бывает вовсе,
+// в логине тоже — убираем их вокруг первого двоеточия (между логином и паролем). Сам пароль не
+// трогаем: «abc : 12» может быть паролем целиком.
+const tidyCred=s=>String(s||"").trim().replace(/^([^:\s]+)\s*:\s*/,"$1:");
+const tidyProxy=s=>String(s||"").replace(/\s+/g,"");
+// Прокси, отделённый пробелом/двоеточием без логина, принимаем только с IP (см. PX_IP).
+const pxStrict=px=>validProxy(px)&&(px.split(":").length===4||PX_IP.test(px));
+function splitCredProxy(s){ s=String(s||"").replace(/\s*:\s*/g,":").trim(); if(!s) return null;   // разделители прокси — тоже без пробелов
   const ws=s.split(/\s+/);
+  // через пробел: «логин:пароль прокси» или «логин пароль прокси»
   if(ws.length>1){ const px=ws[ws.length-1], left=ws.slice(0,-1).join(" ");
-    if(validProxy(px)&&left.includes(":")&&parseCred(left)) return {cred:left, proxy:px}; }
+    if(validProxy(px)&&parseCred(left)){
+      if(left.includes(":")) return {cred:left, proxy:px};
+      if(ws.length===3&&pxStrict(px)) return {cred:ws[0]+":"+ws[1], proxy:px}; } }
   const p=s.split(":");
   for(const n of [4,2]){ if(p.length<n+2) continue;
     const px=p.slice(-n).join(":"), left=p.slice(0,-n).join(":"), c=parseCred(left);
@@ -1552,15 +1563,15 @@ function splitCredProxy(s){ s=String(s||"").trim(); if(!s) return null;
 // ячейках → «логин:пароль прокси»; иначе — последняя ячейка, как раньше. Пустые ячейки не
 // выкидываем: пустая последняя — это «этому аккаунту ничего», а не повод взять имя слева.
 function credPxCells(cells){ const l=(cells[cells.length-1]||"").trim(), p=(cells[cells.length-2]||"").trim();
-  return (cells.length>1&&l&&p&&splitCredProxy(p+" "+l))?p+" "+l:l; }
+  return (cells.length>1&&l&&p.includes(":")&&splitCredProxy(p+" "+l))?p+" "+l:l; }   // слева — именно «логин:пароль», не имя
 // check(v) → "bad" (в таком виде данные не уйдут), "colon" (подозрительно, но решает человек),
 // "px" (в ячейке и логин:пароль, и прокси — разнести по столбцам) или "".
 // uniq(v) → ключ, по которому значения столбца не должны повторяться.
 const PG_COLS={
-  cred:{label:"Логин и пароль", ph:"логин:пароль", fr:1.25, mono:true, need:"нужен вид логин:пароль",
+  cred:{label:"Логин и пароль", ph:"логин:пароль", fr:1.25, mono:true, need:"нужен вид логин:пароль", tidy:tidyCred,
     check:v=>{ const c=parseCred(v); return !c?"bad":splitCredProxy(v)?"px":/:$/.test(c.password)?"colon":""; },
     uniq:v=>{ const c=parseCred(v); return c?c.login.toLowerCase().replace(/^\+(?=\d+$)/,""):""; }},
-  proxy:{label:"Прокси", ph:"host:port:логин:пароль", fr:1.5, mono:true, need:"нужен вид host:port:логин:пароль",
+  proxy:{label:"Прокси", ph:"host:port:логин:пароль", fr:1.5, mono:true, need:"нужен вид host:port:логин:пароль", tidy:tidyProxy,
     check:v=>validProxy(v)?"":"bad"},
   vkid:{label:"ID ВК", ph:"123456789", phm:"ID ВК", fr:.7, mono:false, need:"", check:()=>""}
 };
@@ -1601,13 +1612,14 @@ function pasteGrid(o){
   const over={};                     // сколько строк списка не поместилось при вставке в столбец
   const undo={};                     // столбец до вставки, если она затёрла заполненные ячейки
   let busy=false;                    // идёт отправка: кнопку не включаем, что бы ни печатали
-  const val=(k,i)=>inputs[k][i].value.trim();
+  const tidy=(k,v)=>(PG_COLS[k].tidy||(x=>String(x||"").trim()))(v);
+  const val=(k,i)=>tidy(k,inputs[k][i].value);
   const anyValue=()=>cols.some(c=>inputs[c.key].some(i=>i.value.trim()));
   function sync(){
     const notes=[]; let badAll=0;
     cols.forEach(c=>{ const col=inputs[c.key], seen={}; let n=0, bad=0, colon=0, dup=0, px=0;
-      if(c.uniq) col.forEach(inp=>{ const v=inp.value.trim(), k=v&&c.uniq(v); if(k) seen[k]=(seen[k]||0)+1; });
-      col.forEach(inp=>{ const v=inp.value.trim(); let st=v?c.check(v):"";
+      if(c.uniq) col.forEach(inp=>{ const v=tidy(c.key,inp.value), k=v&&c.uniq(v); if(k) seen[k]=(seen[k]||0)+1; });
+      col.forEach(inp=>{ const v=tidy(c.key,inp.value); let st=v?c.check(v):"";
         if(v) n++;
         if(v&&st!=="bad"&&c.uniq&&seen[c.uniq(v)]>1){ dup++; if(!st) st="dup"; }
         if(st==="bad") bad++;
@@ -1646,8 +1658,8 @@ function pasteGrid(o){
     undo.cred=n?{was:(touched.cred||{was:inputs.cred.map(x=>x.value)}).was, n, also:touched.proxy?touched.proxy.was:null}:null; };
   const putRow=(i, l, touched)=>{ const s=credPx&&splitCredProxy(l);
     const set=(k,v)=>{ const t=inputs[k][i]; if(!touched[k]) touched[k]={was:inputs[k].map(x=>x.value),n:0};
-      if(t.value.trim()&&t.value.trim()!==v) touched[k].n++; t.value=v; };
-    if(s){ set("cred",s.cred); set("proxy",s.proxy); } else set("cred",l); };
+      if(t.value.trim()&&tidy(k,t.value)!==v) touched[k].n++; t.value=v; };
+    if(s){ set("cred",s.cred); set("proxy",s.proxy); } else set("cred",tidyCred(l)); };
   tbl.addEventListener("paste",e=>{ const inp=e.target.closest("input[data-c]"); if(!inp) return;
     const txt=(e.clipboardData||window.clipboardData).getData("text")||"";
     const k=inp.dataset.c, cp=k==="cred"&&credPx;
@@ -1657,12 +1669,12 @@ function pasteGrid(o){
     if(!lines.length||(lines.length===1&&!txt.includes("\t")&&!split)) return;    // одна строка — обычная вставка в ячейку
     e.preventDefault();
     const col=inputs[k], from=+inp.dataset.i, fit=col.length-from, touched={};
-    if(lines.length===1&&!split){ inp.value=lines[0]; sync(); return; }
+    if(lines.length===1&&!split){ inp.value=tidy(k,lines[0]); sync(); return; }
     if(cp){ lines.slice(0,fit).forEach((l,j)=>{ if(l) putRow(from+j, l, touched); });
       pairUndo(touched); }
     else{ touched[k]={was:col.map(i=>i.value),n:0};
       lines.slice(0,fit).forEach((l,j)=>{ if(!l) return;               // пустая строка списка — ячейку не трогаем
-        const t=col[from+j]; if(t.value.trim()&&t.value.trim()!==l) touched[k].n++; t.value=l; });
+        l=tidy(k,l); const t=col[from+j]; if(t.value.trim()&&tidy(k,t.value)!==l) touched[k].n++; t.value=l; });
       undo[k]=touched[k].n?touched[k]:null; }
     Object.keys(touched).forEach(c=>{ over[c]=Math.max(0,lines.length-fit); });
     sync();
@@ -1670,6 +1682,9 @@ function pasteGrid(o){
     const next=cols.slice(cols.findIndex(c=>c.key===k)+1).find(c=>inputs[c.key].every(i=>!i.value.trim()));
     (next?inputs[next.key][from]:inp).focus(); });
   tbl.addEventListener("input",sync);
+  // вставленное одной строкой (обычной вставкой) и набранное — чистим, когда уходят из ячейки
+  tbl.addEventListener("focusout",e=>{ const inp=e.target.closest("input[data-c]"); if(!inp) return;
+    const v=tidy(inp.dataset.c, inp.value); if(v!==inp.value){ inp.value=v; sync(); } });
   tbl.addEventListener("keydown",e=>{ const inp=e.target.closest("input[data-c]"); if(!inp) return;
     const d=(e.key==="Enter"||e.key==="ArrowDown")?1:e.key==="ArrowUp"?-1:0; if(!d) return;
     const t=inputs[inp.dataset.c][+inp.dataset.i+d]; if(t){ e.preventDefault(); t.focus(); t.select(); } });

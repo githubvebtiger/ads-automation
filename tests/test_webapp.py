@@ -508,6 +508,20 @@ def test_set_proxy_skips_bad_format_and_reports_shared(client, monkeypatch):
         assert db.get_account(c, "c")["proxy"] == "3.3.3.3:80:a:b"     # мусор не записали
 
 
+def test_set_proxy_strips_spaces(client, monkeypatch):
+    """«ip : порт : логин : пароль» из чата — тот же прокси, без пробелов, а не ошибка."""
+    monkeypatch.setattr(undetectable, "resolve_profile_id",
+                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no api")))
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        c.execute("INSERT INTO accounts(name, proxy) VALUES('a', '1.1.1.1:80:a:b')")
+    r = client.post("/api/profiles/set_proxy", json={"items": [
+        {"name": "a", "proxy": " 2.2.2.2 : 80 :\tu : p "}]}, headers=_hdr({"id": 777}))
+    assert r.json()["done"] == ["a"] and r.json()["bad"] == []
+    with db.connect() as c:
+        assert db.get_account(c, "a")["proxy"] == "2.2.2.2:80:u:p"
+
+
 def test_set_proxy_swap_is_not_reported_as_shared(client, monkeypatch):
     """Два аккаунта меняются прокси в одной пачке — после записи общих нет, и
     предупреждать не о чем (их старые прокси в БД держателями не считаем)."""
