@@ -50,6 +50,13 @@ def test_me_returns_role(client):
     assert r.json()["role"] == "admin"
 
 
+def test_favicon_is_served_without_login(client):
+    r = client.get("/favicon.ico")
+    assert r.status_code == 200 and r.headers["content-type"] == "image/x-icon"
+    assert client.get("/static/favicon.svg").status_code == 200
+    assert client.get("/static/apple-touch-icon.png").status_code == 200
+
+
 def test_no_initdata_is_401(client):
     assert client.get("/api/me").status_code == 401
 

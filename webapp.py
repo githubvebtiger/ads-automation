@@ -3064,5 +3064,12 @@ def index():
     return FileResponse(WEBAPP_DIR / "index.html")
 
 
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    # браузеры просят его в корне сами, не глядя на <link rel="icon">
+    return FileResponse(WEBAPP_DIR / "favicon.ico", media_type="image/x-icon",
+                        headers={"Cache-Control": "public, max-age=86400"})
+
+
 if WEBAPP_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(WEBAPP_DIR)), name="static")
