@@ -626,6 +626,25 @@ function ago(iso){ if(!iso) return ""; const t=Date.parse(iso); if(isNaN(t)) ret
   let s=(Date.now()-t)/1000; if(s<60) return "только что"; if(s<3600) return Math.floor(s/60)+" мин";
   if(s<86400) return Math.floor(s/3600)+" ч"; return Math.floor(s/86400)+" дн"; }
 function agoText(iso){ const a=ago(iso); return !a||a==="только что"?a:a+" назад"; }
+// «N мин назад», которое само стареет: элемент помнит время, а tickLive раз в 30 с
+// пересчитывает текст. Иначе давность застывала до перезагрузки страницы.
+// mode: "bare" — «4 мин», "text" — «4 мин назад», "cap" — «4 мин назад» с заглавной.
+function agoFmt(iso, mode, fb){ let s=mode==="bare"?ago(iso):agoText(iso);
+  if(!s) return fb||""; return mode==="cap"?s.charAt(0).toUpperCase()+s.slice(1):s; }
+function agoHtml(iso, mode, fb){
+  return '<span data-ago="'+esc(iso||"")+'" data-am="'+(mode||"text")+'" data-fb="'+esc(fb||"")+'">'+esc(agoFmt(iso,mode,fb))+'</span>'; }
+// подсказка с давностью: tpl с «{}» на месте давности (уже экранированный)
+function agoTitle(iso, tpl, fb){
+  return ' title="'+tpl.replace("{}",esc(agoFmt(iso,"text",fb)))+'" data-tago="'+esc(iso||"")+'" data-ttpl="'+tpl.replace(/"/g,"&quot;")+'" data-fb="'+esc(fb||"")+'"'; }
+let LIVE_N=0;
+function tickLive(){
+  document.querySelectorAll("[data-ago]").forEach(e=>{ const v=agoFmt(e.dataset.ago, e.dataset.am, e.dataset.fb);
+    if(e.textContent!==v) e.textContent=v; });
+  // dataset отдаёт шаблон уже раскодированным — это готовый текст подсказки
+  document.querySelectorAll("[data-tago]").forEach(e=>{ e.title=e.dataset.ttpl.replace("{}", agoFmt(e.dataset.tago,"text",e.dataset.fb)); });
+  // окно входов само открывается и закрывается по часам — подтягиваем раз в минуту
+  if(++LIVE_N%2===0&&document.getElementById("schedNav")&&!document.hidden) paintSched();
+}
 function plural(n,one,few,many){ const d=n%10,h=n%100;
   if(d===1&&h!==11) return one; if(d>=2&&d<=4&&(h<12||h>14)) return few; return many; }
 // естественная сортировка: «5.6.2» < «11.6.1» (числа как числа, а не как строки) —
@@ -698,11 +717,11 @@ function stText(label){ return String(label||"").replace(/^[^\p{L}\d]+/u,"").tri
 // что надо поправить, показано цветом на самом поле (прокси, папка).
 function statusCell(a,b){
   const c=stStyle(a), t=stText(a.label)||GRP[b]||"";
-  const g=b==="progress"&&a.updated_at?ago(a.updated_at):"";
+  const g=b==="progress"&&a.updated_at?agoHtml(a.updated_at,"bare"):"";
   const tips=[a.new_profile?"новый профиль — создастся в антике при выдаче":"",
     a.has_cookies?"загружены куки — профиль откроется уже вошедшим, без пароля":""].filter(Boolean).join(" · ");
   return '<div class="st"'+(tips?' title="'+esc(tips)+'"':'')+'><i class="d'+(b==="progress"?" live":"")+'" style="background:'+c.dot+'"></i>'+
-    '<span>'+esc(t.charAt(0).toUpperCase()+t.slice(1))+(g?' <span class="mu">· '+esc(g)+'</span>':'')+
+    '<span>'+esc(t.charAt(0).toUpperCase()+t.slice(1))+(g?' <span class="mu">· '+g+'</span>':'')+
     (a.has_cookies?' <span class="ckm">'+ic("cookie")+'</span>':'')+'</span></div>';
 }
 function stChip(a,lg){ const c=stStyle(a), live=bucket(a)==="progress"?" live":"";
@@ -741,23 +760,50 @@ function readReason(root){ const sel=root.querySelector("#rreason"), oth=root.qu
 // --- данные ------------------------------------------------------------------
 async function loadAccounts(force){ if(force||!CACHE.accounts){ const r=await api("/api/accounts"); CACHE.accounts=r.items; CACHE.antikAt=r.antik_at||""; CACHE.at=Date.now(); } ACC=CACHE.accounts; return ACC; }
 async function refresh(){ await loadAccounts(true); go(); }
-function stopPoll(){ if(POLL){ clearInterval(POLL); POLL=null; } }
-// пока есть аккаунты «в работе» — тихо обновляем доску, чтобы статус сам перещёлкнулся
+// POLL_GEN: остановка гасит и тот опрос, что сейчас ждёт ответа сервера (таймер уже снят)
+let POLL_GEN=0;
+function stopPoll(){ POLL_GEN++; if(POLL){ clearTimeout(POLL); POLL=null; } }
+// Пока открыт раздел «Сотрудники» или «Аккаунты», доска обновляется сама: новые заявки,
+// выдача другим выдающим, статусы. Раньше опрос шёл, только пока что-то «в работе», и
+// остальное менялось лишь после перезагрузки. Часто — когда идёт работа, реже в покое,
+// в свёрнутой вкладке не опрашиваем. Перерисовка ждёт, пока закроют окно/меню и выйдут
+// из поля ввода: набранное и открытое не пропадёт (drawn — что сейчас на экране).
+function busyUi(){ if(document.querySelector(".over,.menu-pop,.emp-pop")) return true;
+  const ae=document.activeElement; return !!ae&&(ae.tagName==="INPUT"||ae.tagName==="TEXTAREA"||ae.tagName==="SELECT")&&ae.type!=="checkbox"; }
+// подпись всего, что видно на доске: любое поле аккаунта (прокси, ID, папка…) и время сверки
+function accSig(){ return JSON.stringify([ACC||[], CACHE.antikAt||""]); }
+function paintOpenPill(){ const nav=document.querySelector('[data-sec="employees"]'); if(!nav) return;
+  let p=nav.querySelector(".pill"); const n=window._openTotal||0;
+  if(!n){ if(p) p.remove(); return; }
+  if(!p){ p=document.createElement("span"); p.className="t pill"; p.title="открытых замен"; nav.appendChild(p); }
+  p.textContent=n; }
+let POLL_NOW=null;          // «проверить сейчас» — когда вкладку снова открыли
 function startPoll(){
   stopPoll();
-  if(!ACC.some(a=>bucket(a)==="progress")) return;
-  const sig=()=>ACC.map(a=>a.name+":"+bucket(a)+":"+(a.updated_at||"")).join("|");
-  POLL=setInterval(async()=>{
-    if(SECTION!=="employees"){ stopPoll(); return; }
-    if(document.querySelector(".over")) return;                                   // открыта модалка
-    const ae=document.activeElement;                                              // печатает в любом поле —
-    if(ae&&(ae.tagName==="INPUT"||ae.tagName==="TEXTAREA")) return;                // не перерисовываем (креды/прокси/поиск/ник)
-    let before; try{ before=sig(); await loadAccounts(true); }catch(e){ return; }
-    const list=people(); window._openTotal=list.reduce((x,p)=>x+p.c.req+p.c.prob,0);
-    if(before!==sig()){ drawEmpScreen(list); }
-    if(!ACC.some(a=>bucket(a)==="progress")) stopPoll();
-  }, 15000);
+  const sec=SECTION, gen=POLL_GEN; let drawn=accSig();
+  const next=()=>{ POLL=setTimeout(tick, (ACC||[]).some(a=>bucket(a)==="progress")?15000:45000); };
+  const live=()=>gen===POLL_GEN&&SECTION===sec;
+  const tick=async()=>{ POLL=null;
+    if(!live()) return;
+    if(!document.hidden){ try{ await loadAccounts(true); }catch(e){} }
+    if(!live()||POLL) return;                          // ушли, остановили или перезапустили, пока ждали
+    try{
+      const now=accSig();
+      if(ACC&&now!==drawn&&!busyUi()){ drawn=now;
+        const list=people(); window._openTotal=list.reduce((x,p)=>x+p.c.req+p.c.prob,0); paintOpenPill();
+        if(sec==="employees"){
+          if(!PERSON||!list.some(p=>p.chat===PERSON)) PERSON=list[0]?list[0].chat:null;   // выбранного больше нет
+          drawEmpScreen(list); }
+        else drawAcc(); }
+    }finally{ if(live()&&!POLL) next(); }               // сбой отрисовки не должен глушить опрос
+  };
+  POLL_NOW=()=>{ if(POLL&&live()){ clearTimeout(POLL); POLL=null; tick(); } };
+  next();
 }
+document.addEventListener("visibilitychange",()=>{ if(document.hidden) return;
+  if(POLL_NOW) POLL_NOW();
+  if(MYPOLL&&!DEMO&&USCREEN==="list"&&!busyUi()) drawMyRequests(true);
+  tickLive(); });
 async function ensureRoster(){ if(ROSTER) return ROSTER; try{ ROSTER=(await api("/api/employees_roster")).items||[]; }catch(e){ ROSTER=[]; } return ROSTER; }
 function counts(rows){ return { total:rows.length, req:rows.filter(a=>a.status==="requested").length,
   prob:rows.filter(a=>a.cls==="problem").length, ok:rows.filter(a=>a.cls==="ok").length }; }
@@ -817,7 +863,7 @@ function go(){
 async function renderEmployees(){
   shell('<div id="empwrap" style="display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden"></div>');
   const wrap=document.getElementById("empwrap");
-  try{ await loadAccounts(); await ensureRoster(); }catch(e){ wrap.innerHTML='<div class="empty">'+esc(e.message)+'</div>'; return; }
+  try{ await loadAccounts(); await ensureRoster(); }catch(e){ wrap.innerHTML='<div class="empty">'+esc(e.message)+'</div>'; startPoll(); return; }   // сеть вернётся — опрос дорисует
   const list=people();
   window._openTotal=list.reduce((a,p)=>a+p.c.req+p.c.prob,0);
   if(!PERSON||!list.some(p=>p.chat===PERSON)) PERSON=list[0]?list[0].chat:null;
@@ -902,14 +948,14 @@ function ticketsOf(rows){
 // сводка по заявке для кнопки и списка заявок: цвет точки, давность, причина замены
 function rqInfo(tk){
   const n=tk.items.length, hasProb=tk.items.some(a=>a.cls==="problem"), hasWork=tk.items.some(a=>bucket(a)==="progress");
-  return {n, k:!tk.open?"":(hasProb?"bad":(hasWork?"run":"warn")), when:agoText(tk.at)||"давно",
+  return {n, k:!tk.open?"":(hasProb?"bad":(hasWork?"run":"warn")), when:agoText(tk.at)||"давно", at:tk.at,
     accs:n+" "+plural(n,"аккаунт","аккаунта","аккаунтов"),
     reason:stText((tk.items.find(a=>a.reason_label)||{}).reason_label||"")}; }
 // Список заявок сотрудника: открытые, затем закрытые; внизу — «Запросить замену».
 function openRqPicker(p, tickets, list, anchor){
   const it=tk=>{ const q=rqInfo(tk);
     return '<a class="li dd'+(tk.key===SELTICKET?" on":"")+'" role="button" tabindex="0" data-tk="'+esc(tk.key)+'"><i class="d '+q.k+'"></i>'+
-      '<span class="t"><b>'+esc(q.when.charAt(0).toUpperCase()+q.when.slice(1))+'</b><span>'+q.accs+(q.reason?' · '+esc(q.reason):'')+'</span></span>'+
+      '<span class="t"><b>'+agoHtml(q.at,"cap","Давно")+'</b><span>'+q.accs+(q.reason?' · '+esc(q.reason):'')+'</span></span>'+
       '<span class="pill">выдано '+tk.done+' из '+q.n+'</span></a>'; };
   const op=tickets.filter(t=>t.open), cl=tickets.filter(t=>!t.open);
   const o=openPop(anchor, '<div class="lis">'+
@@ -948,8 +994,8 @@ function drawDetBody(p,tickets,list){
   const waitN=vis.filter(a=>issuable(a)).length;
   const ft=ITABS.find(x=>x[0]===ITAB)||ITABS[0];
   const head='<header class="top"><div class="cx">'+pkBtn+
-    '<button class="pk2" id="rqPick" aria-haspopup="true" title="Заявка '+esc(q.when)+': '+q.accs+(q.reason?', причина замены — '+esc(q.reason):'')+'. Нажмите, чтобы выбрать другую">'+
-      '<i class="d '+q.k+'"></i><span>Заявка '+esc(q.when)+'</span><span class="mu">выдано '+t.done+' из '+q.n+'</span>'+ic("down")+'</button></div>'+
+    '<button class="pk2" id="rqPick" aria-haspopup="true"'+agoTitle(q.at,"Заявка {}: "+q.accs+(q.reason?', причина замены — '+esc(q.reason):'')+". Нажмите, чтобы выбрать другую","давно")+'>'+
+      '<i class="d '+q.k+'"></i><span>Заявка '+agoHtml(q.at,"text","давно")+'</span><span class="mu">выдано '+t.done+' из '+q.n+'</span>'+ic("down")+'</button></div>'+
     '<div class="btns">'+searchField("iq",IQ,"поиск аккаунта")+
       '<button class="b2'+(ITAB==="all"?"":" fon")+'" id="itFilter" title="Показать только аккаунты с выбранным статусом">'+(ITAB==="all"?ft[1]:ft[1]+" · "+cnt[ITAB])+ic("down")+'</button>'+
       '<button class="b1" id="giveAll"'+(waitN?'':' disabled title="Здесь нечего выдавать"')+'>Выдать всё · '+waitN+'</button>'+
@@ -1298,9 +1344,10 @@ function showTaken(list){ if(!list||!list.length) return;
 let ANTIK_BUSY=false;
 // Кнопка «Сверить с антиком» — отдельно в строке управления (заявка и «Аккаунты»),
 // а не в меню «Ещё»: ею пользуются часто, в меню её не находили.
-function antikBtn(){ const at=CACHE.antikAt?agoText(CACHE.antikAt):"";
-  return '<button class="b2" id="antikBtn" title="Обновить папки из антика и найти аккаунты, чей профиль там удалён (их логины можно освободить). Само это происходит раз в несколько часов'+
-    (at?". Последняя сверка — "+esc(at):"")+'" aria-label="Сверить с антиком">'+ic("refresh")+'<span class="lb">Сверить с антиком</span></button>'; }
+function antikBtn(){ const at=CACHE.antikAt&&agoText(CACHE.antikAt);
+  const tip="Обновить папки из антика и найти аккаунты, чей профиль там удалён (их логины можно освободить). Само это происходит раз в несколько часов";
+  return '<button class="b2" id="antikBtn"'+(at?agoTitle(CACHE.antikAt, tip+". Последняя сверка — {}", ""):' title="'+tip+'"')+
+    ' aria-label="Сверить с антиком">'+ic("refresh")+'<span class="lb">Сверить с антиком</span></button>'; }
 async function antikSync(btn){
   if(ANTIK_BUSY) return; ANTIK_BUSY=true;
   const tst=document.getElementById("toast");
@@ -2416,8 +2463,8 @@ const ACCTABS=[["all","Все статусы",a=>true],["problem","Пробле�
 function accFolderOf(a){ return a.cloud_folder||a.folder||""; }
 async function renderAccounts(){
   shell('<div id="accwrap" style="position:relative;display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden"><div class="empty">Загрузка…</div></div>');
-  try{ await loadAccounts(); }catch(e){ document.getElementById("accwrap").innerHTML='<div class="empty">'+esc(e.message)+'</div>'; return; }
-  drawAcc();
+  try{ await loadAccounts(); }catch(e){ document.getElementById("accwrap").innerHTML='<div class="empty">'+esc(e.message)+'</div>'; startPoll(); return; }
+  drawAcc(); startPoll();
 }
 function openAccPicker(anchor, folders, none){
   const opts=[{key:"",name:"Все аккаунты",sub:"общий список",rows:ACC}]
@@ -2469,7 +2516,7 @@ function drawAcc(){
       '<div class="td"><div class="nmw"><a class="nm" role="button" tabindex="0" data-log="'+nm+'" title="'+nm+' — открыть лог аккаунта">'+nm+'</a></div>'+(notes?'<div class="s2">'+notes+'</div>':'')+'</div>'+
       '<div class="td">'+statusCell(a,bucket(a))+'</div>'+
       '<div class="td one">'+(a.requested_by?'<a class="lnk" role="button" tabindex="0" data-emp="'+esc(a.requested_chat)+'" title="Открыть заявки сотрудника">'+esc(a.requested_by)+'</a>':'<span class="mu">—</span>')+'</div>'+
-      '<div class="td mu">'+esc(ago(a.updated_at)||"—")+'</div>'+
+      '<div class="td mu">'+agoHtml(a.updated_at,"bare","—")+'</div>'+
       '<div class="acts">'+(a.cls==="problem"?'<button class="b2 sm" data-retry1="'+nm+'">Повторить</button>':"")+'</div></div>'; }).join("");
   const content=rows.length?headRow+body
     :'<div class="empty"><b>'+(ACC.length?"Ничего не найдено":"Аккаунтов пока нет")+'</b>'+(ACC.length?'<span>Измените запрос или выберите другой статус.</span>':'')+'</div>';
@@ -2804,7 +2851,7 @@ function tgClientRow(c){
     '<div class="td"><div class="nmw"><span class="nm" title="'+esc(c.name)+'">'+esc(c.name)+'</span></div></div>'+
     '<div class="td">'+tgStateCell(c)+'</div>'+
     '<div class="td one">'+who+'</div>'+
-    '<div class="td mu">'+(c.checked_at?esc(agoText(c.checked_at)||"только что"):"—")+'</div>'+
+    '<div class="td mu">'+(c.checked_at?agoHtml(c.checked_at,"text","только что"):"—")+'</div>'+
     '<div class="acts"><button class="b2 sm" data-tgcode="'+c.id+'" title="Получить код входа из Telegram"'+(ok?"":" disabled")+'>Код</button>'+
       '<button class="ib" data-tgmore="'+c.id+'" title="Ещё действия" aria-label="Ещё действия, '+esc(c.name)+'">'+ic("more")+'</button></div></div>';
 }
@@ -3664,6 +3711,7 @@ function demoSwitch(){
 // По умолчанию открыт список (основная работа: следить за статусом и забирать креды).
 let USCREEN="list";
 async function userHome(){
+  stopPoll(); POLL_NOW=null;                      // доска админа под демо-кабинетом не нужна
   const logout=(tg&&tg.initData)?"":' · <a href="/auth/logout" class="lnk">выйти</a>';
   const ini=((ME&&(ME.name||ME.username))||"?").replace(/[^0-9A-Za-zА-Яа-яЁё]/g,"").charAt(0).toUpperCase()||"?";
   const tab=(k,t)=>'<button data-uscr="'+k+'" class="'+(USCREEN===k?"on":"")+'">'+t+'</button>';
@@ -3712,7 +3760,7 @@ async function userHome(){
       if(USCREEN!=="new") userScreen("list");   // заявка ушла — сразу показываем её в списке
       await drawMyRequests(); }
     catch(e){ toast(e.message); } finally{ ev.target.disabled=false; } };
-  await drawMyRequests();
+  await drawMyRequests(); startMyPoll();
 }
 // Переключение экранов кабинета. Отдельной перерисовки не делаем: форма хранит
 // набранное, и потерять его при переключении нельзя.
@@ -3769,12 +3817,25 @@ async function myTgCode(id, btn){
   return askCode(id, btn);
 }
 let MYSCOPE="open", MYLIMIT=50;   // «Мои заявки»: показывать активные / все, сколько тянуть
-async function drawMyRequests(){
+// Кабинет сотрудника тоже обновляется сам: статусы и выданные данные приходят без
+// перезагрузки. Перерисовываем, только если что-то поменялось, и помним, какие заявки
+// человек сам развернул или свернул (MYOPEN); остальные — как по умолчанию: свежая раскрыта.
+// MYSEQ — номер запроса: ответ, обогнанный более новым (сменили «активные/все»), не рисуем.
+let MYPOLL=null, MYSIG="", MYOPEN=new Map(), MYSEQ=0;
+function startMyPoll(){ if(MYPOLL) return;
+  MYPOLL=setInterval(()=>{ if(DEMO||document.hidden||USCREEN!=="list"||busyUi()) return;
+    if(!document.getElementById("mylist")){ clearInterval(MYPOLL); MYPOLL=null; return; }
+    drawMyRequests(true); }, 30000); }
+async function drawMyRequests(quiet){
   const box=document.getElementById("mylist"); if(!box) return;
-  let d;
+  let d; const seq=++MYSEQ;
   if(DEMO){ d=DEMO_BOARD; }                       // демо: запроса на сервер нет
   else { try{ d=await api("/api/board?scope="+MYSCOPE+"&limit="+MYLIMIT); }
-    catch(e){ box.innerHTML='<div class="empty">'+esc(e.message)+'</div>'; return; } }
+    catch(e){ if(!quiet&&seq===MYSEQ) box.innerHTML='<div class="empty">'+esc(e.message)+'</div>'; return; } }
+  if(seq!==MYSEQ) return;                         // пока ждали, ушёл запрос новее
+  const sg=JSON.stringify([MYSCOPE,MYLIMIT,d]);
+  if(quiet&&(sg===MYSIG||busyUi())) return;       // ничего не поменялось или человек занят
+  MYSIG=sg;
   // сводка считается сервером по ВСЕМ заявкам, а список по умолчанию — только активные
   const items=d.items||[], cnt=d.counts||{}, done=(cnt.ready||0)+(cnt.cancelled||0);
   // счётчик на вкладке — то, что ещё в работе (готовое и отменённое не считаем)
@@ -3793,7 +3854,7 @@ async function drawMyRequests(){
   // свежая раскрыта, остальные свёрнуты
   const tickets=ticketsOf(items);
   const card=(t,i)=>{
-    const n=t.items.length, open=(i===0);
+    const n=t.items.length, open=MYOPEN.has(t.key)?MYOPEN.get(t.key):(i===0);
     const rlab=stText((t.items.find(a=>a.reason_label)||{}).reason_label||"");
     // Креды приходят только по ВЫДАННЫМ аккаунтам заявителя (черновик выдающего
     // сервер не отдаёт) — показываем их и даём скопировать: строкой и всей пачкой.
@@ -3809,10 +3870,10 @@ async function drawMyRequests(){
         : '';
       return '<div class="tk-r"><div class="l rq"><span class="nm one" title="'+esc(a.name)+'">'+esc(a.name)+'</span>'+statusCell(a,bucket(a))+'</div>'+credBox+'</div>';
     }).join("");
-    return '<section class="tk'+(open?" open":"")+'">'+
+    return '<section class="tk'+(open?" open":"")+'" data-tkey="'+esc(t.key)+'">'+
       '<div class="tk-h" data-tk="'+i+'" role="button" tabindex="0" aria-expanded="'+open+'">'+
         '<div class="t"><b>'+n+' '+plural(n,"аккаунт","аккаунта","аккаунтов")+(rlab?' <span class="mu">· '+esc(rlab)+'</span>':"")+'</b>'+
-          '<span>'+esc(ago(t.at)||"давно")+' · готово '+t.done+' из '+n+'</span></div>'+
+          '<span>'+agoHtml(t.at,"bare","давно")+' · готово '+t.done+' из '+n+'</span></div>'+
         (withCreds.length?'<button class="b2 sm" data-cpall="'+i+'" title="Скопировать данные всей заявки: '+withCreds.length+' шт.">'+ic("copy")+withCreds.length+'</button>':"")+
         '<span class="chev">'+ic("down")+'</span></div>'+
       '<div class="tk-b">'+rows+'</div></section>';
@@ -3839,7 +3900,8 @@ async function drawMyRequests(){
   if(sc) sc.onclick=()=>{ MYSCOPE=(MYSCOPE==="open"?"all":"open"); MYLIMIT=50; drawMyRequests(); };
   const mm=box.querySelector("#mymore"); if(mm) mm.onclick=()=>{ MYLIMIT+=50; drawMyRequests(); };
   box.querySelectorAll(".tk-h[data-tk]").forEach(h=>h.onclick=()=>{
-    const open=h.parentNode.classList.toggle("open"); h.setAttribute("aria-expanded", open); });
+    const open=h.parentNode.classList.toggle("open"); h.setAttribute("aria-expanded", open);
+    MYOPEN.set(h.parentNode.dataset.tkey, open); });
 }
 document.addEventListener("keydown",e=>{ const t=e.target;
   if((e.key==="Enter"||e.key===" ")&&t&&t.getAttribute&&t.getAttribute("role")==="button"){ e.preventDefault(); t.click(); } });
@@ -3848,6 +3910,7 @@ async function init(){
   try{ ME=await api("/api/me"); }catch(e){ if(inTg){ document.getElementById("root").innerHTML='<div class="empty">Нет доступа. '+esc(e.message)+'</div>'; return; } return showLogin(); }
   if(!ME.role){ const u=ME.username?"@"+esc(ME.username):"id "+esc(ME.chat_id);
     document.getElementById("root").innerHTML='<div class="empty"><div style="font-size:15px;font-weight:600;color:var(--text);margin-bottom:6px">Доступ ещё не выдан</div>Сообщите админу свой ник: <b>'+u+'</b>.'+(inTg?"":' <a href="/auth/logout" class="lnk">выйти</a>')+'</div>'; return; }
+  setInterval(tickLive, 30000);
   if(ME.role==="user") return userHome();
   // прямая ссылка на демо — чтобы можно было просто скинуть её выдающему
   if(/[?&]demo=employee/.test(location.search)){ DEMO=true; return userHome(); }
