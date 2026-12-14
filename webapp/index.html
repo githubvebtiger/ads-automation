@@ -205,6 +205,7 @@ input[type=checkbox]:disabled{opacity:.4;cursor:default}
 .tr.e.row:hover .fi{border-color:var(--line)}
 .tr.e .fi:focus{border-color:var(--muted);background:var(--bg)}
 .tr.e .fi.need{border-color:var(--warn)}
+.fi.old,.tr.e .fi.old,.tr.e.row:hover .fi.old{border-color:var(--warn);color:var(--warn-text)}
 /* второстепенное в строке видно при наведении и с клавиатуры */
 .tr.e .cp{opacity:0}
 .tr.e.row:hover .cp,.tr.e .cp:focus-visible{opacity:1}
@@ -667,6 +668,29 @@ function packCmp(a,b){
 // Порядок внутри заявки — как имена вписали в заявку (req_pos): список, вставленный в том
 // же порядке, ложится на те же строки. У заявок, поданных до того, как место стали
 // запоминать, его нет — такие строки идут следом, по пачке (packCmp).
+// Логин для сравнения — как на сервере (cookie_convert._login_key): без «+», в нижнем
+// регистре; у телефона — без пробелов, дефисов, скобок и точек.
+function loginKey(s){ s=String(s||"").trim().toLowerCase();
+  if(!s.includes("@")){ const d=s.replace(/[\s\-\u2010-\u2015\u2212().]/g,""); if(/^\+*\d+$/.test(d)) s=d; }
+  return s.replace(/^\++/,""); }
+// Отпечаток пароля — как db.pw_print: sha256(имя + "\n" + пароль), первые 24 знака.
+// crypto.subtle есть только на https и localhost; без него сверяем по одному логину.
+async function pwPrint(name, pw){ pw=String(pw||"").trim(); if(!pw) return "";
+  if(!(window.crypto&&crypto.subtle)) return null;
+  const b=await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(name||"").trim()+"\n"+pw));
+  return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join("").slice(0,24); }
+// В строке заявки остались логин и пароль заменяемого аккаунта — это старые данные. Тот
+// же логин с другим паролем (пароль сменили) — уже новые. Заявки, поданные до того, как
+// стали запоминать отпечаток пароля (old_pw пуст), сверяем по логину.
+async function credsOld(a, login, pw){
+  if(!(a&&a.old_key)||loginKey(login)!==a.old_key) return false;
+  if(!a.old_pw) return true;
+  const p=await pwPrint(a.name, pw); return p===null||p===a.old_pw; }
+const OLD_TIP="Это логин и пароль заменяемого аккаунта — впишите новые";
+async function markOld(inp){ const a=(ACC||[]).find(x=>x.name===inp.dataset.name), v=inp.value, c=parseCred(v);
+  const old=await credsOld(a, c?c.login:v.split(":")[0], c?c.password:"");
+  if(inp.value!==v) return;                      // пока считали, поле уже поменяли — решит следующий вызов
+  inp.classList.toggle("old", old); if(old) inp.title=OLD_TIP; else if(inp.title===OLD_TIP) inp.removeAttribute("title"); }
 function reqCmp(a,b){ const x=a.req_pos, y=b.req_pos, hx=Number.isInteger(x), hy=Number.isInteger(y);
   if(hx&&hy) return (x-y) || packCmp(a.name,b.name);
   if(hx!==hy) return hx?-1:1;
@@ -1121,10 +1145,11 @@ function detRow(a){
   const paused=a.status==="paused", nm=esc(a.name);
   const fv=(v,mono,extra)=>v?'<span class="fv'+(mono?" mono":"")+'" title="'+esc(v)+'"'+(extra||"")+'>'+esc(v)+'</span>':'<span class="fv">—</span>';
   let cred;
-  if(editable){ const pre=esc((a.login||"")+((a.login||a.password)?":":"")+(a.password||""));
+  if(editable){ const pre=esc((a.login||"")+((a.login||a.password)?":":"")+(a.password||"")), old=!!a.creds_old;
     // draftcr — автосохранение черновика на сервер (сервер принимает только заявки);
-    // data-nobulk — строка вне массовой выдачи («в работе» и остановленные)
-    cred='<input class="fi mono cr'+(b==="waiting"?" draftcr":"")+'"'+(issuable(a)?'':' data-nobulk="1"')+' data-name="'+nm+'" value="'+pre+'" placeholder="логин : пароль" aria-label="Логин и пароль, '+nm+'" autocomplete="off" spellcheck="false">'; }
+    // data-nobulk — строка вне массовой выдачи («в работе» и остановленные);
+    // old — в поле логин заменяемого аккаунта (подсветка снимается, как только впишут другой)
+    cred='<input class="fi mono cr'+(b==="waiting"?" draftcr":"")+(old?" old":"")+'"'+(old?' title="'+OLD_TIP+'"':'')+(issuable(a)?'':' data-nobulk="1"')+' data-name="'+nm+'" value="'+pre+'" placeholder="логин : пароль" aria-label="Логин и пароль, '+nm+'" autocomplete="off" spellcheck="false">'; }
   else if(b==="cancelled") cred=fv("");
   // выдан: значения одной строкой, не влезло — многоточие, полное значение в подсказке
   // и по кнопке «Копировать»
@@ -1240,7 +1265,7 @@ function snapshotDet(box){
 function restoreDet(box, s){
   if(!s) return;
   box.querySelectorAll(".rowsel").forEach(c=>{ if(s.sel.has(c.dataset.name)) c.checked=true; });
-  box.querySelectorAll(".cr").forEach(i=>{ const v=s.cr[i.dataset.name]; if(v) i.value=v; });
+  box.querySelectorAll(".cr").forEach(i=>{ const v=s.cr[i.dataset.name]; if(v){ i.value=v; markOld(i); } });
   box.querySelectorAll(".px").forEach(i=>{ const v=s.px[i.dataset.name]; if(v){ i.value=v; i.style.color="inherit"; } });
   box.querySelectorAll(".vkid").forEach(i=>{ const v=(s.vk||{})[i.dataset.name]; if(v){ i.value=v; i.style.color="inherit"; } });
 }
@@ -1328,6 +1353,18 @@ function openMenu(anchor, items, opt){
   }
 }
 async function issueItems(items){
+  // Старые креды (логин заменяемого аккаунта) — почти всегда забытые в строке данные:
+  // спрашиваем отдельно, иначе профиль войдёт обратно в тот же аккаунт.
+  const olds=[];
+  for(const it of items) if(await credsOld((ACC||[]).find(a=>a.name===it.name), it.login, it.password)) olds.push(it.name);
+  if(olds.length){
+    const rest=items.length-olds.length;
+    const v=await confirmModal({danger:true, icon:"⚠", title:"Старые логин и пароль", okText:"Выдать всё равно",
+      extraText:rest?"Выдать без них · "+rest:"",
+      message:(olds.length>1?"У "+olds.length+" аккаунтов":"У аккаунта")+" остались логин и пароль заменяемого аккаунта — скорее всего, новые данные не вписали:<br><br>"+
+        olds.slice(0,8).map(esc).join("<br>")+(olds.length>8?"<br>и ещё "+(olds.length-8):"")});
+    if(!v) return;
+    if(v==="extra"){ const skip=new Set(olds); items=items.filter(it=>!skip.has(it.name)); } }
   const n=items.length;
   const ok=await confirmModal({title:"Запустить вход в VK?", okText:n>1?"Запустить вход · "+n:"Запустить вход",
     message:(n>1?"Профили (<b>"+n+"</b>) будут пересозданы и войдут в VK.":"Профиль будет пересоздан и войдёт в VK.")+" Действие запускает автоматизацию — подтвердите, чтобы не нажать случайно."});
@@ -1407,6 +1444,7 @@ async function giveOne(name, b){
   if(b) b.disabled=true;
   try{ await issueItems([{name,login:cr.login,password:cr.password}]); } finally { if(b) b.disabled=false; } }
 function wireDetRows(box){
+  box.querySelectorAll(".cr").forEach(inp=>inp.addEventListener("input",()=>markOld(inp)));
   box.querySelectorAll("[data-give]").forEach(b=>b.onclick=()=>giveOne(b.dataset.give, b));
   box.querySelectorAll("[data-rowmore]").forEach(b=>b.onclick=()=>{ const a=(ACC||[]).find(x=>x.name===b.dataset.rowmore); if(a) empRowMenu(a, b); });
   box.querySelectorAll("[data-act]").forEach(b=>b.onclick=()=>ROWACT[b.dataset.act](b.dataset.name));
@@ -1793,7 +1831,7 @@ function openPaste(box){
       rows.forEach((r,i)=>{
         // таблицу под окном мог перерисовать уже начатый опрос — поле берём заново по имени
         const inp=box.querySelector('.cr[data-name="'+cssq(r.name)+'"]')||editable[i], c=r.cred&&parseCred(r.cred);
-        if(c){ inp.value=c.login+":"+c.password; n++;       // «логин пароль» через пробел — тоже в общий вид
+        if(c){ inp.value=c.login+":"+c.password; markOld(inp); n++;       // «логин пароль» через пробел — тоже в общий вид
           if(inp.classList.contains("draftcr")) drafts.push({name:r.name,login:c.login,password:c.password}); }
         if(pxSet.has(r.name)){ const pin=pxOf(r.name); if(pin){ pin.value=r.proxy; pin.style.color="inherit"; } }
         if(r.vkid){ const iin=box.querySelector('.vkid[data-name="'+cssq(r.name)+'"]'); if(iin){ iin.value=r.vkid; iin.style.color="inherit"; } idItems.push({name:r.name,vk_id:r.vkid}); } });

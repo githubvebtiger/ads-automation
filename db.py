@@ -18,6 +18,7 @@
 для детерминированных тестов.
 """
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -57,6 +58,7 @@ CREATE TABLE IF NOT EXISTS accounts (
     cookies      TEXT,   -- JSON-массив куков (из Netscape): профиль поднимается залогиненным
     cookies_login TEXT,  -- логин, ЧЬИ это куки (сессия конкретного VK-аккаунта)
     old_login    TEXT,   -- логин заменяемого аккаунта на момент заявки
+    old_pw_hash  TEXT,   -- отпечаток его пароля (не сам пароль), см. pw_print
     updated_at   TEXT
 );
 CREATE TABLE IF NOT EXISTS boards (
@@ -210,6 +212,7 @@ _LATER_COLUMNS = (
     ("vk_password", "TEXT"),
     ("cookies_login", "TEXT"),              # чей логин у загруженных куков
     ("old_login", "TEXT"),                  # логин заменяемого аккаунта на момент заявки
+    ("old_pw_hash", "TEXT"),                # отпечаток его пароля (pw_print)
 )
 
 # Колонки, добавленные позже в таблицу replacements (для миграции старых БД).
@@ -763,6 +766,17 @@ def owner_chat(conn, name: str) -> str:
     return str(row["requested_chat"] or "") if row else ""
 
 
+def pw_print(name: str, password: str) -> str:
+    """Отпечаток пароля аккаунта: по нему сайт узнаёт, что в строке заявки остался
+    пароль заменяемого аккаунта, не храня и не отдавая сам пароль второй раз. С именем
+    аккаунта — чтобы одинаковые пароли разных аккаунтов давали разные отпечатки. Та же
+    формула — в webapp/index.html (pwPrint). Пустой пароль — пустой отпечаток."""
+    password = (password or "").strip()
+    if not password:
+        return ""
+    return hashlib.sha256(((name or "").strip() + "\n" + password).encode("utf-8")).hexdigest()[:24]
+
+
 def request_replacement(conn, name: str, requested_by: str | None = None,
                         requested_chat: str | None = None, now: str | None = None,
                         reason: str | None = None, ticket: str | None = None,
@@ -780,6 +794,8 @@ def request_replacement(conn, name: str, requested_by: str | None = None,
     now = now or _now()
     reason = (reason or "").strip() or None
     conn.execute("INSERT OR IGNORE INTO accounts (name, updated_at) VALUES (?, ?)", (name, now))
+    cur = conn.execute("SELECT vk_password FROM accounts WHERE name=?", (name,)).fetchone()
+    old_pw = pw_print(name, cur["vk_password"] if cur else "")
     # action=NULL: заявка только ставит в очередь на выдачу; незавершённая команда
     # (напр. replace от прошлого раза) не должна молча пересоздать живой профиль.
     # old_login — логин заменяемого аккаунта: его куки к заявке не относятся (см.
@@ -788,9 +804,11 @@ def request_replacement(conn, name: str, requested_by: str | None = None,
     conn.execute(
         "UPDATE accounts SET request='requested', requested_by=?, requested_chat=?, "
         "reason=?, status='requested', action=NULL, "
+        "old_pw_hash=CASE WHEN request='requested' OR status='requested' "
+        "THEN old_pw_hash ELSE ? END, "
         "old_login=CASE WHEN request='requested' OR status='requested' "
         "THEN old_login ELSE COALESCE(vk_login, '') END, updated_at=? WHERE name=?",
-        (requested_by, requested_chat, reason, now, name),
+        (requested_by, requested_chat, reason, old_pw, now, name),
     )
     repl_start(conn, name, requested_by, requested_chat, now, reason, ticket, pos)
     log_event(conn, name, "request", requested_by or "", now)

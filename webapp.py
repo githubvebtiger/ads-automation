@@ -339,10 +339,21 @@ def _acc_view(a: dict, names: dict | None = None, req: dict | None = None,
     # Логин/пароль: выдающему и админу — всегда, заявителю — по его аккаунтам и
     # только после выдачи (решает вызывающий, см. api_board).
     if with_creds:
+        login_key = db.cookie_convert._login_key
+        pend = (a.get("request") or "") == "requested"   # заявка открыта (только тогда креды — черновик)
+        old_key = login_key(a.get("old_login") or "") if pend else ""
+        old_pw = (a.get("old_pw_hash") or "") if pend else ""
         view.update({
             "login": a.get("vk_login") or "",
             "password": a.get("vk_password") or "",
             "vk_id": a.get("vk_id") or "",      # заявитель копирует его вместе с кредами
+            # логин заменяемого аккаунта (нормализованный) и отпечаток его пароля — пока
+            # заявка открыта: те же логин и пароль в строке — это старые данные, сайт их
+            # подсвечивает. Тот же логин с новым паролем — новые данные, не старые.
+            "old_key": old_key,
+            "old_pw": old_pw,
+            "creds_old": bool(old_key) and login_key(a.get("vk_login") or "") == old_key
+                         and (not old_pw or db.pw_print(a.get("name"), a.get("vk_password")) == old_pw),
         })
     # Прокси — инфраструктура выдающего: заявителю не нужен (он работает внутри
     # готового профиля, прокси там уже прописан), поэтому по умолчанию идёт вместе

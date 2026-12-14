@@ -232,6 +232,32 @@ def test_request_remembers_order_of_names(client):
     assert pos["2.2.2 Роман"] == 0
 
 
+def test_pending_request_exposes_old_login_key(client):
+    """Пока заявка открыта, сайту отдаются нормализованный логин заменяемого аккаунта и
+    отпечаток его пароля (не сам пароль) — по ним подсвечиваются старые креды. Тот же
+    логин с новым паролем — уже не старые. Вне заявки (и у импорта со status='requested',
+    где креды уже окончательные) — пусто."""
+    with db.connect() as c:
+        db.set_role(c, "555", "issuer")
+        c.execute("INSERT INTO accounts(name, vk_login, vk_password) VALUES('a', '+7 999 000-11-22', 'p')")
+        c.execute("INSERT INTO accounts(name, vk_login, vk_password) VALUES('b', 'x@y.ru', 'p')")
+    h = _hdr({"id": 555, "username": "ivan"})
+    client.post("/api/request", json={"names": "a", "reason": "ban_hook"}, headers=h)
+    acc = {i["name"]: i for i in client.get("/api/accounts", headers=h).json()["items"]}
+    assert acc["a"]["old_key"] == "79990001122" and acc["a"]["login"] == "+7 999 000-11-22"
+    assert acc["a"]["old_pw"] == db.pw_print("a", "p") and "p" not in acc["a"]["old_pw"]
+    assert acc["a"]["creds_old"] is True
+    assert acc["b"]["old_key"] == "" and acc["b"]["creds_old"] is False      # не в заявке
+    client.post("/api/draft", json={"items": [{"name": "a", "login": "79990001122", "password": "new"}]},
+                headers=h)
+    acc = {i["name"]: i for i in client.get("/api/accounts", headers=h).json()["items"]}
+    assert acc["a"]["creds_old"] is False               # тот же логин, новый пароль — новые данные
+    with db.connect() as c:
+        c.execute("INSERT INTO accounts(name, vk_login, old_login, status) VALUES('imp', 'l', 'l', 'requested')")
+    acc = {i["name"]: i for i in client.get("/api/accounts", headers=h).json()["items"]}
+    assert acc["imp"]["old_key"] == "" and acc["imp"]["creds_old"] is False
+
+
 def test_request_keeps_names_with_spaces(client):
     """Имя профиля с пробелами не режется — одна строка = одна заявка."""
     with db.connect() as c:
