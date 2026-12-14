@@ -664,6 +664,13 @@ function packCmp(a,b){
   if(y) return 1;
   return natCmp(a,b);
 }
+// Порядок внутри заявки — как имена вписали в заявку (req_pos): список, вставленный в том
+// же порядке, ложится на те же строки. У заявок, поданных до того, как место стали
+// запоминать, его нет — такие строки идут следом, по пачке (packCmp).
+function reqCmp(a,b){ const x=a.req_pos, y=b.req_pos, hx=Number.isInteger(x), hy=Number.isInteger(y);
+  if(hx&&hy) return (x-y) || packCmp(a.name,b.name);
+  if(hx!==hy) return hx?-1:1;
+  return packCmp(a.name,b.name); }
 function toast(m,ms){ const t=document.getElementById("toast"); t.textContent=m; t.classList.add("show");
   clearTimeout(t._h); t._h=setTimeout(()=>t.classList.remove("show"),ms||2400); }
 // поле поиска: лупа и текст в одной рамке
@@ -939,7 +946,8 @@ function ticketsOf(rows){
     // подпись пачки — самое свежее время, ЦЕЛИКОМ: обрезка до минуты срезала и часовой
     // пояс (+00:00), браузер читал UTC как местное время, и заявка «старела» на пару часов
     if(!at[key] || full>at[key]) at[key]=full; });
-  const list=Object.keys(g).map(k=>{ const items=g[k];
+  // строки заявки — в порядке, как её вписали: так же их показывают, копируют и вставляют
+  const list=Object.keys(g).map(k=>{ const items=g[k].sort(reqCmp);
     return {key:k, at:at[k], items, done:items.filter(a=>a.cls==="ok").length,
             open:items.some(a=>{const b=bucket(a);return b==="waiting"||b==="problem"||b==="progress";})}; });
   list.sort((a,b)=>(a.open?0:1)-(b.open?0:1) || String(b.at).localeCompare(String(a.at)));
@@ -988,7 +996,7 @@ function drawDetBody(p,tickets,list){
   const iq=IQ.trim().toLowerCase();
   let vis=items.filter(a=>{ const okT= ITAB==="waiting"?a.status==="requested" : ITAB==="problem"?a.cls==="problem" : ITAB==="ready"?a.cls==="ok" : true;
     return okT && (!iq || (a.name||"").toLowerCase().includes(iq)); });
-  vis.sort((a,b)=>GORDER[bucket(a)]-GORDER[bucket(b)] || packCmp(a.name,b.name));
+  vis.sort((a,b)=>GORDER[bucket(a)]-GORDER[bucket(b)] || reqCmp(a,b));
   // счётчик кнопки = что РЕАЛЬНО выдастся: только видимые строки, без «в работе» и
   // без остановленных (paused — ручной стоп оператора, массовая выдача его не отменяет)
   const waitN=vis.filter(a=>issuable(a)).length;
@@ -1765,7 +1773,11 @@ function pasteGrid(o){
   document.body.appendChild(ov); sync(); inputs[cols[0].key][0].focus();
 }
 function openPaste(box){
-  const editable=[...box.querySelectorAll(".cr")];
+  // Строки окна — строго в порядке заявки, а не как на экране: там их делят группы по
+  // статусу, и аккаунт, ушедший в «проблемы», сдвинул бы под собой весь вставленный список.
+  const byName=new Map((ACC||[]).map(a=>[a.name,a]));
+  const editable=[...box.querySelectorAll(".cr")].sort((x,y)=>
+    reqCmp(byName.get(x.dataset.name)||{name:x.dataset.name}, byName.get(y.dataset.name)||{name:y.dataset.name}));
   if(!editable.length) return toast("В этой заявке нет аккаунтов, которым можно вписать данные");
   pasteGrid({title:"Массовая вставка", okText:"Заполнить", cols:["cred","proxy","vkid"], names:editable.map(inp=>inp.dataset.name||""),
     hint:"Щёлкните ячейку и вставьте список — он разойдётся вниз, по строке на аккаунт. Прокси и ID — необязательно. Строки логин:пароль:прокси сами разойдутся по двум столбцам.",

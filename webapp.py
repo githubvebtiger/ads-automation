@@ -326,6 +326,8 @@ def _acc_view(a: dict, names: dict | None = None, req: dict | None = None,
         # ключ для строк, заведённых до появления ticket
         "requested_at": ((req or {}).get(a.get("name")) or {}).get("at") or "",
         "ticket": ((req or {}).get(a.get("name")) or {}).get("ticket") or "",
+        # место в заявке (как вписали); None — у заявок, поданных до этого поля
+        "req_pos": ((req or {}).get(a.get("name")) or {}).get("pos"),
         "reason": a.get("reason") or "",                        # причина замены (код/other:текст)
         "new_profile": bool(a.get("new_profile")),              # профиля ещё нет, создаём с нуля
         "has_cookies": db.cookies_usable(a),   # куки ЕГО логина загружены → вход без пароля
@@ -743,8 +745,8 @@ def api_request(body: RequestBody, u: dict = Depends(require("admin", "issuer", 
                     if not _folder_is_mine(folder, nick):
                         foreign.append(name)
                         continue
-            if db.request_replacement(conn, name, requested_by=who,
-                                      requested_chat=chat, reason=reason, ticket=ticket):
+            if db.request_replacement(conn, name, requested_by=who, requested_chat=chat,
+                                      reason=reason, ticket=ticket, pos=len(seen) - 1):
                 created += 1
                 names_made.append(name)
                 if proxy:

@@ -215,6 +215,23 @@ def test_issuer_request_and_board_flow(client):
     assert all(i["label"] for i in board)            # есть человекочитаемый статус
 
 
+def test_request_remembers_order_of_names(client):
+    """Место имени в заявке (req_pos) — как вписали, а не по номеру пачки: сайт
+    показывает заявку в этом порядке. Перезапрос берёт место из новой заявки."""
+    with db.connect() as c:
+        db.set_role(c, "555", "issuer")
+    h = _hdr({"id": 555, "username": "ivan"})
+    client.post("/api/request", json={"names": "3.2.1 Глеб\n1.2.1 Кирилл\n3.2.1 Глеб\n2.2.2 Роман",
+                                      "reason": "ban_hook"}, headers=h)
+    pos = {i["name"]: i["req_pos"] for i in client.get("/api/accounts", headers=h).json()["items"]}
+    assert pos == {"3.2.1 Глеб": 0, "1.2.1 Кирилл": 1, "2.2.2 Роман": 2}   # повтор не сдвигает
+    board = {i["name"]: i["req_pos"] for i in client.get("/api/board", headers=h).json()["items"]}
+    assert board == pos
+    client.post("/api/request", json={"names": "2.2.2 Роман", "reason": "ban_hook"}, headers=h)
+    pos = {i["name"]: i["req_pos"] for i in client.get("/api/accounts", headers=h).json()["items"]}
+    assert pos["2.2.2 Роман"] == 0
+
+
 def test_request_keeps_names_with_spaces(client):
     """Имя профиля с пробелами не режется — одна строка = одна заявка."""
     with db.connect() as c:
