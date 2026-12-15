@@ -427,6 +427,7 @@ STATUS_LABELS = {
     "captcha": "🧩 капча",
     "no_account": "🚫 аккаунт не найден",
     "no_profile": "🧩 нет профиля — укажите прокси",
+    "profile_conflict": "🔀 проверьте профиль в антике",
     "profile_locked": "🔒 заблокирован — снять в антике",
     "wrong_password": "🔑 неверный пароль",
     "password_locked": "🔒 лимит входов по паролю — нужны куки",
@@ -455,7 +456,7 @@ def _status_class(status: str | None) -> str:
     if s in ("logged_in", "already_logged_in"):
         return "ok"
     if (s in ("failed", "captcha", "needs_2fa", "no_account", "wrong_password",
-              "bad_proxy", "paused", "no_profile", "profile_locked",
+              "bad_proxy", "paused", "no_profile", "profile_conflict", "profile_locked",
               "retry_exhausted", "password_locked", "auth_forbidden", "vk_blocked")
             or s.startswith("error")):
         return "problem"        # needs_2fa/captcha/paused ждут ручного действия — это «проблема», не «ждёт»
@@ -1017,10 +1018,12 @@ async def cmd_apply(update, context):
     await update.message.reply_text("Применяю замены (пересоздание профилей)…")
 
     def run():
+        admins = _admin_all()
         with db.connect() as conn:
-            return sync_profiles.process_actions(conn, apply=True)
+            return sync_profiles.process_actions(conn, apply=True, notify=admins)
 
-    results = await asyncio.to_thread(run)
+    async with _worker_lock:        # фоновое пересоздание берёт ту же очередь — был бы дубль
+        results = await asyncio.to_thread(run)
     done = Counter(r["result"] for r in results)
     summary = ", ".join(f"{k}={v}" for k, v in done.items()) or "нет действий в очереди"
     await update.message.reply_text("Готово: " + summary)
@@ -1822,8 +1825,9 @@ _worker_lock = asyncio.Lock()
 async def _job_recreate(context):
     """Часто: выполнить очередь пересоздания/создания/удаления профилей."""
     def run():
+        admins = _admin_all()
         with db.connect() as conn:
-            return worker.recreate_pending(conn)
+            return worker.recreate_pending(conn, notify=admins)
     try:
         async with _worker_lock:
             res = await asyncio.to_thread(run)

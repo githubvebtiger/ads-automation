@@ -157,6 +157,40 @@ def find_profiles_by_name(name: str) -> list[dict]:
     ]
 
 
+def _listed() -> list[dict]:
+    """/list для решений «удалить/создать». Пустой список — сбой, а не «профилей нет»:
+    так антик отвечает, пока не загрузился, и замена создала бы вторые профили."""
+    profiles = [p for p in list_profiles() if isinstance(p, dict)]
+    if not profiles:
+        raise UndetectableTransportError("антик вернул пустой список профилей — повторим позже")
+    return profiles
+
+
+def find_profiles_like(name: str) -> list[dict]:
+    """Все профили с этим именем без учёта лишних пробелов и регистра. По точному имени
+    замена не видела старый профиль «12.4.3  Михаил» (два пробела) и создавала рядом
+    второй. «Имя 2» и «Имя (1)» сюда НЕ входят: это может быть другой аккаунт."""
+    want = norm_name(name)
+    return [p for p in _listed() if norm_name(p.get("name")) == want]
+
+
+def find_profile_by_ids(ids) -> dict | None:
+    """Профиль, чей id или cloud_id есть в ids (как бы он ни назывался), либо None."""
+    ids = {str(i) for i in ids if i}
+    if not ids:
+        return None
+    for p in _listed():
+        if ids & {str(p.get("id") or ""), str(p.get("cloud_id") or "")}:
+            return p
+    return None
+
+
+def profiles_present(ids) -> set[str]:
+    """Какие из этих id профилей ещё есть в /list — проверка, что удаление сработало."""
+    ids = {str(i) for i in ids}
+    return ids & {str(p.get("id")) for p in _listed()}
+
+
 def _folder_of(p: dict) -> str:
     """Имя облачной папки/группы профиля. В Undetectable реальная группировка —
     в поле cloud_group (его задаёт tocloud); локальное поле folder обычно пустое,

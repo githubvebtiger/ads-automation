@@ -118,7 +118,7 @@ class AntikSnapshot:
         cid = str(row.get("cloud_id") or "")
         if not pid and not cid:
             return False                        # профиль ещё не создавали — это не осколок
-        if (row.get("action") or "").strip():
+        if (row.get("action") or row.get("held_action") or "").strip():
             return False                        # в очереди на create/replace/delete — в процессе
         if db.is_removed(row):
             return False                        # уже снят с учёта — удалённый, а не осколок
@@ -392,6 +392,8 @@ def expire_exhausted(conn, now_iso: str | None = None,
     for a in db.list_accounts(conn):
         if (a.get("action") or "").strip():
             continue   # в очереди на create/replace — статус сменит сам конвейер
+        if (a.get("held_action") or "").strip():
+            continue   # не закончена замена, а не вход — совет «войдите вручную» был бы неверным
         if _retry_cooldown(a.get("status") or "", cooldowns) is None:
             continue   # captcha/2fa/no_profile и прочее ручное — не наша забота
         if (a.get("attempts") or 0) < max_attempts:
@@ -413,6 +415,8 @@ def requeue_due(conn, now_dt: datetime | None = None, now_iso: str | None = None
     for a in db.list_accounts(conn):
         if (a.get("action") or "").strip():
             continue   # уже в очереди на create/replace — не трогаем (иначе статус противоречит action)
+        if (a.get("held_action") or "").strip():
+            continue   # замена не закончена — вход повторять рано, решает человек
         cd = _retry_cooldown(a.get("status") or "", cooldowns)
         if cd is None:
             continue

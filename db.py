@@ -59,6 +59,8 @@ CREATE TABLE IF NOT EXISTS accounts (
     cookies_login TEXT,  -- логин, ЧЬИ это куки (сессия конкретного VK-аккаунта)
     old_login    TEXT,   -- логин заменяемого аккаунта на момент заявки
     old_pw_hash  TEXT,   -- отпечаток его пароля (не сам пароль), см. pw_print
+    held_action  TEXT,   -- прерванная команда (пауза, кончились попытки), см. hold_action
+    old_profile  TEXT,   -- JSON {proxy, group} старого профиля на время пересоздания
     updated_at   TEXT
 );
 CREATE TABLE IF NOT EXISTS boards (
@@ -213,6 +215,8 @@ _LATER_COLUMNS = (
     ("cookies_login", "TEXT"),              # чей логин у загруженных куков
     ("old_login", "TEXT"),                  # логин заменяемого аккаунта на момент заявки
     ("old_pw_hash", "TEXT"),                # отпечаток его пароля (pw_print)
+    ("held_action", "TEXT"),                # прерванная команда, см. hold_action
+    ("old_profile", "TEXT"),                # прокси и папка старого профиля на время пересоздания
 )
 
 # Колонки, добавленные позже в таблицу replacements (для миграции старых БД).
@@ -328,6 +332,7 @@ def upsert_account(conn, account: dict, now: str | None = None) -> None:
             vk_password = excluded.vk_password,
             proxy       = excluded.proxy,
             action      = excluded.action,
+            attempts    = CASE WHEN excluded.action IS NULL THEN attempts ELSE 0 END,
             sheet       = excluded.sheet,
             updated_at  = excluded.updated_at
         """,
@@ -514,8 +519,8 @@ def set_proxy(conn, name: str, proxy: str, guess: bool = False,
 
 
 def pause_account(conn, name: str, now: str | None = None) -> bool:
-    """«Стоп»: снимает аккаунт с автоматики — ставит status='paused' и очищает
-    очередь действий (action=NULL). Логин-воркер и авто-ретрай его больше не берут
+    """«Стоп»: снимает аккаунт с автоматики — ставит status='paused' и откладывает
+    команду из очереди (hold_action: «Продолжить» вернёт в неё же). Логин-воркер и авто-ретрай его больше не берут
     (paused нет ни в NEEDS_LOGIN_STATUSES, ни в RETRY_COOLDOWN_MIN). Не трогаем
     уже завершённые/удалённые — там останавливать нечего. Возвращает True, если
     статус сменился."""
@@ -526,10 +531,8 @@ def pause_account(conn, name: str, now: str | None = None) -> bool:
     if st in ("logged_in", "already_logged_in", "deleted", "cancelled", "paused"):
         return False
     now = now or _now()
-    conn.execute(
-        "UPDATE accounts SET status='paused', action=NULL, updated_at=? WHERE name=?",
-        (now, name),
-    )
+    hold_action(conn, name, now)
+    conn.execute("UPDATE accounts SET status='paused' WHERE name=?", (name,))
     log_event(conn, name, "status", "paused", now)
     return True
 
@@ -544,6 +547,12 @@ def set_folder(conn, name: str, folder: str, guess: bool = False,
         "UPDATE accounts SET folder = ?, folder_guess = ?, updated_at = ? WHERE name = ?",
         ((folder or "").strip(), 1 if guess else 0, now or _now(), name),
     )
+    # старый профиль уже удалён, новый не создался (old_profile), а папку выбрали
+    # сейчас — она главнее той, что запомнили
+    kept = old_profile(get_account(conn, name) or {})
+    if kept.get("group"):
+        remember_old_profile(conn, name, kept.get("id") or "", kept.get("proxy"), "",
+                             kept.get("dups") or ())
 
 
 # Запись журнала «перенос в антике не прошёл»: выбор оператора записан, а профиль
@@ -735,7 +744,56 @@ def drop_dead_cookies(conn, acc: dict, result: str, now: str | None = None) -> b
 
 
 def clear_action(conn, name: str, now: str | None = None) -> None:
-    _set_field(conn, name, "action", None, now)
+    """Команда выполнена (или бессмысленна): снимаем её и всё, что помнили на случай сбоя."""
+    conn.execute("UPDATE accounts SET action=NULL, held_action=NULL, old_profile=NULL, "
+                 "updated_at=? WHERE name=?", (now or _now(), name))
+
+
+def hold_action(conn, name: str, now: str | None = None) -> None:
+    """Снять команду с очереди, НЕ выполнив её (пауза, кончились попытки), но помнить.
+    В антике ещё старый профиль — а то и чужой, — поэтому вход с новыми данными до
+    выполнения команды закрыт (accounts_needing_login), а «Повторить»/«Продолжить»
+    возвращают в неё же (resume_action)."""
+    conn.execute("UPDATE accounts SET held_action=COALESCE(NULLIF(action,''), held_action), "
+                 "action=NULL, updated_at=? WHERE name=?", (now or _now(), name))
+
+
+def resume_action(conn, name: str, now: str | None = None) -> bool:
+    """Вернуть в очередь невыполненную команду (замену, создание, удаление) и обнулить
+    попытки. False — незаконченной команды нет, можно повторять вход."""
+    row = conn.execute("SELECT status, action, held_action FROM accounts WHERE name=?",
+                       (name,)).fetchone()
+    if not row:
+        return False
+    action = ((row["action"] or "").strip() or (row["held_action"] or "").strip()
+              or ("replace" if row["status"] == "profile_conflict" else ""))
+    if not action:
+        return False
+    conn.execute("UPDATE accounts SET action=?, held_action=NULL WHERE name=?", (action, name))
+    set_status(conn, name, "fulfilled", now)
+    reset_attempts(conn, name, now)
+    return True
+
+
+def remember_old_profile(conn, name: str, pid: str, proxy: str | None, group: str | None,
+                         dups=()) -> None:
+    """Прокси и папка старого профиля — в базу до его удаления. Они есть только в нём:
+    сорвись процесс между удалением и созданием, новый профиль вышел бы без прокси (на
+    реальном IP сервера) и не в той папке. dups — id его дублей, удаляемых вместе с ним:
+    по ним следующий проход отличит их от профиля, который создал человек. Стирает
+    clear_action."""
+    conn.execute("UPDATE accounts SET old_profile=? WHERE name=?",
+                 (json.dumps({"id": pid, "proxy": proxy or "", "group": group or "", "dups": list(dups)},
+                             ensure_ascii=False), name))
+
+
+def old_profile(row: dict) -> dict:
+    """Что помним о старом профиле, удалённом прошлым, сорвавшимся проходом ({} — ничего)."""
+    try:
+        data = json.loads(row.get("old_profile") or "{}")
+    except ValueError:
+        data = {}
+    return data if isinstance(data, dict) else {}
 
 
 def increment_attempts(conn, name: str, now: str | None = None) -> int | None:
@@ -803,7 +861,7 @@ def request_replacement(conn, name: str, requested_by: str | None = None,
     # быть уже вписанный черновик нового логина.
     conn.execute(
         "UPDATE accounts SET request='requested', requested_by=?, requested_chat=?, "
-        "reason=?, status='requested', action=NULL, "
+        "reason=?, status='requested', action=NULL, held_action=NULL, "
         "old_pw_hash=CASE WHEN request='requested' OR status='requested' "
         "THEN old_pw_hash ELSE ? END, "
         "old_login=CASE WHEN request='requested' OR status='requested' "
@@ -1084,11 +1142,11 @@ class LoginIndex:
         self._row: dict[str, tuple[str, bool]] = {}      # имя -> (ключ логина, держит ли)
         self._by_key: dict[str, set[str]] = {}           # ключ -> имена держателей
         for r in conn.execute("SELECT name, vk_login, status, request, action, profile_id, "
-                              "cloud_id FROM accounts"):
+                              "cloud_id, held_action FROM accounts"):
             name = r[0] or ""
             holds = _holds_login(r[2], r[3], r[4])
             if holds and antik is not None and antik.is_orphan(
-                    {"name": name, "action": r[4], "profile_id": r[5], "cloud_id": r[6]}):
+                    {"name": name, "action": r[4] or r[7], "profile_id": r[5], "cloud_id": r[6]}):
                 holds = False
             self._set(name, cookie_convert._login_key(r[1]), holds)
 
@@ -1207,7 +1265,7 @@ def fulfill_request(conn, name: str, vk_login: str, vk_password: str,
         return 0
     _ensure_login_free(conn, name, vk_login, idx)
     cur = conn.execute(
-        "UPDATE accounts SET vk_login=?, vk_password=?, action='replace', "
+        "UPDATE accounts SET vk_login=?, vk_password=?, action='replace', attempts=0, "
         "request=NULL, status='fulfilled', updated_at=? WHERE name=? AND request='requested'",
         (vk_login, vk_password, now, name),
     )
@@ -1236,7 +1294,7 @@ def queue_replacement(conn, name: str, vk_login: str, vk_password: str,
     _ensure_login_free(conn, name, vk_login, idx)
     conn.execute("INSERT OR IGNORE INTO accounts (name, updated_at) VALUES (?, ?)", (name, now))
     conn.execute(
-        "UPDATE accounts SET vk_login=?, vk_password=?, action='replace', "
+        "UPDATE accounts SET vk_login=?, vk_password=?, action='replace', attempts=0, "
         "request=NULL, status='fulfilled', updated_at=? WHERE name=?",
         (vk_login, vk_password, now, name),
     )
@@ -1431,6 +1489,8 @@ def accounts_needing_login(conn) -> list[dict]:
     rows = conn.execute(
         f"SELECT * FROM accounts WHERE status IN ({placeholders}) "
         f"AND (action IS NULL OR action='') "
+        # замена прервана на полпути — профиль ещё старый или чужой, входить в него нельзя
+        f"AND (held_action IS NULL OR held_action='') "
         f"AND vk_login IS NOT NULL AND vk_login != '' "      # без кредов не логиним
         f"AND vk_password IS NOT NULL AND vk_password != '' "
         f"ORDER BY updated_at",

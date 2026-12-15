@@ -258,6 +258,25 @@ def test_pending_request_exposes_old_login_key(client):
     assert acc["imp"]["old_key"] == "" and acc["imp"]["creds_old"] is False
 
 
+@pytest.mark.parametrize("path,key,paused", [("/api/retry", "retried", False),
+                                             ("/api/resume", "resumed", True)])
+def test_stopped_replacement_returns_to_replacement_not_login(client, path, key, paused):
+    """Замена остановлена из-за чужого профиля: «Повторить»/«Продолжить» не должны
+    отправить аккаунт во вход — новые данные попали бы в чужой профиль."""
+    with db.connect() as c:
+        db.set_role(c, "555", "issuer")
+        c.execute("INSERT INTO accounts(name, vk_login, vk_password, action, profile_id) "
+                  "VALUES('a', 'l', 'p', 'replace', 'P')")
+        db.set_status(c, "a", "profile_conflict")
+        if paused:
+            db.pause_account(c, "a")
+    h = _hdr({"id": 555, "username": "ivan"})
+    assert client.post(path, json={"names": ["a"]}, headers=h).json()[key] == ["a"]
+    with db.connect() as c:
+        assert db.get_account(c, "a")["action"] == "replace"
+        assert db.accounts_needing_login(c) == []
+
+
 def test_request_keeps_names_with_spaces(client):
     """Имя профиля с пробелами не режется — одна строка = одна заявка."""
     with db.connect() as c:

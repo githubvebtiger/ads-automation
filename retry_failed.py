@@ -80,6 +80,8 @@ def select(flag: str, accounts: list[dict], force: bool = False):
 def reset(names: list[str]) -> int:
     with db.connect() as conn:
         for n in names:
+            if db.resume_action(conn, n):     # замена не закончена — повторяем её, а не вход
+                continue
             db.set_status(conn, n, "created")
             db.reset_attempts(conn, n)        # ручной ретрай — даём попытки заново
     return len(names)

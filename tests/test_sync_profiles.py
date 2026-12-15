@@ -6,6 +6,7 @@ import pytest
 
 import db
 import sync_profiles as sp
+import undetectable
 
 
 @pytest.fixture
@@ -15,6 +16,12 @@ def conn():
     db.init(c)
     yield c
     c.close()
+
+
+@pytest.fixture(autouse=True)
+def _antik_list(monkeypatch):
+    """После удаления список антика перечитывается — по умолчанию профиля там уже нет."""
+    monkeypatch.setattr(undetectable, "list_profiles", lambda timeout=None: [{"id": "ZZ", "name": "чужой"}])
 
 
 def acc(name, action="", proxy="1.2.3.4:11223:u:pw", sheet="emp1", login="+1"):
@@ -55,7 +62,7 @@ def test_dry_run_does_not_execute_or_clear(conn):
     db.upsert_account(conn, acc("vk-1", action="delete"), now="T1")
     calls = []
     res = sp.process_actions(conn, apply=False,
-                             delete_by_name=lambda *a, **k: calls.append("del"))
+                             delete_by_id=lambda *a, **k: calls.append("del"))
     assert res == [{"name": "vk-1", "action": "delete", "result": "dry_run"}]
     assert calls == []                                   # ничего не выполнено
     assert db.pending_actions(conn)                      # action не очищен
@@ -132,7 +139,7 @@ def test_create_with_existing_persists_new_profile_id(conn):
         conn, apply=True, now="T2",
         find_by_name=lambda name: [{"id": "OLD", "cloud_id": "CID-OLD", "status": "Available"}],
         get_info=lambda pid: {},
-        delete_by_name=lambda name, confirm=False: None,
+        delete_by_id=lambda pid: None,
         stop_profile=lambda pid: None,
         create_profile=lambda cfg: "NEW",
         to_cloud=lambda ids, group=None: None,
@@ -147,7 +154,7 @@ def test_replace_persists_new_profile_id(conn):
         conn, apply=True, now="T2",
         find_by_name=lambda name: [{"id": "OLD", "status": "Available"}],
         get_info=lambda pid: {"proxy": "http://9.9.9.9:1:u:p", "cloud_group": "G"},
-        delete_by_name=lambda name, confirm=False: None,
+        delete_by_id=lambda pid: None,
         create_profile=lambda cfg: "PID-NEW",
         to_cloud=lambda ids, group=None: None,
         get_profile=lambda pid: {"cloud_id": "CID"},
@@ -169,7 +176,7 @@ def test_create_recreates_when_profile_exists(conn):
         conn, apply=True, now="T2",
         find_by_name=lambda name: [{"id": "OLD", "cloud_id": "CID-OLD", "status": "Available"}],
         get_info=lambda pid: {},
-        delete_by_name=lambda name, confirm=False: seq.append("del"),
+        delete_by_id=lambda pid: seq.append("del"),
         create_profile=mk,
         to_cloud=lambda ids, group=None: None,
         get_profile=lambda pid: {"cloud_id": "CID-NEW"},
@@ -188,7 +195,7 @@ def test_create_recreate_sends_new_profile_to_cloud_group(conn):
         conn, apply=True, now="T2", cloud_group="Default Group",
         find_by_name=lambda name: [{"id": "OLD", "status": "Available"}],
         get_info=lambda pid: {},
-        delete_by_name=lambda name, confirm=False: None,
+        delete_by_id=lambda pid: None,
         create_profile=lambda cfg: cloud_calls.append((cfg.get("type"), cfg.get("group"))) or "NEW",
         to_cloud=lambda ids, group=None: cloud_calls.append((ids, group)),
         get_profile=lambda pid: {"cloud_id": "CID-NEW"},
@@ -208,7 +215,7 @@ def test_create_recreate_keeps_old_proxy_when_db_empty(conn):
         conn, apply=True, now="T2",
         find_by_name=lambda name: [{"id": "OLD", "status": "Available"}],
         get_info=lambda pid: {"proxy": "http://5.5.5.5:1:u:p"},
-        delete_by_name=lambda name, confirm=False: None,
+        delete_by_id=lambda pid: None,
         create_profile=lambda cfg: created.update(cfg) or "NEW",
         to_cloud=lambda ids, group=None: None,
         get_profile=lambda pid: {"cloud_id": "CID"},
@@ -245,7 +252,7 @@ def test_replace_keeps_old_profile_folder_over_stale_panel_folder(conn):
         conn, apply=True, now="T2", cloud_group="Default Group",
         find_by_name=lambda name: [{"id": "OLD"}],
         get_info=lambda pid: {"proxy": "http://1.2.3.4:8080", "cloud_group": "Старая Папка"},
-        delete_by_name=lambda name, confirm=False: None,
+        delete_by_id=lambda pid: None,
         stop_profile=lambda pid: None,
         create_profile=lambda cfg: cloud_calls.append(cfg.get("group")) or "NEW",
         to_cloud=lambda ids, group=None: cloud_calls.append(group),
@@ -262,7 +269,7 @@ def test_replace_uses_panel_folder_when_old_profile_is_local(conn):
         conn, apply=True, now="T2", cloud_group="Default Group",
         find_by_name=lambda name: [{"id": "OLD"}],
         get_info=lambda pid: {"proxy": "http://1.2.3.4:8080", "cloud_group": ""},
-        delete_by_name=lambda name, confirm=False: None,
+        delete_by_id=lambda pid: None,
         stop_profile=lambda pid: None,
         create_profile=lambda cfg: cloud_calls.append(cfg.get("group")) or "NEW",
         to_cloud=lambda ids, group=None: cloud_calls.append(group),
@@ -288,11 +295,11 @@ def test_delete_absent_profile_is_idempotent(conn):
     """Профиля уже нет → delete завершается 'deleted', а не 'error' (и не зависает)."""
     db.upsert_account(conn, acc("vk-1", action="delete"), now="T1")
     def must_not_call(*a, **k):
-        raise AssertionError("delete_by_name не должен вызываться, если профиля нет")
+        raise AssertionError("удаление не должно вызываться, если профиля нет")
     res = sp.process_actions(
         conn, apply=True, now="T2",
         find_by_name=lambda name: [],                # профиля нет
-        delete_by_name=must_not_call,
+        delete_by_id=must_not_call,
         stop_profile=lambda pid: None,
     )
     assert res[0]["result"] == "deleted"
@@ -304,15 +311,12 @@ def test_replace_deletes_duplicate_names_by_id(conn):
     """Два профиля с одним именем: удаляем ПО ID (не по имени), иначе застряли бы в error."""
     db.upsert_account(conn, acc("vk-1", action="replace"), now="T1")
     deleted_ids = []
-    def by_name_boom(*a, **k):
-        raise AssertionError("дубли имени — только delete_by_id")
     res = sp.process_actions(
         conn, apply=True, now="T2",
         find_by_name=lambda name: [{"id": "A", "status": "Available"},
                                    {"id": "B", "status": "Started"}],
         get_info=lambda pid: {},
         stop_profile=lambda pid: None,
-        delete_by_name=by_name_boom,
         delete_by_id=lambda pid: deleted_ids.append(pid),
         create_profile=lambda cfg: "NEW",
         to_cloud=lambda ids, group=None: None,
@@ -331,9 +335,9 @@ def test_delete_stops_started_then_deletes(conn):
         conn, apply=True, now="T2",
         find_by_name=lambda name: [{"id": "PID", "status": "Started"}],
         stop_profile=lambda pid: events.append(("stop", pid)),
-        delete_by_name=lambda name, confirm=False: events.append(("del", name, confirm)),
+        delete_by_id=lambda pid: events.append(("del", pid)),
     )
-    assert events == [("stop", "PID"), ("del", "vk-1", True)]
+    assert events == [("stop", "PID"), ("del", "PID")]
     got = db.get_account(conn, "vk-1")
     assert got["status"] == "deleted" and got["action"] is None
 
@@ -345,7 +349,7 @@ def test_delete_not_started_skips_stop(conn):
         conn, apply=True, now="T2",
         find_by_name=lambda name: [{"id": "PID", "status": "Available"}],
         stop_profile=lambda pid: events.append("stop"),
-        delete_by_name=lambda name, confirm=False: events.append("del"),
+        delete_by_id=lambda pid: events.append("del"),
     )
     assert events == ["del"]                              # стоп не вызывался
 
@@ -363,7 +367,7 @@ def test_replace_reuses_old_profile_proxy_when_db_empty(conn):
         # getinfo старого профиля: и прокси, и его облачная группа
         get_info=lambda pid: {"proxy": "http://9.9.9.9:11223:pu:pp", "cloud_group": "GroupA"},
         stop_profile=lambda pid: None,
-        delete_by_name=lambda name, confirm=False: seq.append("del"),
+        delete_by_id=lambda pid: seq.append("del"),
         create_profile=lambda cfg: (seq.append("create"), created.update(cfg), "PID")[2],
         to_cloud=lambda ids, group=None: seq.append(("cloud", group)),
         get_profile=lambda pid: {"cloud_id": "CID-2"},
@@ -384,7 +388,7 @@ def test_replace_prefers_db_proxy_over_old_profile(conn):
         find_by_name=lambda name: [{"id": "OLD", "status": "Available"}],
         get_info=lambda pid: {"proxy": "http://9.9.9.9:11223:pu:pp", "cloud_group": "G"},
         stop_profile=lambda pid: None,
-        delete_by_name=lambda name, confirm=False: None,
+        delete_by_id=lambda pid: None,
         create_profile=lambda cfg: created.update(cfg) or "PID",
         to_cloud=lambda ids, group=None: None,
         get_profile=lambda pid: {"cloud_id": "CID"},
@@ -404,7 +408,7 @@ def test_replace_survives_tocloud_failure(conn):
         conn, apply=True, now="T2",
         find_by_name=lambda name: [{"id": "OLD", "status": "Available"}],
         get_info=lambda pid: {"proxy": "http://9.9.9.9:1:u:p", "cloud_group": "G"},
-        delete_by_name=lambda name, confirm=False: None,
+        delete_by_id=lambda pid: None,
         create_profile=lambda cfg: "PID",
         to_cloud=boom_cloud,
         get_profile=lambda pid: {"cloud_id": "CID"},
@@ -421,7 +425,7 @@ def test_replace_missing_old_profile_falls_back_to_db_proxy(conn):
         conn, apply=True, now="T2",
         find_by_name=lambda name: [],                    # старого профиля нет
         get_info=lambda pid: {},
-        delete_by_name=lambda *a, **k: seq.append("del"),
+        delete_by_id=lambda *a, **k: seq.append("del"),
         create_profile=lambda cfg: (seq.append("create"), created.update(cfg), "PID")[2],
         to_cloud=lambda ids, group=None: seq.append("cloud"),
         get_profile=lambda pid: {"cloud_id": "CID"},
@@ -558,7 +562,7 @@ def test_replace_uses_panel_folder_when_its_move_failed(conn):
         conn, apply=True, now="T2", cloud_group="Default Group",
         find_by_name=lambda name: [{"id": "OLD"}],
         get_info=lambda pid: {"proxy": "http://1.2.3.4:8080", "cloud_group": "Старая Папка"},
-        delete_by_name=lambda name, confirm=False: None,
+        delete_by_id=lambda pid: None,
         stop_profile=lambda pid: None,
         create_profile=lambda cfg: cloud_calls.append(cfg.get("group")) or "NEW",
         to_cloud=lambda ids, group=None: cloud_calls.append(group),
@@ -581,7 +585,7 @@ def _run_create(conn, create_profile, find_by_name=lambda name: [], get_profile=
         to_cloud=lambda ids, group=None: cloud_calls.append((ids, group)),
         get_profile=get_profile or (lambda pid: {"cloud_id": "CID"}),
         update_profile=update_profile or (lambda pid, cfg: None),
-        delete_by_name=lambda name, confirm=False: None,
+        delete_by_id=lambda pid: None,
         stop_profile=lambda pid: None,
         get_info=lambda pid: {},
     )
@@ -674,9 +678,9 @@ def test_replace_without_cloud_id_clears_old_one(conn):
     db.set_cloud_id(conn, "vk-1", "CID-OLD", now="T1")
     sp.process_actions(
         conn, apply=True, now="T2", cloud_group="G",
-        find_by_name=lambda name: [{"id": "OLD"}],
+        find_by_name=lambda name: [{"id": "OLD", "cloud_id": "CID-OLD"}],
         get_info=lambda pid: {"cloud_group": "G"},
-        delete_by_name=lambda name, confirm=False: None,
+        delete_by_id=lambda pid: None,
         stop_profile=lambda pid: None,
         create_profile=lambda cfg: "NEW",
         to_cloud=lambda ids, group=None: None,
@@ -699,7 +703,7 @@ def test_failed_recreate_leaves_no_ids_of_deleted_profile(conn):
         conn, apply=True, now="T2", cloud_group="G",
         find_by_name=lambda name: [{"id": "OLD"}],
         get_info=lambda pid: {"cloud_group": "G"},
-        delete_by_name=lambda name, confirm=False: None,
+        delete_by_id=lambda pid: None,
         stop_profile=lambda pid: None,
         create_profile=down,
         to_cloud=lambda ids, group=None: None,
@@ -752,7 +756,7 @@ def test_cloud_create_not_sent_does_not_wait(conn, monkeypatch):
         return "LOCAL"
     _run_create(conn, create, find_by_name=lambda name: looks.append(1) or [],
                 get_profile=lambda pid: {"id": pid, "name": "vk-1"})
-    assert len(looks) == 3      # поиск старого + удаление + ОДНА проверка после отказа
+    assert len(looks) == 2      # поиск старого + ОДНА проверка после отказа
 
 
 def test_cloud_created_profile_waits_for_cloud_fields_before_tocloud(conn):
@@ -765,3 +769,381 @@ def test_cloud_created_profile_waits_for_cloud_fields_before_tocloud(conn):
                                                                     "cloud_group": "GroupX"}))
     assert cloud_calls == []
     assert db.get_account(conn, "vk-1")["cloud_id"] == "CID"
+
+
+# --- какой профиль можно удалить перед пересозданием ---------------------------
+
+class Antik:
+    """Подставной антик: живой список профилей; запоминает удаления и создания."""
+
+    def __init__(self, monkeypatch, *profiles, sticky=False):
+        self.items = [{"status": "Available", **p} for p in profiles]
+        self.items.append({"id": "ZZ", "name": "чужой"})       # пустой /list — это сбой антика
+        self.sticky, self.deleted, self.created = sticky, [], []
+        monkeypatch.setattr(undetectable, "list_profiles", lambda timeout=None: list(self.items))
+
+    def delete(self, pid):
+        self.deleted.append(pid)
+        if not self.sticky:
+            self.items = [p for p in self.items if p["id"] != pid]
+
+    def create(self, cfg):
+        self.created.append(cfg)
+        self.items.append({"id": "NEW", "name": cfg["name"], "cloud_id": "CNEW"})
+        return "NEW"
+
+    def run(self, conn, **kw):
+        kw = {"create_profile": self.create, "get_info": lambda pid: {}, **kw}
+        return sp.process_actions(
+            conn, apply=True, delete_by_id=self.delete,
+            stop_profile=lambda pid: None, to_cloud=lambda ids, group=None: None, **kw)
+
+
+def _row(conn, name, action="replace", pid=None, cid=None, login="+1", **kw):
+    db.upsert_account(conn, acc(name, action=action, login=login, **kw), now="T1")
+    if pid:
+        db.set_profile_id(conn, name, pid)
+    if cid:
+        db.set_cloud_id(conn, name, cid)
+
+
+@pytest.mark.parametrize("action", ["replace", "create"])
+def test_old_profile_found_despite_spaces_and_case(conn, monkeypatch, action):
+    """Из-за второго пробела в имени старый профиль не находился, и рядом появлялся дубль."""
+    _row(conn, "12.4.3 Михаил", action)
+    a = Antik(monkeypatch, {"id": "OLD", "name": "12.4.3  михаил "})
+    a.run(conn)
+    assert a.deleted == ["OLD"]
+    assert [p["id"] for p in a.items] == ["ZZ", "NEW"]
+
+
+def test_numbered_name_is_not_the_same_account(conn, monkeypatch):
+    _row(conn, "1.1 Иван")
+    a = Antik(monkeypatch, {"id": "X", "name": "1.1 Иван 2"}, {"id": "Y", "name": "1.1 Иван (1)"})
+    a.run(conn)
+    assert a.deleted == [] and len(a.created) == 1
+
+
+@pytest.mark.parametrize("action", ["replace", "create", "delete"])
+@pytest.mark.parametrize("link", [{"pid": "P"}, {"cid": "C"}])
+def test_renamed_profile_stops_everything(conn, monkeypatch, action, link):
+    """Профиль аккаунта в антике назван иначе: его могли отдать другому — не удаляем и
+    не создаём; действие остаётся в очереди, во вход аккаунт не идёт."""
+    _row(conn, "1.5.3 Геннадьевич", action, **link)
+    a = Antik(monkeypatch, {"id": "P", "cloud_id": "C", "name": "1.5.3 Матвеевич"})
+    res = a.run(conn, notify=[7, 5])
+    got = db.get_account(conn, "1.5.3 Геннадьевич")
+    assert res[0]["result"] == got["status"] == "profile_conflict"
+    assert got["action"] == action and not a.deleted and not a.created
+    assert db.accounts_needing_login(conn) == []
+    sent = db.take_unsent(conn)
+    assert sorted(m["chat_id"] for m in sent) == ["5", "7"]
+    assert "1.5.3 Матвеевич" in sent[0]["text"]
+
+    a.run(conn, notify=[7])                                   # та же причина — не повторяем
+    assert len(conn.execute("SELECT 1 FROM notifications").fetchall()) == 2
+
+    a.items[0]["name"] = "1.5.3 Геннадьевич"                  # поправили — продолжилось само
+    a.run(conn, notify=[7])
+    assert a.deleted == ["P"]
+    assert not db.get_account(conn, "1.5.3 Геннадьевич")["action"]
+
+
+def test_same_names_in_different_folders_stop(conn, monkeypatch):
+    _row(conn, "4.6.3 Никита", pid="A")
+    a = Antik(monkeypatch, {"id": "A", "name": "4.6.3 Никита", "cloud_group": "Фред 6"},
+              {"id": "B", "name": "4.6.3 Никита", "cloud_group": "Дарси 6"})
+    assert a.run(conn)[0]["result"] == "profile_conflict"
+    assert not a.deleted and not a.created
+
+
+def test_same_names_in_one_folder_are_all_deleted(conn, monkeypatch):
+    """Настоящий дубль. Прокси берём со СВОЕГО профиля, а не с первого попавшегося."""
+    _row(conn, "1 A", pid="B", proxy="")
+    a = Antik(monkeypatch, {"id": "A", "name": "1 A", "cloud_group": "F"},
+              {"id": "B", "name": "1  A", "cloud_group": "F"})
+    a.run(conn, get_info=lambda pid: {"proxy": f"http://{pid}:1:u:p", "cloud_group": "F"})
+    assert sorted(a.deleted) == ["A", "B"]
+    assert a.created[0]["proxy"] == "http://B:1:u:p"
+
+
+@pytest.mark.parametrize("status,stops", [("logged_in", True), ("deleted", False)])
+def test_profile_linked_to_another_account_stops(conn, monkeypatch, status, stops):
+    """Аккаунт записан в панели дважды («Имя  Х» и «Имя Х»): профиль второй строки не трогаем."""
+    _row(conn, "12.4.1  В", pid="GONE")
+    _row(conn, "12.4.1 В", action="", pid="P", login="+2")
+    db.set_status(conn, "12.4.1 В", status)
+    a = Antik(monkeypatch, {"id": "P", "name": "12.4.1 В"})
+    a.run(conn)
+    assert (a.deleted == []) is stops
+
+
+def test_profile_still_listed_after_delete_is_not_duplicated(conn, monkeypatch):
+    _row(conn, "1 A", proxy="")
+    a = Antik(monkeypatch, {"id": "OLD", "name": "1 A"}, sticky=True)
+    res = a.run(conn, get_info=lambda pid: {"proxy": "http://h:1:u:p"})
+    assert res[0]["result"].startswith("error:") and a.created == []
+    assert db.get_account(conn, "1 A")["action"] == "replace"          # повторим
+
+
+def test_old_proxy_survives_failure_between_delete_and_create(conn, monkeypatch):
+    """Старый профиль удалён, новый не создался: прокси был только в нём — без него
+    следующий проход выпустил бы профиль на реальный IP сервера."""
+    _row(conn, "1 A", proxy="")
+    a = Antik(monkeypatch, {"id": "OLD", "name": "1 A"})
+
+    def boom(cfg):
+        raise RuntimeError("антик упал")
+    a.run(conn, create_profile=boom, get_info=lambda pid: {"proxy": "http://h:1:u:p"})
+    assert a.deleted == ["OLD"]
+    a.run(conn)
+    assert a.created[0]["proxy"] == "http://h:1:u:p"
+
+
+def test_old_proxy_is_not_left_in_panel_after_success(conn, monkeypatch):
+    _row(conn, "1 A", proxy="")
+    a = Antik(monkeypatch, {"id": "OLD", "name": "1 A"})
+    a.run(conn, get_info=lambda pid: {"proxy": "http://h:1:u:p"})
+    got = db.get_account(conn, "1 A")
+    assert a.created[0]["proxy"] == "http://h:1:u:p"
+    assert not got["proxy"] and not got["old_profile"]
+
+
+def test_retry_keeps_socks_proxy_and_folder_of_deleted_profile(conn, monkeypatch):
+    """Удаление подтвердилось с опозданием: следующий проход старого профиля уже не
+    видит, но прокси (любого типа) и папка должны остаться его."""
+    _row(conn, "1 A", proxy="")
+    a = Antik(monkeypatch, {"id": "OLD", "name": "1 A"}, sticky=True)
+    a.run(conn, get_info=lambda pid: {"proxy": "socks5://h:1:u:p", "cloud_group": "Дарси 6"})
+    del a.items[0]
+    a.run(conn)
+    assert a.created[0]["proxy"] == "socks5://h:1:u:p" and a.created[0]["group"] == "Дарси 6"
+
+
+def test_no_proxy_anywhere_creates_nothing(conn, monkeypatch):
+    """Профиля нет и прокси взять неоткуда — новый вышел бы на реальный IP сервера."""
+    _row(conn, "1 A", proxy="")
+    a = Antik(monkeypatch)
+    assert a.run(conn)[0]["result"] == "no_profile"
+    assert a.created == [] and db.accounts_needing_login(conn) == []
+    db.set_proxy(conn, "1 A", "h:1:u:p")
+    assert db.resume_action(conn, "1 A")
+    a.run(conn)
+    assert len(a.created) == 1
+
+
+def test_account_written_twice_without_ids_stops(conn, monkeypatch):
+    """Вторая строка того же имени без id: её профиль нельзя принять за свой."""
+    _row(conn, "12.4.1  В")
+    _row(conn, "12.4.1 В", action="", login="+2")
+    a = Antik(monkeypatch, {"id": "P", "name": "12.4.1 В"})
+    assert a.run(conn)[0]["result"] == "profile_conflict" and not a.deleted
+
+
+def test_own_profile_of_account_written_twice_is_replaced(conn, monkeypatch):
+    _row(conn, "12.4.1  В", pid="P")
+    _row(conn, "12.4.1 В", action="", login="+2")
+    a = Antik(monkeypatch, {"id": "P", "name": "12.4.1 В"})
+    a.run(conn)
+    assert a.deleted == ["P"]
+
+
+def test_conflict_is_resolved_by_profile_with_panel_name(conn, monkeypatch):
+    """Прежний профиль отдали другому: он остаётся цел, а замена идёт по новому профилю
+    с именем из панели."""
+    _row(conn, "1 A", pid="P")
+    a = Antik(monkeypatch, {"id": "P", "name": "1 Б"})
+    assert a.run(conn)[0]["result"] == "profile_conflict"
+    a.items.append({"id": "Q", "name": "1 A"})
+    a.run(conn)
+    assert a.deleted == ["Q"] and "P" in [p["id"] for p in a.items]
+
+
+def test_empty_antik_list_is_not_a_missing_profile(conn, monkeypatch):
+    """Антик ещё грузится и отдал пустой список: профиль есть, второй не создаём."""
+    for i, n in enumerate(("1 A", "2 B")):                    # с id в базе и без него
+        _row(conn, n, pid="P" if i else None, login=f"+{i}")
+    a = Antik(monkeypatch)
+    a.items.clear()
+    assert [r["result"][:6] for r in a.run(conn)] == ["error:"] * 2 and a.created == []
+
+
+def test_antik_outage_does_not_lift_the_stop(conn, monkeypatch):
+    """Остановленная замена переживает недоступность антика: попытки не кончаются,
+    во вход аккаунт не уходит."""
+    _row(conn, "1 A", pid="P")
+    a = Antik(monkeypatch, {"id": "P", "name": "1 Б"})
+    a.run(conn)
+    a.items.clear()
+    for _ in range(sp.RECREATE_MAX_ATTEMPTS + 2):
+        a.run(conn)
+    got = db.get_account(conn, "1 A")
+    assert (got["status"], got["action"]) == ("profile_conflict", "replace")
+
+
+def test_exhausted_replacement_never_goes_to_login(conn, monkeypatch):
+    """Попытки пересоздания кончились: в антике старый профиль, входить в него нельзя."""
+    import worker
+    _row(conn, "1 A")
+    a = Antik(monkeypatch, {"id": "P", "name": "1 A"}, sticky=True)
+    for _ in range(sp.RECREATE_MAX_ATTEMPTS):
+        res = a.run(conn)
+    assert res[0]["result"].startswith("error_final")
+    db.reset_attempts(conn, "1 A")
+    conn.execute("UPDATE accounts SET updated_at='2020-01-01T00:00:00+00:00'")
+    assert worker.requeue_due(conn) == []
+    db.set_status(conn, "1 A", "created")                     # даже если статус сбили
+    assert db.accounts_needing_login(conn) == []
+    assert db.resume_action(conn, "1 A")
+    assert db.get_account(conn, "1 A")["action"] == "replace"
+
+
+def test_proxy_and_stop_given_while_queue_runs_are_respected(conn, monkeypatch):
+    """Очередь идёт минуты: прокси, вписанный второму аккаунту, и «Стоп» третьего
+    должны сработать, хотя очередь прочитана раньше."""
+    for i, n in enumerate(("1 A", "2 B", "3 C")):
+        _row(conn, n, proxy="" if n == "2 B" else "1.1.1.1:1:u:p", login=f"+{i}")
+    a = Antik(monkeypatch, {"id": "OLD2", "name": "2 B"}, {"id": "OLD3", "name": "3 C"})
+
+    def create(cfg):
+        if cfg["name"] == "1 A":
+            db.set_proxy(conn, "2 B", "new:1:u:p")
+            db.pause_account(conn, "3 C")
+        return a.create(cfg)
+    a.run(conn, create_profile=create, get_info=lambda pid: {"proxy": "http://old:1:u:p"})
+    assert [c["name"] for c in a.created] == ["1 A", "2 B"]
+    assert a.created[1]["proxy"].endswith("new:1:u:p")
+    assert db.get_account(conn, "2 B")["proxy"] == "new:1:u:p"
+
+
+@pytest.mark.parametrize("action", ["replace", "delete"])
+def test_stop_and_continue_return_to_same_command(conn, monkeypatch, action):
+    """«Стоп» и «Продолжить», хоть дважды подряд, возвращают в ту же команду: не во
+    вход и не превращая удаление в замену."""
+    _row(conn, "1 A", action, pid="P")
+    Antik(monkeypatch, {"id": "P", "name": "1 Б"}).run(conn)
+    for _ in range(2):
+        assert db.pause_account(conn, "1 A")
+        assert not db.get_account(conn, "1 A")["action"]
+        assert db.resume_action(conn, "1 A")
+        assert db.get_account(conn, "1 A")["action"] == action
+
+
+def test_pause_during_login_still_resumes_login(conn):
+    _row(conn, "1 A", action="")
+    db.set_status(conn, "1 A", "failed")
+    db.pause_account(conn, "1 A")
+    assert not db.resume_action(conn, "1 A")
+
+
+def test_old_profile_without_proxy_is_not_replaced(conn, monkeypatch):
+    """Прокси нет ни в панели, ни в старом профиле: останавливаемся ДО удаления."""
+    _row(conn, "1 A", proxy="")
+    a = Antik(monkeypatch, {"id": "OLD", "name": "1 A"})
+    assert a.run(conn)[0]["result"] == "no_profile"
+    assert a.deleted == [] and a.created == []
+
+
+def test_remembered_proxy_is_not_replaced_by_leftover_duplicate(conn, monkeypatch):
+    """Свой профиль удалён, а его дубль — нет: прокси остаётся своим."""
+    _row(conn, "1 A", pid="B", proxy="")
+    a = Antik(monkeypatch, {"id": "A", "name": "1 A"}, {"id": "B", "name": "1 A"})
+    proxy = lambda pid: {"proxy": f"http://{pid}:1:u:p"}                      # noqa: E731
+    ok = a.delete
+
+    def locked(pid):
+        if pid == "A":
+            raise undetectable.UndetectableError("Profile is locked")
+        ok(pid)
+    a.delete = locked
+    a.run(conn, get_info=proxy)
+    assert a.deleted == ["B"] and a.created == []
+    a.delete = ok
+    a.run(conn, get_info=proxy)
+    assert a.created[0]["proxy"] == "http://B:1:u:p"
+
+
+def test_folder_chosen_after_failed_create_wins(conn, monkeypatch):
+    _row(conn, "1 A")
+    a = Antik(monkeypatch, {"id": "OLD", "name": "1 A"})
+
+    def boom(cfg):
+        raise RuntimeError("упал")
+    a.run(conn, create_profile=boom, get_info=lambda pid: {"cloud_group": "Дарси 6"})
+    db.set_folder(conn, "1 A", "Фред 6")
+    a.run(conn)
+    assert a.created[0]["group"] == "Фред 6"
+
+
+def test_failures_after_conflict_is_fixed_are_counted(conn, monkeypatch):
+    """Имя поправили, но создание падает по связи: это уже обычная ошибка с пределом
+    попыток, а не бесконечная «остановка»."""
+    _row(conn, "1 A", pid="P")
+    a = Antik(monkeypatch, {"id": "P", "name": "1 Б"})
+    a.run(conn)
+    a.items[0]["name"] = "1 A"
+
+    def timeout(cfg):
+        raise undetectable.UndetectableTransportError("timeout")
+    for _ in range(sp.RECREATE_MAX_ATTEMPTS):
+        res = a.run(conn, create_profile=timeout)
+    assert res[0]["result"].startswith("error_final")
+
+
+def test_new_credentials_reset_spent_attempts(conn):
+    _row(conn, "1 A", action="")
+    for _ in range(4):
+        db.increment_attempts(conn, "1 A")
+    db.queue_replacement(conn, "1 A", "+7", "new")
+    assert db.get_account(conn, "1 A")["attempts"] == 0
+
+
+def test_profile_made_by_admin_gives_its_own_proxy(conn, monkeypatch):
+    """Прошлый проход запомнил прокси P, но P отдали другому, а под имя аккаунта админ
+    создал профиль со своим прокси: берём его прокси, иначе два аккаунта на одном."""
+    _row(conn, "1 A", pid="P", proxy="")
+    a = Antik(monkeypatch, {"id": "P", "name": "1 A"}, sticky=True)
+    proxy = lambda pid: {"proxy": f"http://{pid}:1:u:p"}                      # noqa: E731
+    a.run(conn, get_info=proxy)                               # удаление не подтвердилось
+    a.items[0]["name"] = "1 Б"
+    a.items.append({"id": "Q", "name": "1 A"})
+    a.sticky = False
+    a.run(conn, get_info=proxy)
+    assert a.created[0]["proxy"] == "http://Q:1:u:p" and a.deleted[-1] == "Q"
+
+
+def test_swapped_names_do_not_block_replacement(conn, monkeypatch):
+    """Имена двух профилей в антике поменяли местами, id в базе остались прежними."""
+    _row(conn, "1 A", pid="P")
+    _row(conn, "1 Б", action="", pid="Q", login="+2")
+    a = Antik(monkeypatch, {"id": "P", "name": "1 Б"}, {"id": "Q", "name": "1 A"})
+    a.run(conn)
+    assert a.deleted == ["Q"]
+
+
+def test_live_profile_renamed_by_mistake_is_not_deleted(conn, monkeypatch):
+    """Профиль «1 Б» назвали «1 A», другого профиля у «1 Б» нет — это может быть ошибка."""
+    _row(conn, "1 A")
+    _row(conn, "1 Б", action="", pid="Q", login="+2")
+    a = Antik(monkeypatch, {"id": "Q", "name": "1 A"})
+    assert a.run(conn)[0]["result"] == "profile_conflict" and a.deleted == []
+
+
+def test_remembered_folder_survives_empty_getinfo(conn, monkeypatch):
+    _row(conn, "1 A")
+    a = Antik(monkeypatch, {"id": "OLD", "name": "1 A"}, sticky=True)
+    a.run(conn, get_info=lambda pid: {"cloud_group": "Дарси 6"})
+    a.run(conn, get_info=lambda pid: {})
+    a.sticky = False
+    a.run(conn, get_info=lambda pid: {})
+    assert a.created[0]["group"] == "Дарси 6"
+
+
+def test_unfinished_replacement_keeps_its_login(conn):
+    """Замена на паузе, профиля в антике нет: логин не освобождаем, иначе после
+    «Продолжить» один VK-аккаунт оказался бы в двух профилях."""
+    import worker
+    _row(conn, "1 A", pid="GONE", login="+5")
+    db.pause_account(conn, "1 A")
+    antik = worker.AntikSnapshot([{"id": "ZZ", "name": "чужой"}], confirmed=["1 A"])
+    assert db.LoginIndex(conn, antik).owners("+5") == ["1 A"]

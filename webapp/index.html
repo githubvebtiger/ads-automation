@@ -735,7 +735,7 @@ const STATUS_STYLE={
   logged_in:{bg:"var(--ok-bg)",fg:"var(--ok-text)",dot:"var(--ok)"}, already_logged_in:{bg:"var(--ok-bg)",fg:"var(--ok-text)",dot:"var(--ok)"},
   flood_control:{bg:"var(--warn-bg)",fg:"var(--warn-text)",dot:"var(--warn)"},
   captcha:{bg:"var(--warn-bg)",fg:"var(--warn-text)",dot:"var(--warn)"}, needs_2fa:{bg:"var(--warn-bg)",fg:"var(--warn-text)",dot:"var(--warn)"},
-  no_account:{bg:"var(--bad-bg)",fg:"var(--bad-text)",dot:"var(--bad)"}, no_profile:{bg:"var(--bad-bg)",fg:"var(--bad-text)",dot:"var(--bad)"}, wrong_password:{bg:"var(--bad-bg)",fg:"var(--bad-text)",dot:"var(--bad)"}, bad_proxy:{bg:"var(--bad-bg)",fg:"var(--bad-text)",dot:"var(--bad)"}, failed:{bg:"var(--bad-bg)",fg:"var(--bad-text)",dot:"var(--bad)"},
+  no_account:{bg:"var(--bad-bg)",fg:"var(--bad-text)",dot:"var(--bad)"}, no_profile:{bg:"var(--bad-bg)",fg:"var(--bad-text)",dot:"var(--bad)"}, profile_conflict:{bg:"var(--bad-bg)",fg:"var(--bad-text)",dot:"var(--bad)"}, wrong_password:{bg:"var(--bad-bg)",fg:"var(--bad-text)",dot:"var(--bad)"}, bad_proxy:{bg:"var(--bad-bg)",fg:"var(--bad-text)",dot:"var(--bad)"}, failed:{bg:"var(--bad-bg)",fg:"var(--bad-text)",dot:"var(--bad)"},
   retry_exhausted:{bg:"var(--bad-bg)",fg:"var(--bad-text)",dot:"var(--bad)"}, password_locked:{bg:"var(--bad-bg)",fg:"var(--bad-text)",dot:"var(--bad)"}, auth_forbidden:{bg:"var(--bad-bg)",fg:"var(--bad-text)",dot:"var(--bad)"}, vk_blocked:{bg:"var(--bad-bg)",fg:"var(--bad-text)",dot:"var(--bad)"},
   paused:{bg:"var(--wash)",fg:"var(--muted)",dot:"var(--idle)"},
   cancelled:{bg:"var(--wash)",fg:"var(--muted)",dot:"var(--idle)"}, deleted:{bg:"var(--wash)",fg:"var(--muted)",dot:"var(--idle)"} };
@@ -2120,7 +2120,7 @@ function openAccountLog(name){
     // белый список проблем, и в него забыли flood_control, а retry_exhausted
     // появился позже — именно у этих аккаунтов шагов входа и не было видно.
     const NO_SHOTS=new Set(["logged_in","already_logged_in","requested","fulfilled","created","replaced",
-      "created_no_cloud_id","replaced_no_cloud_id","no_profile","cancelled","deleted"]);
+      "created_no_cloud_id","replaced_no_cloud_id","no_profile","profile_conflict","cancelled","deleted"]);
     const firstStatus=items.findIndex(e=>e.kind==="status");
     const attach={};
     if(firstStatus>=0 && shots.length){ const d=items[firstStatus].detail||"";
@@ -2462,6 +2462,7 @@ const LEGEND=[
   ["vk_blocked","VK заблокировал страницу («взломана») — бот не войдёт, нужна разморозка вручную или замена"],
   ["no_account","аккаунт не найден — VK не знает логин (проверьте креды)"],
   ["no_profile","нет профиля в антике — впишите прокси и нажмите «Заменить» (профиль создастся)"],
+  ["profile_conflict","проверьте профиль в антике — непонятно, какой профиль удалить при замене (причина в логе аккаунта). Поправьте в антике, и замена продолжится сама"],
   ["wrong_password","неверный пароль — VK не принял пароль (проверьте креды)"],
   ["bad_proxy","прокси не работает — нужно заменить прокси"],
   ["captcha","капча — нужен ручной вход"],

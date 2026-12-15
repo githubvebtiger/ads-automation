@@ -225,25 +225,128 @@ def _do_create(acc, create_profile, to_cloud, get_profile, proxy_type,
         info = read_info() or info
     return pid, info.get("cloud_id")
 
-def _do_delete(acc, find_by_name, stop_profile, delete_by_name,
-               ignore_missing=False, delete_by_id=None) -> bool:
-    """Удаляет профиль(и) по имени; запущенные — сначала останавливает. Идемпотентно:
-    нет профиля — не ошибка (уже удалён). Дубли одного имени (>1) удаляем ПО ID, а не
-    по имени — иначе delete_by_name кидает «имя не уникально» и аккаунт застревает в
-    error навсегда. ignore_missing оставлен для совместимости (поведение и так «нет —
-    ок»)."""
-    matches = find_by_name(acc["name"])
+
+class NoProxy(Exception):
+    """Прокси нет ни в панели, ни в старом профиле: новый вышел бы на реальный IP сервера."""
+
+
+class ProfileConflict(Exception):
+    """Непонятно, какой профиль антика принадлежит аккаунту: ничего не удаляем и не
+    создаём, решает человек. Текст — причина словами, её увидит админ."""
+
+
+def _old_profiles(conn, acc, find_by_name, find_own) -> list[dict]:
+    """Профили, которые можно удалить перед пересозданием; свой (по id из базы) — первым.
+    ProfileConflict, если удаление могло бы снести чужой профиль:
+      * профиль, который помнит панель, в антике назван иначе, а с нужным именем профиля
+        нет — его могли отдать другому аккаунту, а создать рядом новый — получить дубль;
+      * профилей с таким именем несколько, и они в разных папках — возможно, это разные
+        аккаунты. В одной папке — настоящий дубль, удаляем все;
+      * найденный профиль привязан и к другому аккаунту панели (кроме случая, когда у того
+        в антике есть свой профиль с его именем — тогда привязка устарела) — или мог бы: аккаунт
+        записан в панели дважды (лишний пробел, регистр), а профиль по id не наш."""
+    name = acc["name"]
+    ids = {str(i) for i in (acc.get("profile_id"), acc.get("cloud_id")) if i}
+
+    def own(p):
+        return bool(ids & {str(p.get("id") or ""), str(p.get("cloud_id") or "")})
+
+    matches = sorted(find_by_name(name) or [], key=lambda p: not own(p))
+    if ids and not any(own(m) for m in matches):
+        p = find_own(ids)
+        if p and undetectable.norm_name(p.get("name")) == undetectable.norm_name(name):
+            matches.insert(0, p)                # появился между двумя чтениями списка
+        elif p and not matches:
+            raise ProfileConflict(f"профиль аккаунта в антике называется «{p.get('name')}»")
+    folders = sorted({str(undetectable._folder_of(m) or "").strip() for m in matches})
+    if len(folders) > 1:
+        raise ProfileConflict(
+            f"в антике профилей с этим именем: {len(matches)}, и они в разных папках: "
+            + ", ".join(f"«{f}»" if f else "без папки" for f in folders))
+    mids = [str(i) for m in matches for i in (m.get("id"), m.get("cloud_id")) if i]
+    if mids:
+        marks = ",".join("?" * len(mids))
+        others = conn.execute(
+            f"SELECT name FROM accounts WHERE name<>? AND COALESCE(status,'')<>'deleted' "
+            f"AND (profile_id IN ({marks}) OR cloud_id IN ({marks}))",
+            (name, *mids, *mids)).fetchall()
+        for other in others:
+            if not [p for p in find_by_name(other["name"]) if str(p.get("id")) not in mids]:
+                raise ProfileConflict(
+                    f"этот же профиль привязан в панели к аккаунту «{other['name']}»")
+    if not all(own(m) for m in matches):
+        want = undetectable.norm_name(name)
+        for r in conn.execute("SELECT name FROM accounts WHERE name<>? "
+                              "AND COALESCE(status,'')<>'deleted'", (name,)):
+            if undetectable.norm_name(r["name"]) == want:
+                raise ProfileConflict(f"аккаунт записан в панели дважды: «{name}» и «{r['name']}» — "
+                                      "уберите лишнюю запись в боте: «🗑 Убрать из очереди»")
+    return matches
+
+
+# Сколько раз перечитываем /list после удаления: облачный профиль пропадает не мгновенно.
+DELETE_VERIFY_TRIES = 5
+
+
+def _do_delete(matches, stop_profile, delete_by_id, present) -> bool:
+    """Удаляет профили matches (их выбрал _old_profiles) — только ПО ID: имя в антике
+    могли успеть отдать другому профилю. Запущенные сначала останавливает. Пусто — не
+    ошибка (уже удалён). Затем убеждаемся, что их больше нет в списке: иначе создали бы
+    второй профиль рядом с неудалённым. Не пропали — исключение: действие останется в
+    очереди, следующий проход повторит."""
     if not matches:
         return False                        # нечего удалять — считаем удалённым
     for m in matches:                       # гасим ВСЕ запущенные (на случай дублей)
         if str(m.get("status")).lower() == "started":
             stop_profile(str(m.get("id")))
-    if len(matches) > 1 and delete_by_id:   # дубли имени — только по ID (безопасно)
-        for m in matches:
-            delete_by_id(str(m.get("id")))
-    else:
-        delete_by_name(acc["name"], confirm=True)
+    for m in matches:
+        delete_by_id(str(m.get("id")))
+    ids, problem = [str(m.get("id")) for m in matches], None
+    for attempt in range(DELETE_VERIFY_TRIES):
+        if attempt and undetectable.MOVE_VERIFY_PAUSE:
+            time.sleep(undetectable.MOVE_VERIFY_PAUSE)
+        try:
+            if not present(ids):
+                return True
+            problem = None
+        except undetectable.UndetectableError as exc:
+            problem = exc                   # список не прочитался — пробуем ещё
+    raise undetectable.UndetectableError(
+        f"не удалось проверить удаление старого профиля: {problem}" if problem else
+        "старый профиль не удалился: антик принял команду, но профиль остался в списке")
+
+
+CONFLICT_STATUS = "profile_conflict"
+_CONFLICT_NOTE = "замена остановлена: "
+
+
+def _mark_conflict(conn, name: str, reason: str, now) -> bool:
+    """Ставит статус «проверьте профиль в антике». action НЕ снимаем: с ним аккаунт не
+    уйдёт во вход (новые данные попали бы в чужой профиль), а когда профиль в антике
+    поправят, замена продолжится сама. True — об этой причине ещё не сообщали."""
+    note = _CONFLICT_NOTE + reason
+    cur = db.get_account(conn, name) or {}
+    if cur.get("status") == CONFLICT_STATUS:
+        last = next((e["detail"] for e in db.account_log(conn, name, 50)
+                     if e["kind"] == "note" and (e["detail"] or "").startswith(_CONFLICT_NOTE)), "")
+        if last == note:
+            return False
+    elif not _set_status_unless_paused(conn, name, CONFLICT_STATUS, now):
+        return False
+    db.log_event(conn, name, "note", note, now)
     return True
+
+
+def _conflict_text(conflicts: list[tuple[str, str]], limit: int = 15) -> str:
+    """Сообщение админам — одно на проход."""
+    lines = [f"• {n}: {why}" for n, why in conflicts[:limit]]
+    if len(conflicts) > limit:
+        lines.append(f"…и ещё {len(conflicts) - limit}")
+    return ("⚠ Замена остановлена, чтобы не удалить чужой профиль:\n" + "\n".join(lines)
+            + "\nПоправьте в антике: имя профиля должно совпадать с именем в панели, и "
+              "профиль с таким именем должен быть один. Если прежний профиль теперь у "
+              "другого аккаунта, его не трогайте: создайте профиль с именем из панели и "
+              "нужным прокси. Замена продолжится сама.")
 
 
 def _set_status_unless_paused(conn, name: str, status: str, now=None) -> bool:
@@ -277,120 +380,136 @@ def _recreate_group(acc: dict, info: dict, cloud_group: str | None,
 
 def process_actions(conn, *, apply: bool = False, now=None,
                     create_profile=undetectable.create_profile,
-                    delete_by_name=undetectable.delete_profile_by_name,
                     to_cloud=undetectable.to_cloud,
                     get_profile=undetectable.get_profile,
                     update_profile=undetectable.update_profile,
-                    find_by_name=undetectable.find_profiles_by_name,
+                    find_by_name=undetectable.find_profiles_like,
+                    find_own=undetectable.find_profile_by_ids,
+                    present=undetectable.profiles_present,
                     stop_profile=undetectable.stop_profile,
                     get_info=undetectable.get_profile_info,
                     delete_by_id=undetectable.delete_profile,
-                    proxy_type=PROXY_TYPE, cloud_group=CLOUD_GROUP) -> list[dict]:
+                    proxy_type=PROXY_TYPE, cloud_group=CLOUD_GROUP,
+                    notify=()) -> list[dict]:
     """Обрабатывает очередь action из БД. apply=False — только показать (dry-run).
+    notify — chat_id админов: им уходит сообщение об остановленных заменах.
 
     Ошибка по одному аккаунту не роняет остальные (пишется в status).
     """
-    results = []
+    results, conflicts = [], []
     for acc in db.pending_actions(conn):
         name = acc["name"]
+        if apply:
+            # очередь прочитана в начале прохода, а он идёт минуты: за это время могли
+            # вписать прокси или нажать «Стоп»
+            acc = db.get_account(conn, name) or {}
+            if not (acc.get("action") or "").strip():
+                continue
         action = (acc["action"] or "").strip().lower()
 
         if not apply:
             results.append({"name": name, "action": action, "result": "dry_run"})
             continue
 
+        stopped = acc.get("status") == CONFLICT_STATUS    # остановка ещё не снята
         try:
             if action == "delete":
-                _do_delete(acc, find_by_name, stop_profile, delete_by_name,
-                           delete_by_id=delete_by_id)
+                matches = _old_profiles(conn, acc, find_by_name, find_own)
+                stopped = False
+                _do_delete(matches, stop_profile, delete_by_id, present)
                 db.set_status(conn, name, "deleted", now)
                 db.clear_action(conn, name, now)
                 res = "deleted"
-            elif action == "replace":
-                # replace: вытянуть прокси/группу со старого профиля (getinfo),
-                # удалить его и создать заново. Если create упадёт — action НЕ
-                # очистится (следующий прогон до-создаст; само-восстановление).
-                matches = find_by_name(name)
-                proxy_override = None
-                group = (acc.get("folder") or "").strip() or cloud_group
-                has_db_proxy = bool((acc.get("proxy") or "").strip())
-                if matches:
-                    info = get_info(str(matches[0].get("id"))) or {}
-                    group = _recreate_group(acc, info, cloud_group,
-                                            db.folder_move_pending(conn, name))
+            elif action in ("replace", "create"):
+                # Нужен ЧИСТЫЙ профиль под выданные креды: старый удаляем и создаём заново
+                # (и при create — НЕ переиспользуем: остались бы прежние сессия, куки и
+                # прокси, а аккаунт теперь другой). Папка — где лежал старый профиль
+                # (_recreate_group). Если create упадёт — action НЕ очистится (следующий
+                # прогон до-создаст; само-восстановление).
+                matches = _old_profiles(conn, acc, find_by_name, find_own)
+                stopped = False
+                # старый профиль мог удалить прошлый, сорвавшийся проход — берём то, что
+                # он запомнил (ниже перекроется живым профилем, если тот на месте)
+                kept, has_db_proxy = db.old_profile(acc), bool((acc.get("proxy") or "").strip())
+                proxy_override = None if has_db_proxy else (kept.get("proxy") or None)
+                group = kept.get("group") or (acc.get("folder") or "").strip() or cloud_group
+                old_id = str(matches[0].get("id")) if matches else ""
+                # остаток прошлого прохода — второй дубль или новый профиль, созданный
+                # наполовину: его прокси и папка нам не указ. А профиль, который создал
+                # человек (разбирая остановку), — указ.
+                leftover = (kept.get("id") not in (None, "", old_id)
+                            and old_id in {*(kept.get("dups") or ()), str(acc.get("profile_id") or "")})
+                if matches and not leftover:
+                    info = get_info(old_id) or {}
+                    pending = db.folder_move_pending(conn, name)
+                    if pending or undetectable._folder_of(info) or not kept.get("group"):
+                        group = _recreate_group(acc, info, cloud_group, pending)
                     # прокси из панели (БД) — источник истины; прокси старого профиля
-                    # берём ТОЛЬКО если в БД его нет (чтобы не потерять рабочий прокси)
+                    # берём ТОЛЬКО если в БД его нет (чтобы не потерять рабочий прокси и
+                    # не выпустить профиль на реальный IP сервера)
                     if not has_db_proxy:
-                        proxy_override = info.get("proxy") or None
-                _do_delete(acc, find_by_name, stop_profile, delete_by_name,
-                           ignore_missing=True, delete_by_id=delete_by_id)
+                        proxy_override = info.get("proxy") or proxy_override
+                    db.remember_old_profile(conn, name, old_id, proxy_override, group,
+                                            [str(m.get("id")) for m in matches[1:]])
+                    conn.commit()
+                if not (has_db_proxy or proxy_override):
+                    raise NoProxy()             # до удаления: старый профиль остаётся цел
+                _do_delete(matches, stop_profile, delete_by_id, present)
                 # id удалённого профиля не держим: прервётся создание — строка честно «без профиля»
                 db.set_cloud_id(conn, name, None, now)
                 db.set_profile_id(conn, name, None, now)
+                conn.commit()                   # дальше сеть: не держим блокировку записи
                 pid, cid = _do_create(
                     acc, create_profile, to_cloud, get_profile, proxy_type,
                     proxy_override=proxy_override, cloud_group=group,
-                    on_created=lambda p: _save_pid(conn, name, p, now),
+                    on_created=lambda p: _save_pid(conn, name, p, now),   # пишет profile_id
                     update_profile=update_profile, find_by_name=find_by_name,
-                    old_ids=[m.get("id") for m in matches or []])
-                res = "replaced" + ("" if cid else "_no_cloud_id")
+                    old_ids=[m.get("id") for m in matches])
+                res = ("replaced" if action == "replace" else "created") + ("" if cid else "_no_cloud_id")
                 # нет cloud_id — стираем старый: он от удалённого профиля и сбивал бы
                 # сопоставление по cloud_id (сверка осколков, папок)
                 db.set_cloud_id(conn, name, cid or None, now)
                 _set_status_unless_paused(conn, name, res, now)
                 db.reset_attempts(conn, name, now)   # новые креды → бюджет ретраев заново
                 db.clear_action(conn, name, now)
-            elif action == "create":
-                # Нужен ЧИСТЫЙ профиль под выданные креды: если профиль с таким именем
-                # уже есть — удаляем и создаём заново (НЕ переиспользуем). Иначе остались
-                # бы старая сессия/куки и старый прокси — а аккаунт теперь другой.
-                # delete+create — тот же приём и те же предосторожности, что у replace:
-                # папка — где лежал старый профиль (_recreate_group); прокси старого
-                # профиля берём, ТОЛЬКО если в БД его нет (иначе профиль уехал бы без
-                # прокси — на реальном IP сервера).
-                matches = find_by_name(name)
-                group = (acc.get("folder") or "").strip() or cloud_group
-                proxy_override = None
-                has_db_proxy = bool((acc.get("proxy") or "").strip())
-                if matches:
-                    info = get_info(str(matches[0].get("id"))) or {}
-                    group = _recreate_group(acc, info, cloud_group,
-                                            db.folder_move_pending(conn, name))
-                    if not has_db_proxy:
-                        proxy_override = info.get("proxy") or None
-                _do_delete(acc, find_by_name, stop_profile, delete_by_name,
-                           ignore_missing=True, delete_by_id=delete_by_id)
-                # id удалённого профиля не держим: прервётся создание — строка честно «без профиля»
-                db.set_cloud_id(conn, name, None, now)
-                db.set_profile_id(conn, name, None, now)
-                pid, cid = _do_create(
-                    acc, create_profile, to_cloud, get_profile, proxy_type,
-                    proxy_override=proxy_override, cloud_group=group,
-                    on_created=lambda p: _save_pid(conn, name, p, now),
-                    update_profile=update_profile, find_by_name=find_by_name,
-                    old_ids=[m.get("id") for m in matches or []])  # _save_pid пишет profile_id
-                res = "created" + ("" if cid else "_no_cloud_id")
-                db.set_cloud_id(conn, name, cid or None, now)   # без cloud_id — старый не держим
-                _set_status_unless_paused(conn, name, res, now)
-                db.reset_attempts(conn, name, now)
-                db.clear_action(conn, name, now)
             else:
                 db.set_status(conn, name, f"unknown_action:{action}", now)
                 db.clear_action(conn, name, now)   # снять с очереди, чтобы не крутилось
                 res = "unknown_action"
+        except ProfileConflict as exc:
+            res = CONFLICT_STATUS
+            if _mark_conflict(conn, name, str(exc), now):
+                conflicts.append((name, str(exc)))
+        except NoProxy:
+            # ждём человека: впишет прокси и нажмёт «Заменить»/«Повторить»
+            res = "no_profile"
+            db.hold_action(conn, name, now)
+            db.log_event(conn, name, "note", "нет прокси ни в панели, ни в старом профиле — "
+                         "профиль не тронут, впишите прокси и повторите", now)
+            _set_status_unless_paused(conn, name, res, now)
         except Exception as exc:  # один аккаунт не роняет весь прогон
+            if stopped and isinstance(exc, undetectable.UndetectableError):
+                # антик недоступен, профили проверить не смогли — остановка в силе:
+                # попытки не тратим, статус не меняем
+                results.append({"name": name, "action": action, "result": CONFLICT_STATUS})
+                conn.commit()
+                continue
             res = f"error: {exc.__class__.__name__}: {exc}"
             # action намеренно НЕ чистим — следующий прогон до-делает (само-восстановление).
             # Но считаем попытки: иначе постоянная ошибка крутится вечно каждые 2 минуты.
             tries = db.increment_attempts(conn, name, now)
             if tries is not None and tries >= RECREATE_MAX_ATTEMPTS:
-                db.clear_action(conn, name, now)      # снять с очереди — нужен человек
+                db.hold_action(conn, name, now)       # снять с очереди — нужен человек
                 res = f"error_final: {exc.__class__.__name__}: {exc}"
             _set_status_unless_paused(conn, name, res, now)
 
         results.append({"name": name, "action": action, "result": res})
         conn.commit()   # фиксируем каждый аккаунт: при сбое позже не теряем сделанное
 
+    if conflicts:
+        for chat in sorted(notify or ()):
+            db.enqueue_notify(conn, chat, _conflict_text(conflicts))
+        conn.commit()
     return results
 
 

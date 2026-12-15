@@ -206,6 +206,22 @@ def test_find_profiles_by_name_dups(monkeypatch):
     assert u.find_profiles_by_name("beta")[0]["id"] == "ID2"
 
 
+def test_find_profiles_like_ignores_spaces_and_case_only(monkeypatch):
+    items = [{"id": "1", "name": "12.4.3  Михаил"}, {"id": "2", "name": "12.4.3 михаил "},
+             {"id": "3", "name": "12.4.3 Михаил 2"}, {"id": "4", "name": "12.4.3 Михаил (1)"}]
+    monkeypatch.setattr(u, "list_profiles", lambda timeout=None: items)
+    assert [p["id"] for p in u.find_profiles_like("12.4.3 Михаил")] == ["1", "2"]
+
+
+def test_find_profile_by_ids_and_present(monkeypatch):
+    items = [{"id": "1", "cloud_id": "C1", "name": "a"}, {"id": "2", "name": "b"}]
+    monkeypatch.setattr(u, "list_profiles", lambda timeout=None: items)
+    assert u.find_profile_by_ids(["C1"])["id"] == "1"
+    assert u.find_profile_by_ids(["2", None])["id"] == "2"
+    assert u.find_profile_by_ids([None, ""]) is None          # «нет id» не совпадает с «нет cloud_id»
+    assert u.profiles_present(["2", "9"]) == {"2"}
+
+
 def test_list_folders(monkeypatch):
     _patch_list(monkeypatch)
     assert u.list_folders() == {"Дарси": 1, "": 2}

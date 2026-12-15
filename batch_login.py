@@ -162,7 +162,10 @@ def main() -> None:
         # одно соединение на весь прогон; статус коммитим по каждому аккаунту,
         # чтобы не держать блокировку БД (с ботом — параллельный доступ).
         with db.connect() as conn:
-            accounts = db.list_accounts(conn)
+            # замена в очереди или прервана — профиль ещё старый или чужой, входить нельзя
+            accounts = [a for a in db.list_accounts(conn)
+                        if not (a.get("action") or a.get("held_action")
+                                or a.get("status") == "profile_conflict")]
             print(f"→ Источник: БД, {len(accounts)} аккаунтов")
             print(pause_note)
 

@@ -845,8 +845,8 @@ def _need_proxy(conn, names, profiles) -> set:
         if find(n):
             continue                                   # профиль есть — прокси возьмётся с него
         acc = db.get_account(conn, n) or {}
-        if not (acc.get("proxy") or "").strip():
-            need.add(n)
+        if not ((acc.get("proxy") or "").strip() or db.old_profile(acc).get("proxy")):
+            need.add(n)                                # нет и от профиля, удалённого сорвавшейся заменой
         elif acc.get("cloud_id") or acc.get("profile_id"):
             continue
     return need
@@ -1180,6 +1180,9 @@ def api_retry(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
             if not acc or bot._status_class(acc.get("status")) != "problem":
                 skipped.append(n)
                 continue
+            if db.resume_action(conn, n):      # замена не закончена — повторяем её, а не вход
+                retried.append(n)
+                continue
             # без профиля повторять ВХОД бессмысленно — нужен «Заменить» (создать
             # профиль). Иначе аккаунт снова уходит в очередь на вход и цикл повторяется.
             if _no_profile(conn, acc):
@@ -1493,6 +1496,9 @@ def api_resume(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
             n = (n or "").strip()
             acc = db.get_account(conn, n) if n else None
             if acc and (acc.get("status") == "paused"):
+                if db.resume_action(conn, n):  # остановили незаконченную замену — в неё и вернём
+                    resumed.append(n)
+                    continue
                 if _no_profile(conn, acc):     # входить некуда — нужен «Заменить»
                     no_profile.append(n)
                     continue
