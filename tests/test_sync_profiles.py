@@ -1147,3 +1147,90 @@ def test_unfinished_replacement_keeps_its_login(conn):
     db.pause_account(conn, "1 A")
     antik = worker.AntikSnapshot([{"id": "ZZ", "name": "чужой"}], confirmed=["1 A"])
     assert db.LoginIndex(conn, antik).owners("+5") == ["1 A"]
+
+
+def _renamed(conn, monkeypatch, old="4.4.3 Валерий Геннадьевич", antik="4.4.3 Валерий Романович"):
+    """Профиль переименовали в антике, в панели осталась прежняя запись с его id."""
+    _row(conn, "4.4.3 Валерий Романович")
+    _row(conn, old, action="", cid="C1", login="+2")
+    db.set_status(conn, old, "logged_in")
+    return old, Antik(monkeypatch, {"id": "P", "cloud_id": "C1", "name": antik})
+
+
+def test_old_record_of_renamed_account_does_not_stop_replacement(conn, monkeypatch):
+    old, a = _renamed(conn, monkeypatch)
+    db.set_status(conn, "4.4.3 Валерий Романович", "profile_conflict")        # уже стоит остановленным
+    a.run(conn)
+    assert a.deleted == ["P"] and [c["name"] for c in a.created] == ["4.4.3 Валерий Романович"]
+    assert db.get_account(conn, "4.4.3 Валерий Романович")["status"] == "replaced"
+    assert db.get_account(conn, old)["status"] == "deleted"            # профиля у неё больше нет
+    assert any("переименован" in e["detail"] for e in db.account_log(conn, old))
+    assert any(old in e["detail"] for e in db.account_log(conn, "4.4.3 Валерий Романович"))
+
+
+def test_old_record_is_closed_even_if_deletion_takes_two_passes(conn, monkeypatch):
+    old, a = _renamed(conn, monkeypatch)
+    a.sticky = True                                                    # удаление не подтвердилось
+    a.run(conn)
+    assert db.get_account(conn, "4.4.3 Валерий Романович")["action"] == "replace" and not a.created
+    a.items = [p for p in a.items if p["id"] != "P"]                   # пропал позже сам
+    a.run(conn)
+    assert db.get_account(conn, old)["status"] == "deleted" and len(a.created) == 1
+
+
+def test_account_with_live_profile_under_its_name_is_not_retired(conn, monkeypatch):
+    """У «Геннадьевич» устарел только id: его собственный профиль в антике на месте."""
+    old, a = _renamed(conn, monkeypatch)
+    a.items.append({"id": "G", "name": old})
+    a.run(conn)
+    assert a.deleted == ["P"] and db.get_account(conn, old)["status"] == "logged_in"
+
+
+def test_deleting_the_new_record_keeps_profile_of_the_old_one(conn, monkeypatch):
+    """Лишнюю запись убирают, а не меняют: рабочий профиль прежней не трогаем."""
+    _old, a = _renamed(conn, monkeypatch)
+    conn.execute("UPDATE accounts SET action='delete' WHERE name='4.4.3 Валерий Романович'")
+    assert a.run(conn)[0]["result"] == "profile_conflict" and a.deleted == []
+
+
+def test_account_with_its_own_profile_is_not_a_renamed_one(conn, monkeypatch):
+    _old, a = _renamed(conn, monkeypatch)
+    db.set_profile_id(conn, "4.4.3 Валерий Романович", "Q")
+    assert a.run(conn)[0]["result"] == "profile_conflict" and a.deleted == []
+
+
+@pytest.mark.parametrize("change", [
+    {"request": "requested"}, {"action": "replace"}, {"held_action": "replace"},
+    {"status": "created"}, {"status": "requested"}, {"status": "fulfilled"}, {"status": "failed"},
+    {"status": "flood_control"}, {"status": "captcha"}, {"status": "needs_2fa"},
+    {"status": "vk_blocked"}, {"status": "retry_exhausted"}, {"status": "password_locked"}, {"status": "paused"},
+    {"status": "error: x"}, {"status": "profile_conflict"}, {"status": "что-то новое"}])
+def test_old_record_in_work_still_stops_replacement(conn, monkeypatch, change):
+    old, a = _renamed(conn, monkeypatch)
+    (field, value), = change.items()
+    conn.execute(f"UPDATE accounts SET {field}=? WHERE name=?", (value, old))
+    res = {r["name"]: r["result"] for r in a.run(conn)}
+    assert res["4.4.3 Валерий Романович"] == "profile_conflict" and a.deleted == []
+
+
+@pytest.mark.parametrize("old", [
+    "4.4.2 Валерий Геннадьевич", "4.4.3 Виктор Геннадьевич", "4.4.3 Валерий",
+    "4.4.3 Валерий Романович 2", "14.4.3 Валерий Геннадьевич", "Валерий Геннадьевич"])
+def test_other_account_still_stops_replacement(conn, monkeypatch, old):
+    _old, a = _renamed(conn, monkeypatch, old)
+    assert a.run(conn)[0]["result"] == "profile_conflict" and a.deleted == []
+
+
+def test_profile_with_old_name_in_antik_is_not_taken(conn, monkeypatch):
+    """Имя в антике прежнее: это ещё не переименование, чей профиль — не знаем."""
+    _old, a = _renamed(conn, monkeypatch, antik="4.4.3 Валерий Геннадьевич")
+    a.run(conn)
+    assert a.deleted == []
+
+
+def test_old_record_is_not_closed_without_a_proxy(conn, monkeypatch):
+    """Прокси нет нигде — замены не будет, и прежнюю запись не трогаем."""
+    old, a = _renamed(conn, monkeypatch)
+    conn.execute("UPDATE accounts SET proxy=''")
+    assert a.run(conn)[0]["result"] == "no_profile" and a.deleted == []
+    assert db.get_account(conn, old)["status"] == "logged_in"

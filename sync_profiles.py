@@ -15,6 +15,7 @@
 
 import os
 import random
+import re
 import sys
 import time
 
@@ -235,7 +236,27 @@ class ProfileConflict(Exception):
     создаём, решает человек. Текст — причина словами, её увидит админ."""
 
 
-def _old_profiles(conn, acc, find_by_name, find_own) -> list[dict]:
+# Статусы, при которых по аккаунту точно ничего не идёт: ни заявки, ни входа, ни повтора,
+# ни ручной работы в профиле (капча, код из SMS, разморозка страницы, вход руками; пауза
+# могла лечь поверх любого из них). Незнакомый статус сюда не входит — считаем занятым.
+IDLE_STATUSES = {"", "logged_in", "already_logged_in", "cancelled", "no_account",
+                 "no_profile", "wrong_password", "auth_forbidden"}
+
+
+def _old_record(name: str, other: dict) -> bool:
+    """other — прежняя запись того же аккаунта: профиль в антике переименовали («4.4.3
+    Валерий Геннадьевич» → «4.4.3 Валерий Романович»), а строка в панели осталась. Номер и
+    имя те же, отличается только отчество, и по старой строке ничего не идёт. Вызывать,
+    когда профиль в антике уже называется name."""
+    a = undetectable.norm_name(name).split()
+    b = undetectable.norm_name(other.get("name")).split()
+    if not (len(a) == len(b) == 3 and a[:2] == b[:2] and re.fullmatch(r"\d+(\.\d+)+", a[0])):
+        return False
+    busy = (other.get("request") or other.get("action") or other.get("held_action") or "").strip()
+    return not busy and (other.get("status") or "").strip() in IDLE_STATUSES
+
+
+def _old_profiles(conn, acc, find_by_name, find_own, renamed=None) -> list[dict]:
     """Профили, которые можно удалить перед пересозданием; свой (по id из базы) — первым.
     ProfileConflict, если удаление могло бы снести чужой профиль:
       * профиль, который помнит панель, в антике назван иначе, а с нужным именем профиля
@@ -243,8 +264,11 @@ def _old_profiles(conn, acc, find_by_name, find_own) -> list[dict]:
       * профилей с таким именем несколько, и они в разных папках — возможно, это разные
         аккаунты. В одной папке — настоящий дубль, удаляем все;
       * найденный профиль привязан и к другому аккаунту панели (кроме случая, когда у того
-        в антике есть свой профиль с его именем — тогда привязка устарела) — или мог бы: аккаунт
-        записан в панели дважды (лишний пробел, регистр), а профиль по id не наш."""
+        в антике есть свой профиль с его именем — тогда привязка устарела, — и кроме прежней
+        записи этого же аккаунта, см. _old_record) — или мог бы: аккаунт
+        записан в панели дважды (лишний пробел, регистр), а профиль по id не наш.
+    renamed — список, куда сложить имена прежних записей; None — не делать для них
+    исключения (удаление без пересоздания)."""
     name = acc["name"]
     ids = {str(i) for i in (acc.get("profile_id"), acc.get("cloud_id")) if i}
 
@@ -267,13 +291,21 @@ def _old_profiles(conn, acc, find_by_name, find_own) -> list[dict]:
     if mids:
         marks = ",".join("?" * len(mids))
         others = conn.execute(
-            f"SELECT name FROM accounts WHERE name<>? AND COALESCE(status,'')<>'deleted' "
+            f"SELECT * FROM accounts WHERE name<>? AND COALESCE(status,'')<>'deleted' "
             f"AND (profile_id IN ({marks}) OR cloud_id IN ({marks}))",
             (name, *mids, *mids)).fetchall()
-        for other in others:
-            if not [p for p in find_by_name(other["name"]) if str(p.get("id")) not in mids]:
-                raise ProfileConflict(
-                    f"этот же профиль привязан в панели к аккаунту «{other['name']}»")
+        for other in map(dict, others):
+            if [p for p in find_by_name(other["name"]) if str(p.get("id")) not in mids]:
+                continue
+            # помнит панель у аккаунта другой профиль — значит, это два аккаунта, а не один
+            if renamed is not None and (not ids or all(own(m) for m in matches)) \
+                    and _old_record(name, other):
+                renamed.append(other["name"])
+                continue
+            raise ProfileConflict(
+                f"этот же профиль привязан в панели к аккаунту «{other['name']}». "
+                "Если это прежняя запись того же аккаунта, уберите её в боте: "
+                "«🗑 Убрать из очереди»")
     if not all(own(m) for m in matches):
         want = undetectable.norm_name(name)
         for r in conn.execute("SELECT name FROM accounts WHERE name<>? "
@@ -426,7 +458,8 @@ def process_actions(conn, *, apply: bool = False, now=None,
                 # прокси, а аккаунт теперь другой). Папка — где лежал старый профиль
                 # (_recreate_group). Если create упадёт — action НЕ очистится (следующий
                 # прогон до-создаст; само-восстановление).
-                matches = _old_profiles(conn, acc, find_by_name, find_own)
+                renamed = []
+                matches = _old_profiles(conn, acc, find_by_name, find_own, renamed)
                 stopped = False
                 # старый профиль мог удалить прошлый, сорвавшийся проход — берём то, что
                 # он запомнил (ниже перекроется живым профилем, если тот на месте)
@@ -454,6 +487,16 @@ def process_actions(conn, *, apply: bool = False, now=None,
                     conn.commit()
                 if not (has_db_proxy or proxy_override):
                     raise NoProxy()             # до удаления: старый профиль остаётся цел
+                # Прежнюю запись закрываем ДО удаления: профиль уже под новым именем, а живая
+                # запись без профиля привела бы к дублю. Сорвёмся дальше — эта запись так и
+                # останется закрытой, а замену доделает следующий проход.
+                for old in renamed:
+                    db.log_event(conn, name, "note", f"профиль в антике раньше назывался «{old}» — "
+                                 "заменяем его", now)
+                    db.log_event(conn, old, "note", f"профиль в антике переименован в «{name}» — "
+                                 "заменяется под этим именем", now)
+                    db.set_status(conn, old, "deleted", now)
+                conn.commit()
                 _do_delete(matches, stop_profile, delete_by_id, present)
                 # id удалённого профиля не держим: прервётся создание — строка честно «без профиля»
                 db.set_cloud_id(conn, name, None, now)
