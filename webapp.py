@@ -18,6 +18,7 @@ import re
 import shutil
 import threading
 import time
+from concurrent.futures import Future
 
 from contextlib import asynccontextmanager, contextmanager
 
@@ -273,6 +274,52 @@ def _index_profiles(profiles):
     return undetectable.profile_finder(profiles)
 
 
+# Доска опрашивается часто и многими вкладками, а /list у антика бывает долгим (или антик
+# завис — тогда до 90 с). Поэтому один запрос к антику на всех, ждём его недолго, а если не
+# успел — берём прошлый список: статусы входов лежат в базе и антика ждать не должны.
+LIST_WAIT, LIST_FIRST_WAIT = 3.0, 20.0           # второе — пока прошлого списка ещё нет
+_list_lock = threading.Lock()
+_list_job: Future | None = None
+_list_last: tuple[float, list] | None = None     # (когда НАЧАЛИ запрос, профили)
+_folder_moves: dict[str, tuple[float, str]] = {}  # имя → (когда, папка): перенесли из панели
+
+
+def _fetch_list(job: Future, started: float) -> None:
+    global _list_last
+    try:
+        profiles = undetectable.list_profiles()
+    except BaseException as exc:
+        job.set_exception(exc)
+        return
+    _list_last = (started, profiles)
+    job.set_result(profiles)
+
+
+def _board_folders(names) -> dict:
+    """Папки живых профилей для доски: как _live_folders, но не дольше LIST_WAIT."""
+    global _list_job
+    with _list_lock:
+        job = _list_job
+        if job is None or job.done():
+            job = Future()
+            threading.Thread(target=_fetch_list, args=(job, time.monotonic()), daemon=True).start()
+            _list_job = job                       # после start(): не стартовал — не ждать его вечно
+    try:
+        job.result(timeout=LIST_WAIT if _list_last else LIST_FIRST_WAIT)
+    except Exception:                             # не успел или антик недоступен
+        pass
+    last = _list_last
+    if not last:
+        return {}
+    folders = _folders_in(last[1], names)
+    for name, (at, group) in list(_folder_moves.items()):
+        if at < last[0]:
+            _folder_moves.pop(name, None)         # список новее переноса — он уже всё знает
+        elif name in folders:
+            folders[name] = group
+    return folders
+
+
 def _live_folders(names=None) -> dict:
     """Карта имя_аккаунта → облачная папка живого профиля одним вызовом /list.
     Сопоставление терпимо к пробелам/дубль-индексу. Пусто, если Undetectable
@@ -281,6 +328,10 @@ def _live_folders(names=None) -> dict:
         profiles = undetectable.list_profiles()
     except Exception:
         return {}
+    return _folders_in(profiles, names)
+
+
+def _folders_in(profiles, names) -> dict:
     find = _index_profiles(profiles)
     m = {}
     for n in (names or []):
@@ -1032,11 +1083,14 @@ def api_accounts(u: dict = Depends(require("admin", "issuer"))):
     """Все аккаунты со статусами — для вкладки «Аккаунты» и очереди проблем.
     Поиск/фильтр делает фронтенд (набор небольшой)."""
     with db.connect() as conn:
+        known = [r[0] for r in conn.execute("SELECT name FROM accounts")]
+    folders = _board_folders(known)                 # облачные папки сразу
+    # базу читаем ПОСЛЕ антика: иначе за время его ответа статусы успевают устареть
+    with db.connect() as conn:
         accs = db.list_accounts(conn)
         names = db.list_names(conn)
         req = db.latest_requests(conn)
         synced = db.setting_updated_at(conn, worker.ORPHAN_SETTING_KEY)
-    folders = _live_folders([a["name"] for a in accs])  # облачные папки сразу
     # antik_at — когда панель последний раз сверялась с антиком (папки, удалённые профили)
     return {"items": [_acc_view(a, names, req, folders) for a in accs], "antik_at": synced}
 
@@ -1087,6 +1141,8 @@ def api_antik_sync(body: AntikSyncBody | None = None,
             return {"ok": False, "reason": info.get("reason") or "unavailable",
                     "message": _antik_sync_refusal(info)}
         marked, new = res
+        seen = time.monotonic()
+        _folder_moves.update({n: (seen, cur) for n, _old, cur in info.get("moved") or []})
         return {"ok": True, "profiles": info.get("profiles") or 0,
                 "moved": [{"name": n, "old": old, "new": cur}
                           for n, old, cur in info.get("moved") or []],
@@ -1728,8 +1784,11 @@ def _move_to_folder(names, group: str, reasons: dict | None = None,
     пересоздании профиля); reasons/unlocked — причины и с кого сняли замок."""
     if not names:
         return []
-    return undetectable.move_to_group(names, group, reasons=reasons, unlocked=unlocked,
-                                      allow_unlock=allow_unlock)
+    failed = undetectable.move_to_group(names, group, reasons=reasons, unlocked=unlocked,
+                                        allow_unlock=allow_unlock)
+    moved = time.monotonic()                      # доска покажет новую папку сразу
+    _folder_moves.update({n: (moved, group) for n in names if n not in failed})
+    return failed
 
 
 def _apply_profile_proxies(pairs, ptype: str) -> tuple[list[str], bool]:

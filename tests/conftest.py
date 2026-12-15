@@ -32,6 +32,15 @@ def _no_live_undetectable(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_shared_profile_list(monkeypatch):
+    """Список профилей, запомненный для доски, не должен переходить из теста в тест."""
+    import webapp
+    monkeypatch.setattr(webapp, "_list_job", None)
+    monkeypatch.setattr(webapp, "_list_last", None)
+    monkeypatch.setattr(webapp, "_folder_moves", {})
+
+
+@pytest.fixture(autouse=True)
 def _tg_locks_in_tmp(monkeypatch, tmp_path):
     """Замки Telegram-аккаунтов (tg_lock) — в папку теста, а не в общую системную:
     иначе параллельный прогон или живой сайт на этой машине мешали бы тестам."""

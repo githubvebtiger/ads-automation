@@ -1645,6 +1645,41 @@ def test_accounts_survive_undetectable_down(client, monkeypatch):
     assert r.status_code == 200 and r.json()["items"][0]["cloud_folder"] == ""
 
 
+def test_board_does_not_wait_for_a_stuck_antik(client, monkeypatch):
+    """Антик завис на /list — доска всё равно отдаёт свежие статусы и прошлые папки,
+    а второй запрос к нему не уходит."""
+    import threading
+    import webapp as w
+    monkeypatch.setattr(w, "LIST_WAIT", 0.2)
+    monkeypatch.setattr(undetectable, "list_profiles",
+                        lambda: [{"id": "p1", "name": "1.1 А", "cloud_group": "Фред"}])
+    with db.connect() as c:
+        db.set_role(c, "555", "issuer")
+        db.upsert_account(c, {"name": "1.1 А"})
+    get = lambda: client.get("/api/accounts", headers=_hdr({"id": 555})).json()["items"][0]  # noqa: E731
+    assert get()["cloud_folder"] == "Фред"
+    stuck, calls = threading.Event(), []
+
+    def hang():
+        calls.append(1)
+        stuck.wait(10)
+        return [{"id": "p1", "name": "1.1 А", "cloud_group": "Фред"}]
+    monkeypatch.setattr(undetectable, "list_profiles", hang)
+    try:
+        get()
+        with db.connect() as c:
+            db.set_status(c, "1.1 А", "logged_in")
+        item = get()
+        assert item["status"] == "logged_in" and item["cloud_folder"] == "Фред"
+        assert len(calls) == 1
+        # папку сменили из панели, а список ещё прежний — показываем новую
+        w._folder_moves["1.1 А"] = (w.time.monotonic(), "Дарси")
+        assert get()["cloud_folder"] == "Дарси"
+    finally:
+        stuck.set()
+        w._list_job.result(timeout=5)
+
+
 def test_profile_proxy_str_formats():
     import webapp as w
     assert w._profile_proxy_str({"proxy": "http://1.2.3.4:8080:u:p"}) == "1.2.3.4:8080:u:p"

@@ -789,18 +789,43 @@ function readReason(root){ const sel=root.querySelector("#rreason"), oth=root.qu
   return {ok:true,reason:v}; }
 
 // --- данные ------------------------------------------------------------------
-async function loadAccounts(force){ if(force||!CACHE.accounts){ const r=await api("/api/accounts"); CACHE.accounts=r.items; CACHE.antikAt=r.antik_at||""; CACHE.at=Date.now(); } ACC=CACHE.accounts; return ACC; }
+// ACC_REQ/ACC_GOT — номера запросов: ответ, обогнанный более новым, не возвращает старые статусы.
+// ms — срок ответа для фонового опроса: зависший запрос не должен остановить его навсегда.
+let ACC_REQ=0, ACC_GOT=0;
+async function loadAccounts(force,ms){ if(force||!CACHE.accounts){ const n=++ACC_REQ, ab=ms?new AbortController():null, t=ab&&setTimeout(()=>ab.abort(),ms);
+  let r; try{ r=await api("/api/accounts",ab?{signal:ab.signal}:{}); }finally{ clearTimeout(t); }
+  if(n>ACC_GOT){ ACC_GOT=n; CACHE.accounts=r.items; CACHE.antikAt=r.antik_at||""; CACHE.at=Date.now(); } } ACC=CACHE.accounts; return ACC; }
 async function refresh(){ await loadAccounts(true); go(); }
 // POLL_GEN: остановка гасит и тот опрос, что сейчас ждёт ответа сервера (таймер уже снят)
 let POLL_GEN=0;
-function stopPoll(){ POLL_GEN++; if(POLL){ clearTimeout(POLL); POLL=null; } }
+let REPAINT=null;           // данные уже пришли, ждём, пока экран освободится
+function stopPoll(){ POLL_GEN++; if(POLL){ clearTimeout(POLL); POLL=null; } clearTimeout(REPAINT); REPAINT=null; }
 // Пока открыт раздел «Сотрудники» или «Аккаунты», доска обновляется сама: новые заявки,
 // выдача другим выдающим, статусы. Раньше опрос шёл, только пока что-то «в работе», и
 // остальное менялось лишь после перезагрузки. Часто — когда идёт работа, реже в покое,
-// в свёрнутой вкладке не опрашиваем. Перерисовка ждёт, пока закроют окно/меню и выйдут
-// из поля ввода: набранное и открытое не пропадёт (drawn — что сейчас на экране).
-function busyUi(){ if(document.querySelector(".over,.menu-pop,.emp-pop")) return true;
-  const ae=document.activeElement; return !!ae&&(ae.tagName==="INPUT"||ae.tagName==="TEXTAREA"||ae.tagName==="SELECT")&&ae.type!=="checkbox"; }
+// в свёрнутой вкладке не опрашиваем. Перерисовка ждёт, пока закроют окно/меню и перестанут
+// печатать (drawn — что сейчас на экране). Просто оставленный в поле курсор её не держит:
+// раньше из-за него статусы стояли до перезагрузки. Поле и курсор вернёт keepField.
+// LASTPTR — только что нажали мышью: замени мы кнопку до отпускания, клик бы пропал.
+let LASTKEY=0, LASTPTR=0;
+["input","keydown"].forEach(t=>document.addEventListener(t,()=>{ LASTKEY=Date.now(); },true));
+document.addEventListener("pointerdown",()=>{ LASTKEY=LASTPTR=Date.now(); },true);
+// пока перерисовываем, поле исчезает и теряет фокус — это не «вышли из поля», сохранять нечего
+let REDRAWING=false;
+window.addEventListener("blur",e=>{ if(REDRAWING) e.stopImmediatePropagation(); },true);
+function keepField(draw){
+  const ae=document.activeElement, isF=!!ae&&/^(INPUT|TEXTAREA)$/.test(ae.tagName)&&ae.type!=="checkbox";
+  const cls=isF&&["cr","px","vkid"].find(c=>ae.classList.contains(c));
+  const sel=!isF?"":cls?"."+cls+'[data-name="'+cssq(ae.dataset.name)+'"]':ae.id?"#"+ae.id:"";
+  const was=sel&&{v:ae.value, ed:ae.value!==ae.defaultValue, a:ae.selectionStart, b:ae.selectionEnd, y:ae.getBoundingClientRect().top};
+  REDRAWING=true; try{ draw(); }finally{ REDRAWING=false; }
+  const f=sel&&document.querySelector(sel);
+  if(!f){ if(cls==="px"&&was.ed&&was.v.trim()) toast(ae.dataset.name+": статус изменился, прокси из поля не сохранён",6000); return; }
+  if(was.ed&&f.value!==was.v){ f.value=was.v; if(cls==="cr") markOld(f); }
+  const sc=cls&&f.closest("#detscroll"); if(sc) sc.scrollTop+=f.getBoundingClientRect().top-was.y;   // строка осталась на месте
+  f.focus({preventScroll:true}); try{ f.setSelectionRange(was.a,was.b); }catch(e){} }
+function busyUi(){ if(Date.now()-LASTPTR<1000||document.querySelector(".over,.menu-pop,.emp-pop")) return true;
+  const ae=document.activeElement; return !!ae&&(ae.tagName==="INPUT"||ae.tagName==="TEXTAREA"||ae.tagName==="SELECT")&&ae.type!=="checkbox"&&Date.now()-LASTKEY<4000; }
 // подпись всего, что видно на доске: любое поле аккаунта (прокси, ID, папка…) и время сверки
 function accSig(){ return JSON.stringify([ACC||[], CACHE.antikAt||""]); }
 function paintOpenPill(){ const nav=document.querySelector('[data-sec="employees"]'); if(!nav) return;
@@ -816,18 +841,20 @@ function startPoll(){
   const live=()=>gen===POLL_GEN&&SECTION===sec;
   const tick=async()=>{ POLL=null;
     if(!live()) return;
-    if(!document.hidden){ try{ await loadAccounts(true); }catch(e){} }
+    if(!document.hidden){ try{ await loadAccounts(true,30000); }catch(e){} }
     if(!live()||POLL) return;                          // ушли, остановили или перезапустили, пока ждали
-    try{
-      const now=accSig();
-      if(ACC&&now!==drawn&&!busyUi()){ drawn=now;
-        const list=people(); window._openTotal=list.reduce((x,p)=>x+p.c.req+p.c.prob,0); paintOpenPill();
-        if(sec==="employees"){
-          if(!PERSON||!list.some(p=>p.chat===PERSON)) PERSON=list[0]?list[0].chat:null;   // выбранного больше нет
-          drawEmpScreen(list); }
-        else drawAcc(); }
-    }finally{ if(live()&&!POLL) next(); }               // сбой отрисовки не должен глушить опрос
+    try{ paint(); }finally{ if(live()&&!POLL) next(); }   // сбой отрисовки не должен глушить опрос
   };
+  const paint=()=>{ clearTimeout(REPAINT); REPAINT=null;
+    if(!live()||!ACC) return;
+    if(busyUi()){ REPAINT=setTimeout(paint,1500); return; }   // закроют окно — дорисуем сразу, без нового запроса
+    const now=accSig(); if(now===drawn) return;
+    drawn=now;
+    const list=people(); window._openTotal=list.reduce((x,p)=>x+p.c.req+p.c.prob,0); paintOpenPill();
+    if(sec==="employees"){
+      if(!PERSON||!list.some(p=>p.chat===PERSON)) PERSON=list[0]?list[0].chat:null;   // выбранного больше нет
+      keepField(()=>drawEmpScreen(list)); }
+    else keepField(drawAcc); };
   POLL_NOW=()=>{ if(POLL&&live()){ clearTimeout(POLL); POLL=null; tick(); } };
   next();
 }
@@ -1257,9 +1284,12 @@ function copyNameProxy(rows, box){
 // снимаем набранные креды/прокси и отметки, после перерисовки возвращаем на место.
 function snapshotDet(box){
   const s={sel:selectedNames(box), cr:{}, px:{}, vk:{}};
-  box.querySelectorAll(".cr").forEach(i=>{ if((i.value||"").trim()) s.cr[i.dataset.name]=i.value; });
-  box.querySelectorAll(".px").forEach(i=>{ if((i.value||"").trim()) s.px[i.dataset.name]=i.value; });
-  box.querySelectorAll(".vkid").forEach(i=>{ if((i.value||"").trim()) s.vk[i.dataset.name]=i.value; });
+  // только изменённое на экране: нетронутое поле возьмёт свежее значение с сервера, иначе
+  // старое затёрло бы то, что вписал другой выдающий
+  const ch=i=>(i.value||"").trim()&&i.value!==i.defaultValue;
+  box.querySelectorAll(".cr").forEach(i=>{ if(ch(i)) s.cr[i.dataset.name]=i.value; });
+  box.querySelectorAll(".px").forEach(i=>{ if(ch(i)) s.px[i.dataset.name]=i.value; });
+  box.querySelectorAll(".vkid").forEach(i=>{ if(ch(i)) s.vk[i.dataset.name]=i.value; });
   return s;
 }
 function restoreDet(box, s){
