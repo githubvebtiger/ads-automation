@@ -12,7 +12,6 @@
 """
 
 import json
-import asyncio
 import os
 import re
 import shutil
@@ -23,6 +22,8 @@ from concurrent.futures import Future
 from contextlib import asynccontextmanager, contextmanager
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -78,6 +79,8 @@ async def _lifespan(_app):
 
 
 app = FastAPI(title="ads-automation webapp", lifespan=_lifespan)
+# Список аккаунтов — мегабайты однотипного JSON, и доска качает его раз в 15–45 секунд.
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
 
 _token_cache = {"v": None}
 
@@ -217,6 +220,8 @@ class FulfillItem(BaseModel):
     name: str
     login: str
     password: str
+    clear: bool = False             # только черновик: поле стёрли нарочно
+    proxy: str = ""                 # только /api/replace: прокси, вставленный вместе с кредами
 
 
 class FulfillBody(BaseModel):
@@ -278,6 +283,8 @@ def _index_profiles(profiles):
 # завис — тогда до 90 с). Поэтому один запрос к антику на всех, ждём его недолго, а если не
 # успел — берём прошлый список: статусы входов лежат в базе и антика ждать не должны.
 LIST_WAIT, LIST_FIRST_WAIT = 3.0, 20.0           # второе — пока прошлого списка ещё нет
+# Список моложе LIST_REUSE берём как есть; до LIST_STALE — тоже сразу, а новый тянем фоном.
+LIST_REUSE, LIST_STALE = 10.0, 90.0
 _list_lock = threading.Lock()
 _list_job: Future | None = None
 _list_last: tuple[float, list] | None = None     # (когда НАЧАЛИ запрос, профили)
@@ -298,16 +305,18 @@ def _fetch_list(job: Future, started: float) -> None:
 def _board_folders(names) -> dict:
     """Папки живых профилей для доски: как _live_folders, но не дольше LIST_WAIT."""
     global _list_job
+    age = time.monotonic() - _list_last[0] if _list_last else None
     with _list_lock:
         job = _list_job
-        if job is None or job.done():
+        if (job is None or job.done()) and (age is None or age >= LIST_REUSE):
             job = Future()
             threading.Thread(target=_fetch_list, args=(job, time.monotonic()), daemon=True).start()
             _list_job = job                       # после start(): не стартовал — не ждать его вечно
-    try:
-        job.result(timeout=LIST_WAIT if _list_last else LIST_FIRST_WAIT)
-    except Exception:                             # не успел или антик недоступен
-        pass
+    if job and (age is None or age >= LIST_STALE):
+        try:
+            job.result(timeout=LIST_WAIT if _list_last else LIST_FIRST_WAIT)
+        except Exception:                         # не успел или антик недоступен
+            pass
     last = _list_last
     if not last:
         return {}
@@ -866,16 +875,28 @@ def api_request_preview(body: RequestBody, u: dict = Depends(require("admin", "i
             "changes": changes, "shared": shared}
 
 
-def _no_profile(conn, acc: dict) -> bool:
-    """У аккаунта нет живого профиля в Undetectable? Сначала дешёвая проверка по БД
-    (нет ни cloud_id, ни profile_id), затем сверка с антиком по имени — профиль могли
-    создать вручную. Если антик недоступен — считаем, что профиль есть (не мешаем)."""
-    if (acc.get("cloud_id") or acc.get("profile_id")):
-        return False
+def _antik_names(names) -> set | None:
+    """Имена профилей в антике — для _no_profile. Один /list и ДО транзакции: запрос на
+    каждый аккаунт внутри неё держал запись в базу, и бот с панелью ждали. None — антик
+    не ответил или не нужен (у всех аккаунтов профиль записан в базе)."""
+    want = list({(n or "").strip() for n in names} - {""})
+    with db.connect() as conn:
+        accs = [db.get_account(conn, n) for n in want]
+    if all(not a or a.get("cloud_id") or a.get("profile_id") for a in accs):
+        return None
     try:
-        return not undetectable.find_profiles_by_name(acc.get("name") or "")
+        return {p.get("name") for p in undetectable.list_profiles() if isinstance(p, dict)}
     except Exception:
+        return None
+
+
+def _no_profile(acc: dict, antik: set | None) -> bool:
+    """У аккаунта нет живого профиля в Undetectable? Сначала дешёвая проверка по БД
+    (нет ни cloud_id, ни profile_id), затем по именам из антика — профиль могли
+    создать вручную. Если антик недоступен — считаем, что профиль есть (не мешаем)."""
+    if acc.get("cloud_id") or acc.get("profile_id") or antik is None:
         return False
+    return (acc.get("name") or "") not in antik
 
 
 def _need_proxy(conn, names, profiles) -> set:
@@ -945,9 +966,10 @@ def api_replace(body: FulfillBody, u: dict = Depends(require("admin", "issuer"))
             name = (it.name or "").strip()
             pwd = (it.password or "").strip()
             login = bot._vk_login_form((it.login or "").strip())
-            if not (name and login and pwd):
+            proxy = re.sub(r"\s+", "", it.proxy or "")
+            if not (name and login and pwd) or (proxy and not _valid_proxy(proxy)):
                 bad.append(name or "(без имени)")
-            elif name in blocked:                # профиля нет и прокси не задан
+            elif name in blocked and not proxy:  # профиля нет и прокси не задан
                 need_proxy.append(name)
             else:
                 try:
@@ -955,6 +977,9 @@ def api_replace(body: FulfillBody, u: dict = Depends(require("admin", "issuer"))
                 except db.LoginTakenError as exc:  # логин уже у другого аккаунта — не выдаём
                     taken.append(_taken_line(name, exc))
                     continue
+                if proxy:                # строка уже есть; профиль создастся с этим прокси
+                    db.set_proxy(conn, name, proxy)
+                    db.log_event(conn, name, "proxy", "назначен прокси")
                 done.append(name)
     return {"done": done, "bad": bad, "need_proxy": need_proxy, "taken": taken}
 
@@ -974,7 +999,7 @@ def api_draft(body: FulfillBody, u: dict = Depends(require("admin", "issuer"))):
         for it in body.items:
             name = (it.name or "").strip()
             if name and db.save_draft(conn, name, (it.login or "").strip(),
-                                      (it.password or "").strip()):
+                                      (it.password or "").strip(), clear=it.clear):
                 saved.append(name)
     return {"saved": saved}
 
@@ -1227,6 +1252,7 @@ def api_retry(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
     retry_failed.py). Разрешаем только для проблемных статусов, чтобы не сбить
     аккаунт в работе."""
     retried, skipped, no_profile = [], [], []
+    antik = _antik_names(body.names)
     with db.connect() as conn:
         for n in body.names:
             n = (n or "").strip()
@@ -1241,7 +1267,7 @@ def api_retry(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
                 continue
             # без профиля повторять ВХОД бессмысленно — нужен «Заменить» (создать
             # профиль). Иначе аккаунт снова уходит в очередь на вход и цикл повторяется.
-            if _no_profile(conn, acc):
+            if _no_profile(acc, antik):
                 no_profile.append(n)
                 continue
             db.set_status(conn, n, "created")
@@ -1288,7 +1314,15 @@ async def api_cookies_load(files: list[UploadFile] = File(...),
       * иначе → Netscape cookies.txt, аккаунт берём из ИМЕНИ ФАЙЛА.
     Куки только ПИШЕМ в базу — в профиль они попадут при входе (login_account
     кладёт их перед стартом). Раньше их досылали по сети прямо здесь, и 30+ файлов
-    вешали панель. Отчёт: сохранено, не найдено по логину, без remixsid."""
+    вешали панель. Отчёт: сохранено, не найдено по логину, без remixsid.
+
+    Здесь только чтение файлов; разбор и база — в отдельном потоке: занятая ботом база
+    иначе останавливала бы панель у всех, а не только у загружающего."""
+    blobs = [(os.path.basename(f.filename or ""), await f.read(COOKIES_MAX_BYTES + 1)) for f in files]
+    return await run_in_threadpool(_cookies_load, blobs, u)
+
+
+def _cookies_load(files: list[tuple[str, bytes]], u: dict) -> dict:
     import cookie_convert
     saved, unmatched, no_auth, errors = [], [], [], []
     # Один логин стоял у нескольких аккаунтов → куки легли во все (дубль данных).
@@ -1299,10 +1333,10 @@ async def api_cookies_load(files: list[UploadFile] = File(...),
     meta: dict[str, dict] = {}   # имя → строка аккаунта (папка/статус для отчёта)
     seen = 0
     who = u.get("username") or u["chat_id"]
-    # Снимок антика — в отдельном потоке (не держим event loop) и до базы: строки, чей
+    # Снимок антика — до базы: строки, чей
     # профиль удалён в антике (осколки), идут в запасную корзину — куки получают, только
     # если логин больше ни у кого не нашёлся, и тогда отчёт говорит «профиля нет».
-    antik = await asyncio.to_thread(worker.antik_snapshot)
+    antik = worker.antik_snapshot()
     no_profile = []          # куки легли в строку без профиля в антике — войти по ним нельзя
     old_account = []         # куки легли в заявку, но это куки заменяемого аккаунта
     gone_names: set[str] = set()
@@ -1399,9 +1433,7 @@ async def api_cookies_load(files: list[UploadFile] = File(...),
             elif name in no_auth:                    # более поздний файл принёс сессию
                 no_auth.remove(name)
 
-        for f in files:
-            fname = os.path.basename(f.filename or "")
-            blob = await f.read()
+        for fname, blob in files:
             if len(blob) > COOKIES_MAX_BYTES:
                 errors.append(f"{fname}: файл слишком большой")
                 seen += 1
@@ -1547,6 +1579,7 @@ def api_resume(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
     """«Продолжить»: снять паузу и вернуть аккаунт в очередь на вход (status='created',
     попытки обнуляются). Только из paused."""
     resumed, skipped, no_profile = [], [], []
+    antik = _antik_names(body.names)
     with db.connect() as conn:
         for n in body.names:
             n = (n or "").strip()
@@ -1555,7 +1588,7 @@ def api_resume(body: NamesBody, u: dict = Depends(require("admin", "issuer"))):
                 if db.resume_action(conn, n):  # остановили незаконченную замену — в неё и вернём
                     resumed.append(n)
                     continue
-                if _no_profile(conn, acc):     # входить некуда — нужен «Заменить»
+                if _no_profile(acc, antik):    # входить некуда — нужен «Заменить»
                     no_profile.append(n)
                     continue
                 db.set_status(conn, n, "created")
@@ -2120,13 +2153,14 @@ def api_tg_owners(u: dict = Depends(require("admin", "issuer"))):
     """
     folders = set()
     try:
-        for p in undetectable.list_profiles():
-            if isinstance(p, dict):
-                f = undetectable._folder_of(p)
-                if f:
-                    folders.add(f)
-    except Exception:
-        pass                                   # антик недоступен — обойдёмся папками из БД
+        profiles = undetectable.list_profiles(timeout=5)
+    except Exception:                          # антик молчит — прошлый список доски и папки из БД
+        profiles = _list_last[1] if _list_last else []
+    for p in profiles:
+        if isinstance(p, dict):
+            f = undetectable._folder_of(p)
+            if f:
+                folders.add(f)
     with db.connect() as conn:
         for a in db.list_accounts(conn):
             f = (a.get("folder") or "").strip()
@@ -2424,6 +2458,11 @@ def api_tg_group_assign(group_id: int, body: TgOwnerBody,
         new = db.tg_norm_owner(body.owner)
         if (old or "") == (new or ""):
             return {"ok": True, "unchanged": True}
+        if not new and db.tg_clients(conn, group_id):
+            # файлы лежат в папке сотрудника: без него группа осталась бы без файлов
+            raise HTTPException(status_code=409, detail=(
+                "В группе есть аккаунты, их файлы лежат в папке сотрудника. Передайте "
+                "группу другому сотруднику или сначала удалите аккаунты."))
         _tg_refuse_if_busy(conn, group_id)
         with _tg_hold(_tg_group_sessions(conn, g)):
             try:
@@ -2432,7 +2471,14 @@ def api_tg_group_assign(group_id: int, body: TgOwnerBody,
                 raise HTTPException(status_code=400, detail=str(exc))
             if new:
                 try:
-                    tg_store.move_group(old, new, g["number"], g.get("title") or "")
+                    names = [] if old else [c["name"] for c in db.tg_clients(conn, group_id)]
+                    if not names:
+                        tg_store.move_group(old, new, g["number"], g.get("title") or "")
+                    # сотрудника раньше можно было снять с полной группы: файлы остались у него
+                    elif not tg_store.adopt_group(new, g["number"], names, g.get("title") or ""):
+                        raise tg_store.TgStoreError(
+                            "файлы аккаунтов этой группы остались в папке прежнего сотрудника — "
+                            "сначала верните группу ему, потом передайте дальше")
                 except (tg_store.TgStoreError, OSError) as exc:
                     db.tg_assign_group(conn, group_id, old)  # откат: БД не должна врать про диск
                     raise HTTPException(status_code=400, detail=str(exc))
@@ -2471,7 +2517,18 @@ async def api_tg_upload(group_id: int = Form(...), files: list[UploadFile] = Fil
     поэтому админу ничего печатать не нужно — он просто кидает сюда пары файлов.
     Номер группы в имени обязан совпасть с номером выбранной группы: иначе аккаунт
     уехал бы не тому сотруднику, а это молчаливая ошибка.
+    Диск и база — в отдельном потоке (см. api_cookies_load).
     """
+    kinds = (tg_store.SESSION_EXT, tg_store.JSON_EXT)
+    blobs = []
+    for f in files:                              # чужие файлы не читаем — по ним только ошибка
+        fname = os.path.basename(f.filename or "")
+        ok = os.path.splitext(fname)[1].lower() in kinds
+        blobs.append((fname, await f.read() if ok else b""))
+    return await run_in_threadpool(_tg_upload, group_id, blobs)
+
+
+def _tg_upload(group_id: int, files: list[tuple[str, bytes]]) -> dict:
     with db.connect() as conn:
         g = db.tg_get_group(conn, group_id)
         if not g:
@@ -2481,8 +2538,7 @@ async def api_tg_upload(group_id: int = Form(...), files: list[UploadFile] = Fil
                                 detail="У группы нет сотрудника — сначала назначьте")
         picked: dict[str, dict[str, bytes]] = {}
         errors: list[str] = []
-        for f in files:
-            fname = os.path.basename(f.filename or "")
+        for fname, blob in files:
             stem, ext = os.path.splitext(fname)
             kind = {tg_store.SESSION_EXT: "session", tg_store.JSON_EXT: "json"}.get(ext.lower())
             if not kind:
@@ -2496,7 +2552,7 @@ async def api_tg_upload(group_id: int = Form(...), files: list[UploadFile] = Fil
             if number != g["number"]:
                 errors.append(f"{fname}: это группа {number}, а выбрана {g['number']}")
                 continue
-            picked.setdefault(name, {})[kind] = await f.read()
+            picked.setdefault(name, {})[kind] = blob
         saved = 0
         # Аккаунт, над которым идёт фоновая задача, не перезаписываем: файл сессии
         # сейчас открыт скриптом. Остальные из той же пачки загружаются как обычно.
@@ -2567,6 +2623,8 @@ def api_tg_my(u: dict = Depends(require("admin", "issuer", "user"))):
     показать ему чужое."""
     with db.connect() as conn:
         nick = _nick_of(conn, u["chat_id"])
+        if not db.tg_norm_owner(nick):          # пустой ник для tg_groups значил бы «все группы»
+            return {"groups": []}
         out = []
         for g in db.tg_groups(conn, nick):
             out.append({"id": g["id"], "number": g["number"],
@@ -2592,6 +2650,9 @@ def api_tg_code(client_id: int, u: dict = Depends(require("admin", "issuer", "us
         if c.get("status") != "ready":
             raise HTTPException(status_code=400,
                                 detail=c.get("error") or "Файлы аккаунта не готовы")
+        if not c.get("group_owner"):
+            raise HTTPException(status_code=400, detail=(
+                "У группы нет сотрудника — назначьте его, потом запросите код."))
         session = tg_store.session_file(c["group_owner"], c["group_number"],
                                         c["name"], c.get("group_title") or "")
     try:
@@ -3028,6 +3089,10 @@ async def api_tg_job_setup(plan: str = Form(...), avatars: list[UploadFile] = Fi
         if len(blob) > tg_config.AVATAR_MAX_BYTES:
             raise HTTPException(status_code=400, detail=f"{fname}: файл больше 10 МБ")
         blobs.append((kind, blob))
+    return await run_in_threadpool(_tg_job_setup, plan, blobs, u)
+
+
+def _tg_job_setup(plan: str, blobs: list[tuple[str, bytes]], u: dict) -> dict:
     spec = _tg_setup_plan(plan, len(blobs))
     if spec["password"] and not tg_jobs.runner.owns:
         # Пароль живёт в памяти процесса-исполнителя; из этого он до него не дойдёт,
@@ -3139,7 +3204,8 @@ def api_tg_job_cancel(job_id: int, u: dict = Depends(require("admin", "issuer"))
 
 @app.get("/")
 def index():
-    return FileResponse(WEBAPP_DIR / "index.html")
+    # без no-cache браузер показывал прежнюю страницу и после обновления сайта (до Ctrl+F5)
+    return FileResponse(WEBAPP_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/favicon.ico", include_in_schema=False)

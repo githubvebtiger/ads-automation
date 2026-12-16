@@ -208,9 +208,10 @@ def save_client_files(owner, number: int, name: str, files: dict[str, bytes],
 
 def move_group(old_owner, new_owner, number: int, title: str = "") -> None:
     """Переносит папку группы другому сотруднику. Если папки не было (группа была
-    ничья) — просто создаёт новую. Занятость номера проверяет БД, не мы."""
+    ничья) — просто создаёт новую. Занятость номера проверяет БД, не мы. Ничьей группе
+    не мешает пустая папка — она остаётся, когда сотрудника с группы снимают."""
     dst = group_dir(new_owner, number, title)
-    if dst.exists():
+    if dst.exists() and not (old_owner in (None, "") and _drop_empty(dst)):
         raise TgStoreError(f"у сотрудника уже есть папка «{dst.name}»")
     if old_owner in (None, ""):
         ensure_group(new_owner, number, title)
@@ -221,6 +222,33 @@ def move_group(old_owner, new_owner, number: int, title: str = "") -> None:
         ensure_group(new_owner, number, title)
         return
     shutil.move(str(src), str(dst))
+
+
+def _drop_empty(path: Path) -> bool:
+    try:
+        path.rmdir()                  # непустую папку rmdir не удаляет
+        return True
+    except OSError:
+        return False
+
+
+def adopt_group(owner, number: int, names, title: str = "") -> bool:
+    """Ничья группа, у которой есть аккаунты: сотрудника с неё сняли, а файлы остались в
+    его папке. Находит их у owner и ставит на место под текущим названием (пока группа
+    была ничьей, её могли переименовать). False — файлов этой группы у него нет."""
+    dst, base = group_dir(owner, number, title), group_folder_name(number)
+    home = employee_dir(owner)
+    for path in sorted(home.iterdir()) if home.is_dir() else []:
+        if path.name != base and not path.name.startswith(base + " - "):
+            continue
+        if not any(any(client_files(path / safe_part(n)).values()) for n in names):
+            continue
+        if path != dst:
+            if dst.exists() and not _drop_empty(dst):
+                raise TgStoreError(f"у сотрудника уже есть папка «{dst.name}»")
+            shutil.move(str(path), str(dst))
+        return True
+    return False
 
 
 def delete_group(owner, number: int, title: str = "") -> None:

@@ -1206,7 +1206,7 @@ def test_fulfill_not_blocked_when_antidetect_down(client, monkeypatch):
 def test_retry_and_resume_refuse_account_without_profile(client, monkeypatch):
     """Без профиля «Повторить вход»/«Продолжить» не ставят аккаунт в очередь на вход —
     иначе он опять упирается в «профиль не найден». Нужен «Заменить»."""
-    monkeypatch.setattr(undetectable, "find_profiles_by_name", lambda n: [])
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: [{"id": "1", "name": "other"}])
     with db.connect() as c:
         db.set_role(c, "777", "issuer")
         db.request_replacement(c, "ghost", requested_by="@u", requested_chat="555",
@@ -1224,7 +1224,7 @@ def test_retry_and_resume_refuse_account_without_profile(client, monkeypatch):
 
 def test_retry_works_when_profile_exists(client, monkeypatch):
     """С живым профилем повтор входа работает как раньше."""
-    monkeypatch.setattr(undetectable, "find_profiles_by_name", lambda n: [{"id": "1"}])
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: [{"id": "1", "name": "real"}])
     with db.connect() as c:
         db.set_role(c, "777", "issuer")
         db.request_replacement(c, "real", requested_by="@u", requested_chat="555",
@@ -1651,6 +1651,8 @@ def test_board_does_not_wait_for_a_stuck_antik(client, monkeypatch):
     import threading
     import webapp as w
     monkeypatch.setattr(w, "LIST_WAIT", 0.2)
+    monkeypatch.setattr(w, "LIST_REUSE", 0)
+    monkeypatch.setattr(w, "LIST_STALE", 0)
     monkeypatch.setattr(undetectable, "list_profiles",
                         lambda: [{"id": "p1", "name": "1.1 А", "cloud_group": "Фред"}])
     with db.connect() as c:
@@ -3030,3 +3032,97 @@ def test_assign_folder_reports_reasons_and_unlocked(client, monkeypatch):
                     headers=_hdr({"id": 555})).json()
     assert r["unlocked"] == ["3.4.3 А"]
     assert r["failed"] == ["3.4.4 Б"] and r["reasons"] == {"3.4.4 Б": "started"}
+
+
+def test_board_uses_a_fresh_profile_list_at_once(client, monkeypatch):
+    """Список моложе LIST_STALE — доска отвечает сразу, а новый тянется фоном."""
+    import threading
+    import webapp as w
+    hold, calls = threading.Event(), []
+
+    def listed(**k):
+        calls.append(1)
+        if len(calls) > 1:
+            hold.wait(10)
+        return [{"id": "p1", "name": "1.1 А", "cloud_group": "Фред"}]
+    monkeypatch.setattr(undetectable, "list_profiles", listed)
+    with db.connect() as c:
+        db.set_role(c, "555", "issuer")
+        db.upsert_account(c, {"name": "1.1 А"})
+    get = lambda: client.get("/api/accounts", headers=_hdr({"id": 555})).json()["items"][0]  # noqa: E731
+    get(), get()
+    assert len(calls) == 1                                    # моложе LIST_REUSE — не спрашиваем
+    monkeypatch.setattr(w, "LIST_REUSE", 0)
+    t0 = w.time.monotonic()
+    try:
+        assert get()["cloud_folder"] == "Фред" and w.time.monotonic() - t0 < w.LIST_WAIT
+    finally:
+        hold.set()
+        w._list_job.result(timeout=5)
+    assert len(calls) == 2
+
+
+def test_request_checks_names_with_one_profile_list(client, monkeypatch):
+    calls = []
+    monkeypatch.setattr(undetectable, "list_profiles",
+                        lambda **k: calls.append(1) or [{"id": "1", "name": "n1"}])
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+    r = client.post("/api/request", json={"names": "n1\nn2\nn3", "reason": "ban_hook"},
+                    headers=_hdr({"id": 777})).json()
+    assert r["unknown"] == ["n2", "n3"] and len(calls) == 1
+
+
+def test_retry_asks_antik_once_and_outside_the_transaction(client, monkeypatch):
+    """Пока антик думает, бот и другие выдающие должны писать в базу."""
+    calls = []
+
+    def listed(**k):
+        calls.append(1)
+        with db.connect() as c:                               # не ждём чужую транзакцию
+            c.execute("PRAGMA busy_timeout=0")
+            c.execute("UPDATE accounts SET vk_id='1'")
+        return []
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        for n in ("a", "b", "c"):
+            db.upsert_account(c, {"name": n})
+            db.set_status(c, n, "failed")
+        db.set_profile_id(c, "a", "P")
+    monkeypatch.setattr(undetectable, "list_profiles", listed)
+    r = client.post("/api/retry", json={"names": ["a", "b", "c"]}, headers=_hdr({"id": 777})).json()
+    assert r["retried"] == ["a"] and r["no_profile"] == ["b", "c"] and len(calls) == 1
+
+
+def test_cookie_upload_does_not_block_the_event_loop(client, monkeypatch):
+    import threading
+    import webapp as w
+    seen = []
+    real = w._cookies_load
+    monkeypatch.setattr(w, "_cookies_load", lambda *a: seen.append(threading.current_thread().name) or real(*a))
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+    r = client.post("/api/cookies/load", files=[("files", ("x.txt", b"-"))], headers=_hdr({"id": 777}))
+    assert r.status_code == 200 and r.json()["seen"] == 1
+    assert "worker" in seen[0].lower()
+
+
+def test_answers_are_compressed(client):
+    r = client.get("/", headers={"Accept-Encoding": "gzip"})
+    assert r.headers["content-encoding"] == "gzip" and "</html>" in r.text
+    assert r.headers["cache-control"] == "no-cache"          # обновили сайт — страница новая без Ctrl+F5
+
+
+def test_bulk_replace_saves_the_pasted_proxy(client, monkeypatch):
+    """Профиля нет, прокси вставлен вместе с кредами — замена ставится, прокси записан."""
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: [{"id": "1", "name": "other"}])
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+    items = [{"name": "new", "login": "79990000001", "password": "p", "proxy": "1.2.3.4:80:u:w"},
+             {"name": "none", "login": "79990000002", "password": "p"},
+             {"name": "broken", "login": "79990000003", "password": "p", "proxy": "nope"}]
+    r = client.post("/api/replace", json={"items": items}, headers=_hdr({"id": 777})).json()
+    assert r["done"] == ["new"] and r["need_proxy"] == ["none"] and r["bad"] == ["broken"]
+    with db.connect() as c:
+        assert db.get_account(c, "new")["proxy"] == "1.2.3.4:80:u:w"
+        assert db.get_account(c, "broken") is None

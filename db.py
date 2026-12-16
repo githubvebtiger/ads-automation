@@ -373,7 +373,7 @@ def pending_actions(conn) -> list[dict]:
     rows = conn.execute(
         "SELECT * FROM accounts WHERE action IS NOT NULL AND action != '' ORDER BY name"
     ).fetchall()
-    return [dict(r) for r in rows]
+    return by_request(conn, [dict(r) for r in rows])
 
 
 def _set_field(conn, name: str, field: str, value, now: str | None = None) -> None:
@@ -1306,7 +1306,7 @@ def queue_replacement(conn, name: str, vk_login: str, vk_password: str,
     return True
 
 
-def save_draft(conn, name: str, login: str, password: str) -> int:
+def save_draft(conn, name: str, login: str, password: str, clear: bool = False) -> int:
     """Черновик кредов для ПЕНДИНГ-заявки (request='requested'): пишет vk_login/
     vk_password, НЕ запуская выдачу (action не трогаем, updated_at не меняем —
     чтобы не шуметь). Нужно, чтобы введённое одним выдающим видели все и оно не
@@ -1316,9 +1316,16 @@ def save_draft(conn, name: str, login: str, password: str) -> int:
     аккаунтов вне заявки (выданных/в работе).
 
     Пустое поле НЕ затирает уже сохранённое (COALESCE): если пришёл только логин
-    (мид-тайпинг без ':'), ранее введённый пароль не потеряется."""
+    (мид-тайпинг без ':'), ранее введённый пароль не потеряется. clear=True — поле
+    стёрли целиком: иначе стёртый логин возвращался и уходил на выдачу. Данные самого
+    заменяемого аккаунта (логин ещё прежний) и тогда не трогаем: заявку могут отменить,
+    а его пароль больше нигде не хранится. Вернёт 0 — не стёрли."""
     login = (login or "").strip()
     password = (password or "").strip()
+    if clear and not login and not password:
+        return conn.execute("UPDATE accounts SET vk_login='', vk_password='' "
+                            "WHERE name=? AND request='requested' AND old_login IS NOT NULL "
+                            "AND COALESCE(vk_login, '') != old_login", (name,)).rowcount
     return conn.execute(
         "UPDATE accounts SET "
         "vk_login    = CASE WHEN ?='' THEN vk_login    ELSE ? END, "
@@ -1496,7 +1503,27 @@ def accounts_needing_login(conn) -> list[dict]:
         f"ORDER BY updated_at",
         NEEDS_LOGIN_STATUSES,
     ).fetchall()
-    return [dict(r) for r in rows]
+    return by_request(conn, [dict(r) for r in rows])
+
+
+def by_request(conn, accounts: list[dict]) -> list[dict]:
+    """Очередь строго по заявкам: раньше подали заявку — раньше вся она и обрабатывается,
+    внутри заявки — в том порядке, как имена вписали (как на сайте). Повтор после сбоя
+    возвращается на своё место в заявке, а не в хвост. Выдали без заявки — место по
+    времени выдачи; журнала нет вовсе — после всех, в прежнем порядке."""
+    if len(accounts) < 2:
+        return accounts
+    place, began = {}, {}
+    for r in conn.execute("SELECT id, name, requested_at, ticket, req_pos FROM replacements "
+                          "WHERE requested_at IS NOT NULL ORDER BY requested_at, id"):
+        key = r["ticket"] or f"#{r['id']}"
+        began.setdefault(key, (r["requested_at"], r["id"]))     # начало заявки — первая её строка
+        place[r["name"]] = (key, r["req_pos"] if r["req_pos"] is not None else 10**9, r["id"])
+    last = (("~",), 0, 0)                                        # «~» больше любой даты
+    def key(a):
+        p = place.get(a["name"])
+        return (began[p[0]], p[1], p[2]) if p else last
+    return sorted(accounts, key=key)
 
 
 # --- Телеграм: группы и клиенты ----------------------------------------------

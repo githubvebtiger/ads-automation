@@ -1342,18 +1342,21 @@ def _roles_view():
     return text, InlineKeyboardMarkup(rows)
 
 
+UNKNOWN_CHECK_TIMEOUT = 20      # проверка опечаток не должна держать заявителя дольше
+
+
 def _unknown_profiles(names: list[str]) -> set[str]:
     """Имена, которых НЕТ в Undetectable (для предупреждения об опечатках).
     Best-effort: если Undetectable недоступен — возвращаем пусто (не блокируем)."""
     import undetectable
-    missing = set()
-    for n in names:
-        try:
-            if not undetectable.find_profiles_by_name(n):
-                missing.add(n)
-        except Exception:
-            return set()
-    return missing
+    if not names:
+        return set()
+    try:            # один /list на всю заявку: по запросу на имя она подавалась минутами
+        profiles = undetectable.list_profiles(timeout=UNKNOWN_CHECK_TIMEOUT)
+    except Exception:
+        return set()
+    have = {p.get("name") for p in profiles if isinstance(p, dict)}
+    return {n for n in names if n not in have}
 
 
 async def _update_board(context, chat_id, force_new: bool = False):

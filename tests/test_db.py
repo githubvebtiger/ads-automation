@@ -686,3 +686,51 @@ def test_migration_unlink_does_not_reset_trust(conn):
         ("2026-10-02T09:00:00+00:00", "unlinked", "снят с доски заявок"),
     ])
     assert owner == "+7000"
+
+
+def _ask(c, names, ticket, at):
+    for i, n in enumerate(names):
+        db.request_replacement(c, n, "u", "5", now=at, ticket=ticket, pos=i)
+
+
+def test_queues_go_strictly_by_request(conn):
+    """Раньше подали заявку — раньше вся она и обрабатывается, внутри — как вписали.
+    Когда выдали и когда последний раз меняли строку, на порядок не влияет."""
+    _ask(conn, ["10.1.1 А", "2.1.1 Б", "1.1.1 В"], "t1", "2026-12-01T10:00:00+00:00")
+    _ask(conn, ["1.2.1 Г", "2.2.1 Д"], "t2", "2026-12-01T11:00:00+00:00")
+    want = ["10.1.1 А", "2.1.1 Б", "1.1.1 В", "1.2.1 Г", "2.2.1 Д"]
+    for i, n in enumerate(["2.2.1 Д", "1.1.1 В", "1.2.1 Г", "10.1.1 А", "2.1.1 Б"]):
+        db.fulfill_request(conn, n, f"7900000000{i}", "p", now=f"2026-12-02T1{i}:00:00+00:00")
+    db.queue_replacement(conn, "0.0.1 Без заявки", "79000000009", "p", now="2026-12-03T10:00:00+00:00")
+    assert [a["name"] for a in db.pending_actions(conn)] == want + ["0.0.1 Без заявки"]
+    for n in reversed(want + ["0.0.1 Без заявки"]):
+        db.clear_action(conn, n)
+        db.set_status(conn, n, "created")
+    assert [a["name"] for a in db.accounts_needing_login(conn)] == want + ["0.0.1 Без заявки"]
+
+
+def test_request_keeps_its_place_when_one_row_is_asked_again(conn):
+    """Имя из старой заявки попросили заново — оно уходит в новую, старая не сдвигается."""
+    _ask(conn, ["а", "б"], "t1", "2026-12-01T10:00:00+00:00")
+    _ask(conn, ["в"], "t2", "2026-12-01T11:00:00+00:00")
+    _ask(conn, ["а"], "t3", "2026-12-01T12:00:00+00:00")
+    rows = [{"name": n} for n in ("нет в журнале", "а", "в", "б")]
+    assert [a["name"] for a in db.by_request(conn, rows)] == ["б", "в", "а", "нет в журнале"]
+
+
+def test_cleared_draft_stays_cleared(conn):
+    db.request_replacement(conn, "x", "u", "5")
+    db.save_draft(conn, "x", "79990000000", "p")
+    db.save_draft(conn, "x", "", "")                      # пустое поле само по себе не стирает
+    assert db.get_account(conn, "x")["vk_password"] == "p"
+    db.save_draft(conn, "x", "", "", clear=True)
+    assert not db.get_account(conn, "x")["vk_login"] and not db.get_account(conn, "x")["vk_password"]
+
+
+def test_clearing_a_draft_keeps_the_live_account_creds(conn):
+    """Стёрли старые данные, а заявку отменили — пароль рабочего аккаунта не пропал."""
+    db.upsert_account(conn, {"name": "x", "vk_login": "79990000000", "vk_password": "live"})
+    db.request_replacement(conn, "x", "u", "5")
+    assert db.save_draft(conn, "x", "", "", clear=True) == 0
+    db.cancel_request(conn, "x")
+    assert db.get_account(conn, "x")["vk_password"] == "live"

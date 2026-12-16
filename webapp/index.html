@@ -705,8 +705,11 @@ async function api(path,opts){ opts=opts||{};
   const h=Object.assign({"Content-Type":"application/json"}, opts.headers||{});
   if(tg&&tg.initData) h["X-Telegram-Init-Data"]=tg.initData;
   const r=await fetch(path,Object.assign({},opts,{headers:h}));
+  if(ANT_EDIT.test(path)) antForget();
   if(!r.ok){ let d="Ошибка "+r.status; try{ d=(await r.json()).detail||d; }catch(e){} throw new Error(d); }
   return r.json(); }
+// после этих запросов профили в антике уже другие — запомненное про них (ANT) не годится
+const ANT_EDIT=/^\/api\/(profiles\/(?!status|set_proxy\/preview)|replace|antik\/sync|folder_autofill|proxy_autofill)/;
 // как api(), но возвращает бинарь (для картинок-скриншотов) с той же авторизацией
 async function apiBlob(path){ const h={}; if(tg&&tg.initData) h["X-Telegram-Init-Data"]=tg.initData;
   const r=await fetch(path,{headers:h}); if(!r.ok) throw new Error("Ошибка "+r.status); return r.blob(); }
@@ -792,10 +795,26 @@ function readReason(root){ const sel=root.querySelector("#rreason"), oth=root.qu
 // ACC_REQ/ACC_GOT — номера запросов: ответ, обогнанный более новым, не возвращает старые статусы.
 // ms — срок ответа для фонового опроса: зависший запрос не должен остановить его навсегда.
 let ACC_REQ=0, ACC_GOT=0;
-async function loadAccounts(force,ms){ if(force||!CACHE.accounts){ const n=++ACC_REQ, ab=ms?new AbortController():null, t=ab&&setTimeout(()=>ab.abort(),ms);
+// Сохранённое из полей (черновик, прокси, ID) сразу кладём и в загруженный список: поля
+// рисуются из него. FRESH — чтобы ответ опроса, запрошенный до сохранения, не вернул старое.
+const FRESH={};
+function accPut(name, f){ FRESH[name]={at:Date.now(), f:Object.assign({},(FRESH[name]||{}).f,f)};
+  const a=(ACC||[]).find(x=>x.name===name); if(a) Object.assign(a,f); return a; }
+async function loadAccounts(force,ms){ if(force||!CACHE.accounts){ const n=++ACC_REQ, t0=Date.now(), ab=ms?new AbortController():null, t=ab&&setTimeout(()=>ab.abort(),ms);
   let r; try{ r=await api("/api/accounts",ab?{signal:ab.signal}:{}); }finally{ clearTimeout(t); }
+  Object.keys(FRESH).forEach(k=>{ if(FRESH[k].at<t0) delete FRESH[k]; });
+  r.items.forEach(a=>{ if(FRESH[a.name]) Object.assign(a,FRESH[a.name].f); });
   if(n>ACC_GOT){ ACC_GOT=n; CACHE.accounts=r.items; CACHE.antikAt=r.antik_at||""; CACHE.at=Date.now(); } } ACC=CACHE.accounts; return ACC; }
-async function refresh(){ await loadAccounts(true); go(); }
+// После действия обновляем только таблицу: раньше раздел собирался заново, и всё, что
+// вписали в другие строки и отметили, пропадало.
+async function refresh(){ await loadAccounts(true); if(repaint()) startPoll(); else go(); }
+function syncPeople(){ const list=people(); window._openTotal=list.reduce((x,p)=>x+p.c.req+p.c.prob,0); paintOpenPill();
+  if(!PERSON||!list.some(p=>p.chat===PERSON)) PERSON=list[0]?list[0].chat:null;   // выбранного больше нет
+  return list; }
+function repaint(){ if(!ACC) return false;
+  const emp=SECTION==="employees"&&document.getElementById("detbody"), acc=SECTION==="accounts"&&document.getElementById("accwrap");
+  if(!emp&&!acc) return false;
+  const list=syncPeople(); keepField(emp?()=>drawEmpScreen(list):drawAcc); return true; }
 // POLL_GEN: остановка гасит и тот опрос, что сейчас ждёт ответа сервера (таймер уже снят)
 let POLL_GEN=0;
 let REPAINT=null;           // данные уже пришли, ждём, пока экран освободится
@@ -850,11 +869,7 @@ function startPoll(){
     if(busyUi()){ REPAINT=setTimeout(paint,1500); return; }   // закроют окно — дорисуем сразу, без нового запроса
     const now=accSig(); if(now===drawn) return;
     drawn=now;
-    const list=people(); window._openTotal=list.reduce((x,p)=>x+p.c.req+p.c.prob,0); paintOpenPill();
-    if(sec==="employees"){
-      if(!PERSON||!list.some(p=>p.chat===PERSON)) PERSON=list[0]?list[0].chat:null;   // выбранного больше нет
-      keepField(()=>drawEmpScreen(list)); }
-    else keepField(drawAcc); };
+    const list=syncPeople(); keepField(sec==="employees"?()=>drawEmpScreen(list):drawAcc); };
   POLL_NOW=()=>{ if(POLL&&live()){ clearTimeout(POLL); POLL=null; tick(); } };
   next();
 }
@@ -910,6 +925,7 @@ function meLabel(){ return ME.name?ME.name:(ME.username?"@"+ME.username:"id "+ME
 
 function go(){
   stopPoll();
+  const det=document.getElementById("detbody"); if(det&&ACC) snapshotDet(det);   // ушли из раздела — вписанное ждёт возвращения
   if(SECTION==="employees") return renderEmployees();
   if(SECTION==="accounts") return renderAccounts();
   if(SECTION==="tg") return renderTg();
@@ -1030,7 +1046,7 @@ const ITABS=[["all","Все статусы"],["waiting","Ждут выдачи"]
 function drawDetBody(p,tickets,list){
   const box=document.getElementById("detbody"); if(!box) return;
   const redraw=()=>drawDetBody(p,tickets,list);
-  const snap=snapshotDet(box);        // не теряем набранное/отмеченное при перерисовке
+  snapshotDet(box);                   // не теряем набранное/отмеченное при перерисовке
   const t=tickets.find(x=>x.key===SELTICKET)||tickets[0];
   const pkBtn='<h1><button class="pk" id="empPick" title="Выбрать сотрудника" aria-haspopup="true"><span>'+esc(p.name)+'</span>'+ic("down")+'</button></h1>';
   const wireHead=()=>{
@@ -1121,7 +1137,7 @@ function drawDetBody(p,tickets,list){
     {label:"Удалить заявку", icon:"trash", danger:true, onClick:delTicket} ]); };
   wireDetRows(box);
   wireDrafts(box);
-  restoreDet(box, snap);              // вернули набранное/отмеченное после перерисовки
+  restoreDet(box);                    // вернули набранное/отмеченное после перерисовки
   // вернули позицию скролла (иначе действие в строке перематывало список наверх) и
   // держим её свежей: запоминаем прокрутку, чтобы следующая перерисовка не прыгала
   const sc=box.querySelector("#detscroll");
@@ -1172,7 +1188,7 @@ function detRow(a){
   const paused=a.status==="paused", nm=esc(a.name);
   const fv=(v,mono,extra)=>v?'<span class="fv'+(mono?" mono":"")+'" title="'+esc(v)+'"'+(extra||"")+'>'+esc(v)+'</span>':'<span class="fv">—</span>';
   let cred;
-  if(editable){ const pre=esc((a.login||"")+((a.login||a.password)?":":"")+(a.password||"")), old=!!a.creds_old;
+  if(editable){ const pre=esc(credText(a)), old=!!a.creds_old;
     // draftcr — автосохранение черновика на сервер (сервер принимает только заявки);
     // data-nobulk — строка вне массовой выдачи («в работе» и остановленные);
     // old — в поле логин заменяемого аккаунта (подсветка снимается, как только впишут другой)
@@ -1211,7 +1227,7 @@ function detRow(a){
   // выдан: одна кнопка копирования с выбором, что именно копируем
   else if(b==="ready") act='<button class="b2 sm" data-copymenu="'+nm+'" title="Скопировать данные аккаунта">Копировать'+ic("down")+'</button>';
   else act='<button class="ib dx" data-act="del" data-name="'+nm+'" title="Удалить из заявки" aria-label="Удалить из заявки, '+nm+'">'+ic("x")+'</button>';
-  return '<div class="tr e row">'+selbox+
+  return '<div class="tr e row" data-nm="'+nm+'" data-rq="'+esc(rqKey(a))+'">'+selbox+
     '<div class="td n"><div class="nmw"><a class="nm" role="button" tabindex="0" data-log="'+nm+'" title="'+nm+' — открыть лог аккаунта">'+nm+'</a>'+
       '<button class="cp npcopy" data-nm="'+nm+'" title="Скопировать имя + прокси" aria-label="Скопировать имя и прокси, '+nm+'">'+ic("copy")+'</button></div>'+
       fldInit(a, b!=="ready"&&b!=="cancelled")+'</div>'+
@@ -1282,23 +1298,41 @@ function copyNameProxy(rows, box){
 }
 // Перерисовка (поллинг, поиск, смена вкладки) не должна терять работу оператора:
 // снимаем набранные креды/прокси и отметки, после перерисовки возвращаем на место.
+// Набранное и отмеченное живёт по имени аккаунта, а не в таблице: поиск, фильтр и другая
+// заявка убирают строку с экрана, но не то, что в неё вписали. Храним только изменённое
+// (defaultValue — то, что на сервере): нетронутое поле берёт свежее значение, иначе старое
+// затёрло бы то, что вписал другой выдающий. Стёртое поле — тоже правка; у прокси нет
+// (пустой прокси не сохраняется). rq — к какой заявке правка: в новой она уже не нужна.
+const KEEP={sel:new Set(), cr:{}, px:{}, vk:{}, rq:{}}, KEPT=[["cr","cr"],["px","px"],["vkid","vk"]];
+const rqKey=a=>String(a.ticket||a.requested_at||"");
+function keepDrop(n){ KEEP.sel.delete(n); delete KEEP.cr[n]; delete KEEP.px[n]; delete KEEP.vk[n]; delete KEEP.rq[n]; }
 function snapshotDet(box){
-  const s={sel:selectedNames(box), cr:{}, px:{}, vk:{}};
-  // только изменённое на экране: нетронутое поле возьмёт свежее значение с сервера, иначе
-  // старое затёрло бы то, что вписал другой выдающий
-  const ch=i=>(i.value||"").trim()&&i.value!==i.defaultValue;
-  box.querySelectorAll(".cr").forEach(i=>{ if(ch(i)) s.cr[i.dataset.name]=i.value; });
-  box.querySelectorAll(".px").forEach(i=>{ if(ch(i)) s.px[i.dataset.name]=i.value; });
-  box.querySelectorAll(".vkid").forEach(i=>{ if(ch(i)) s.vk[i.dataset.name]=i.value; });
-  return s;
+  box.querySelectorAll(".tr.row[data-rq]").forEach(r=>{ KEEP.rq[r.dataset.nm]=r.dataset.rq; });
+  box.querySelectorAll(".rowsel").forEach(c=>{ KEEP.sel[c.checked?"add":"delete"](c.dataset.name); });
+  KEPT.forEach(([cls,k])=>box.querySelectorAll("."+cls).forEach(i=>{ const n=i.dataset.name;
+    if(i.value!==i.defaultValue&&(k!=="px"||i.value.trim())) KEEP[k][n]=i.value; else delete KEEP[k][n]; }));
+  const by=new Map((ACC||[]).map(a=>[a.name,a]));
+  Object.keys(KEEP.rq).forEach(n=>{ const a=by.get(n), b=a&&bucket(a);
+    if(!a||b==="ready"||b==="cancelled"||rqKey(a)!==KEEP.rq[n]) keepDrop(n);
+    else if(!issuable(a)&&a.status!=="paused") KEEP.sel.delete(n); });      // ушёл в работу — отметка своё отработала
 }
-function restoreDet(box, s){
-  if(!s) return;
-  box.querySelectorAll(".rowsel").forEach(c=>{ if(s.sel.has(c.dataset.name)) c.checked=true; });
-  box.querySelectorAll(".cr").forEach(i=>{ const v=s.cr[i.dataset.name]; if(v){ i.value=v; markOld(i); } });
-  box.querySelectorAll(".px").forEach(i=>{ const v=s.px[i.dataset.name]; if(v){ i.value=v; i.style.color="inherit"; } });
-  box.querySelectorAll(".vkid").forEach(i=>{ const v=(s.vk||{})[i.dataset.name]; if(v){ i.value=v; i.style.color="inherit"; } });
+function restoreDet(box){
+  box.querySelectorAll(".rowsel").forEach(c=>{ if(KEEP.sel.has(c.dataset.name)) c.checked=true; });
+  KEPT.forEach(([cls,k])=>box.querySelectorAll("."+cls).forEach(i=>{ const v=KEEP[k][i.dataset.name];
+    if(v===undefined||v===i.value) return;
+    i.value=v; if(k==="cr") markOld(i); else i.style.color="inherit"; }));
 }
+// Поле строки на экране сейчас: таблицу могли перерисовать, пока ждали ответа сервера.
+function rowField(cls,name){ return document.querySelector('#detbody .'+cls+'[data-name="'+cssq(name)+'"]'); }
+// Значение записано: теперь оно и есть «то, что на сервере». Строка на экране — правкой
+// остаётся то, что в поле сейчас; строку убрал поиск — забываем правку, если отправляли
+// именно её (raw): за время ответа могли вписать другое.
+function fieldSaved(cls,k,name,v,raw){ const i=rowField(cls,name);
+  if(i){ const now=i.value; i.defaultValue=v; i.value=now; }
+  if(i?i.value===v:(KEEP[k][name]||"").trim()===(raw===undefined?v:raw)) delete KEEP[k][name];
+  else if(i&&name in KEEP[k]) KEEP[k][name]=i.value; }
+// Что вписано в строку — на экране или убрано с него поиском; null — не трогали.
+function credTyped(name){ const i=rowField("cr",name); return i?i.value:(name in KEEP.cr?KEEP.cr[name]:null); }
 // подпись кнопки выдачи: «Выдать выбранные · K» если что-то отмечено, иначе «Выдать всё · N»
 // сколько из отмеченных реально уйдёт в массовую выдачу (остановленные не в счёт)
 function bulkSelCount(box){ let n=0;
@@ -1319,10 +1353,30 @@ function updateGiveBtn(box, waitN){ const gb=box.querySelector("#giveAll"); if(!
             hint.style.display=tot?"inline":"none"; } }
 // --- черновики кредов (автосохранение, видны всем выдающим) ---
 function splitDraft(s){ s=(s||"").trim(); const i=s.indexOf(":"); if(i<0) return {login:s,password:""}; return {login:s.slice(0,i).trim(),password:s.slice(i+1).trim()}; }
-function saveDraft(name,login,password){ api("/api/draft",{method:"POST",body:JSON.stringify({items:[{name,login,password}]})}).catch(()=>{}); }
-function saveDraftsBulk(items){ if(items.length) api("/api/draft",{method:"POST",body:JSON.stringify({items})}).catch(()=>{}); }
-function wireDrafts(box){ box.querySelectorAll(".draftcr").forEach(inp=>{ let t;
-  const push=()=>{ const c=splitDraft(inp.value); saveDraft(inp.dataset.name,c.login,c.password); };
+function credText(a){ return (a.login||"")+((a.login||a.password)?":":"")+(a.password||""); }
+const DRAFT_SENT={};        // что ушло последним и что после этого лежит на сервере
+// Пишет черновики; вернёт, дошли ли. Пустое поле сервер сам не стирает (недопечатанный
+// логин не должен губить пароль), поэтому стёртое нарочно шлём с clear.
+async function saveDrafts(items){
+  if(!items.length) return true;
+  let r; try{ r=await api("/api/draft",{method:"POST",body:JSON.stringify({items:items.map(({raw,...it})=>it)})}); }catch(e){ return false; }
+  const ok=new Set(r.saved||[]);
+  items.forEach(it=>{ if(!ok.has(it.name)) return;            // заявку уже выдали — сервер не записал
+    const was=(ACC||[]).find(a=>a.name===it.name)||{};
+    const f={login:it.login||(it.clear?"":was.login||""), password:it.password||(it.clear?"":was.password||"")};
+    const a=accPut(it.name,f), v=credText(f);
+    if(a) credsOld(a,f.login,f.password).then(o=>accPut(it.name,{creds_old:o}));
+    fieldSaved("cr","cr",it.name,v,it.raw); DRAFT_SENT[it.name]={v:it.login+(it.password?":"+it.password:""), def:v}; });
+  return true; }
+// Сохраняем только изменённое: раньше хватало щёлкнуть в поле и уйти, чтобы старое значение
+// легло поверх того, что тем временем вписал другой выдающий.
+function wireDrafts(box){ box.querySelectorAll(".draftcr").forEach(inp=>{ const nm=inp.dataset.name; let t, busy=false;
+  const push=()=>{ const v=inp.value.trim(), c=splitDraft(v), s=DRAFT_SENT[nm];
+    if(busy||v===inp.defaultValue.trim()) return;
+    if(s&&s.def===inp.defaultValue&&s.v===c.login+(c.password?":"+c.password:"")) return;
+    busy=true;
+    saveDrafts([{name:nm,login:c.login,password:c.password,clear:!v,raw:v}]).then(()=>{ busy=false;
+      if(inp.value.trim()!==v&&(inp.isConnected||!rowField("cr",nm))) push(); }); };      // дописали, пока ждали ответа
   inp.addEventListener("input",()=>{ clearTimeout(t); t=setTimeout(push,700); });
   inp.addEventListener("blur",()=>{ clearTimeout(t); push(); }); }); }
 // аккуратное подтверждение (вместо браузерного confirm): возвращает Promise<bool>
@@ -1401,6 +1455,10 @@ async function issueItems(items){
   if(!ok) return;
   try{ const res=await api("/api/replace",{method:"POST",body:JSON.stringify({items})});
   toast("В очередь на замену: "+res.done.length+(res.bad.length?", пропущено: "+res.bad.length:""));
+  // выданное больше не правка и не отметка; остальное на экране не трогаем
+  res.done.forEach(nm=>{ const it=items.find(x=>x.name===nm), c=document.querySelector('#detbody .rowsel[data-name="'+cssq(nm)+'"]');
+    KEEP.sel.delete(nm); delete KEEP.cr[nm]; if(c) c.checked=false; fieldSaved("cr","cr",nm,it.login+":"+it.password);
+    const i=rowField("cr",nm); if(i) i.value=i.defaultValue; });
   // профиля нет и прокси не задан — создавать не из чего, говорим прямо
   const np=(res.need_proxy)||[];
   if(np.length) setTimeout(()=>toast("Нет профиля в антике: "+np.join(", ")+" — впишите прокси в строке и повторите"), 2200);
@@ -1447,9 +1505,7 @@ async function antikSync(btn){
         :(pend.length?"Без профиля в антике: <b>"+pend.length+"</b> — логины не освобождены.":"Новых аккаунтов без профиля нет."));
     await confirmModal({noCancel:true,icon:"⟳",title:"Сверено с антиком",okText:"Понятно",message:m});
     await loadAccounts(true);
-    // как фоновый опрос: не перерисовываем экран под руками (открыто окно или идёт ввод)
-    const ae=document.activeElement;
-    if(!document.querySelector(".over")&&!(ae&&(ae.tagName==="INPUT"||ae.tagName==="TEXTAREA"))) go();
+    if(!document.querySelector(".over")) repaint();      // открыто окно — дорисует опрос
   }catch(e){ toast(e.message,5000); }
   finally{ ANTIK_BUSY=false; }
 }
@@ -1469,8 +1525,7 @@ async function doDone(name){
 }
 const ROWACT={retry:doRetry, stop:doStop, del:doDel, done:doDone};
 async function giveOne(name, b){
-  const inp=document.querySelector('.cr[data-name="'+cssq(name)+'"]');
-  const cr=inp&&parseCred(inp.value); if(!cr) return toast("Впишите логин:пароль");
+  const cr=parseCred(credTyped(name)); if(!cr) return toast("Впишите логин:пароль");
   if(b) b.disabled=true;
   try{ await issueItems([{name,login:cr.login,password:cr.password}]); } finally { if(b) b.disabled=false; } }
 function wireDetRows(box){
@@ -1513,10 +1568,12 @@ function wireDetRows(box){
   // «в папку…» — всегда доступна (работает и для «нет профиля»: выбор ляжет в БД)
   box.querySelectorAll(".fassign").forEach(e=>e.onclick=ev=>{ ev.stopPropagation(); openFolderPicker(e.dataset.assign); });
   // id ВК — автосохранение по расфокусу/паузе (только в БД: у антика его нет)
-  box.querySelectorAll(".vkid").forEach(inp=>{ let t, last=inp.value;
-    const push=()=>{ const v=inp.value.trim(); if(v===last.trim()) return; last=inp.value;
-      api("/api/vkid",{method:"POST",body:JSON.stringify({items:[{name:inp.dataset.name,vk_id:v}]})})
-        .then(()=>toast(v?"ID ВК сохранён":"ID ВК очищен")).catch(err=>toast(err.message)); };
+  box.querySelectorAll(".vkid").forEach(inp=>{ let t, sent=null; const nm=inp.dataset.name;
+    const push=()=>{ const v=inp.value.trim(); if(v===inp.defaultValue.trim()||v===sent) return; sent=v;
+      api("/api/vkid",{method:"POST",body:JSON.stringify({items:[{name:nm,vk_id:v}]})})
+        .then(()=>{ accPut(nm,{vk_id:v}); fieldSaved("vkid","vk",nm,v); toast(v?"ID ВК сохранён":"ID ВК очищен"); })
+        .catch(err=>toast(err.message)).finally(()=>{ if(sent===v) sent=null;
+          if(inp.isConnected&&inp.value.trim()!==v) push(); }); };      // исправили, пока ждали ответа
     inp.addEventListener("input",()=>{ clearTimeout(t); t=setTimeout(push,900); });
     inp.addEventListener("blur",()=>{ clearTimeout(t); push(); }); });
   // прокси — автосохранение по расфокусу/паузе (в БД + к живому профилю)
@@ -1527,7 +1584,7 @@ function wireDetRows(box){
   // поле красное, пока его не исправят).
   // Спросить ДО записи тут нельзя (поле сохраняется само, а следом могут нажать «Выдать»),
   // поэтому смену прежнего прокси показываем сразу после, с кнопкой «Вернуть прежний».
-  box.querySelectorAll(".px").forEach(inp=>{ let last=inp.value, inflight=null, rejected=null;
+  box.querySelectorAll(".px").forEach(inp=>{ let inflight=null, rejected=null;
     const nm=inp.dataset.name;
     // back — это «Вернуть прежний»: {guess} — прежний был догадкой из пачки, ею и остаётся
     const send=(v, back)=>{ inflight=v;
@@ -1537,16 +1594,18 @@ function wireDetRows(box){
           return toast("Неверный формат прокси — нужно ip:порт или ip:порт:логин:пароль"); }
         // пока окно было открыто, таблицу мог перерисовать опрос — красим поле, что на экране
         const cur=box.querySelector('.px[data-name="'+cssq(nm)+'"]')||inp;
-        last=v; if(back) cur.value=v;        // при обычном сохранении поле не трогаем: в нём могут уже печатать дальше
+        accPut(nm,{proxy:v,has_proxy:true,proxy_guess:!!(back&&back.guess)}); fieldSaved("px","px",nm,v);
+        if(back) cur.value=v;                // при обычном сохранении поле не трогаем: в нём могут уже печатать дальше
         cur.style.color="inherit"; cur.classList.toggle("need",!!(back&&back.guess)); cur.title=v;
         if(back){ if((r.profile_failed||[]).length) return proxySaved({profile_failed:r.profile_failed, antik_down:r.antik_down});
           return toast("Прежний прокси возвращён"); }
         toast((r.profile_failed||[]).length?"Прокси сохранён только в панели":"Прокси сохранён");
         const c=(r.changes||[])[0]||{};
         proxySaved(r, {undo:validProxy(c.prev||"")?()=>send(c.prev,{guess:c.guess}):null}); })
-        .catch(err=>toast(err.message)).finally(()=>{ inflight=null; }); };
+        .catch(err=>toast(err.message)).finally(()=>{ inflight=null;
+          if(inp.isConnected&&inp!==document.activeElement&&tidyProxy(inp.value)!==tidyProxy(v)) push(); }); };   // исправили, пока ждали ответа
     const push=()=>{ const v=tidyProxy(inp.value); if(v&&v!==inp.value.trim()) inp.value=v;
-      if(!v||v===last.trim()||v===inflight||v===rejected) return; send(v); };
+      if(!v||v===inp.defaultValue.trim()||v===inflight||v===rejected) return; send(v); };
     inp.addEventListener("keydown",e=>{ if(e.key==="Enter") inp.blur(); });
     inp.addEventListener("blur",push); });
   // В поле «логин : пароль» строки вставили логин:пароль:прокси — прокси уходит в поле
@@ -1571,16 +1630,35 @@ function pxRemember(items){ Object.keys(items||{}).forEach(n=>{ const s=items[n]
 // rows — массив аккаунтов (нужны name + folder — желаемая папка из БД). Ссылка «в папку…»
 // присутствует всегда (её вешает wireDetRows), тут обновляем только текст статуса.
 let DETGEN=0;   // поколение опроса: каждая перерисовка отменяет прошлые цепочки
+// Ответ антика помним минуту: таблица перерисовывается на каждую букву поиска, а опрос 48
+// строк занимает секунды. Спрашиваем только тех, про кого не знаем; чей статус сменился —
+// заново. Не проверившиеся не запоминаем. ANTGEN: наша правка в антике делает всё старым.
+const ANT={}, ANTFLY={}; let ANTGEN=0;
+const antKnown=s=>!!s&&(s.exists===false||(s.exists===true&&s.proxy!==null));
+function antForget(){ ANTGEN++; Object.keys(ANT).forEach(n=>delete ANT[n]); Object.keys(ANTFLY).forEach(n=>delete ANTFLY[n]); }
+async function antStatus(rows){
+  const now=Date.now(), fresh=a=>ANT[a.name]&&ANT[a.name].k===a.status&&now-ANT[a.name].at<60000;
+  const need=rows.filter(a=>!fresh(a)&&!ANTFLY[a.name]), got={};
+  if(need.length){ const g=ANTGEN;
+    const p=api("/api/profiles/status",{method:"POST",body:JSON.stringify({names:need.map(a=>a.name)})}).then(d=>{ const it=d.items||{};
+      if(g!==ANTGEN) return {};
+      pxRemember(it); need.forEach(a=>{ if(antKnown(it[a.name])) ANT[a.name]={at:Date.now(),k:a.status,st:it[a.name]}; });
+      return it; }).finally(()=>need.forEach(a=>{ if(ANTFLY[a.name]===p) delete ANTFLY[a.name]; }));
+    need.forEach(a=>{ ANTFLY[a.name]=p; }); }
+  const wait=new Set(rows.map(a=>ANTFLY[a.name]).filter(Boolean));
+  (await Promise.all(wait)).forEach(it=>Object.assign(got,it));
+  rows.forEach(a=>{ if(fresh(a)) got[a.name]=ANT[a.name].st; });
+  return got; }
 async function loadDetStatus(rows,box,attempt,gen){
   attempt=attempt||0;
   if(gen===undefined) gen=++DETGEN;      // новая цепочка — старые становятся неактуальны
   if(gen!==DETGEN) return;               // нас обогнала свежая перерисовка
   const names=rows.map(a=>a.name), fmap={}, gmap={}, cmap={}; rows.forEach(a=>{ fmap[a.name]=a.folder||""; gmap[a.name]=!!a.folder_guess; cmap[a.name]=a.cloud_folder||""; });
   const retry=()=>{ if(attempt<5 && gen===DETGEN && document.body.contains(box)) setTimeout(()=>loadDetStatus(rows,box,attempt+1,gen), 2500); };
-  let data; try{ data=await api("/api/profiles/status",{method:"POST",body:JSON.stringify({names})}); }catch(e){ retry(); return; }  // связь моргнула — повторим
+  if(!attempt&&names.some(n=>!ANT[n])) await new Promise(r=>setTimeout(r,400));   // допечатают запрос — спросим один раз
+  if(gen!==DETGEN) return;
+  let items; try{ items=await antStatus(rows); }catch(e){ retry(); return; }  // связь моргнула — повторим
   if(gen!==DETGEN) return;               // пока ждали ответ — таблицу перерисовали
-  const items=data.items||{};
-  pxRemember(items);                     // запомним прокси профиля
   const unknown=st=>!st||st.exists===null||st.exists===undefined;   // антидетект не смог проверить
   box.querySelectorAll("[data-fld]").forEach(el=>{ const nm=el.dataset.fld, st=items[nm], tgt=fmap[nm]||"", guess=!!gmap[nm];
     if(unknown(st)) return;                 // пока не знаем — остаётся то, что пришло с основным списком
@@ -1599,7 +1677,7 @@ async function loadDetStatus(rows,box,attempt,gen){
     if(unknown(st)) return;
     if(st.exists===false){ inp.classList.add("need"); inp.title="Профиля в антике нет — прокси нужно указать"; return; }
     if(typeof st.proxy==="string" && st.proxy){        // на профиле есть прокси → показать в поле
-      if(inp!==document.activeElement && !inp.value){ inp.value=st.proxy; inp.style.color="var(--muted)"; }
+      if(inp!==document.activeElement && !inp.value){ inp.defaultValue=inp.value=st.proxy; inp.style.color="var(--muted)"; }
       inp.classList.remove("need"); inp.title=(inp.value||st.proxy)+" — взят с профиля в антике, можно изменить";
     } else if(st.proxy===""){ inp.classList.add("need"); inp.title="На профиле нет прокси — укажите"; }
   });
@@ -1865,17 +1943,20 @@ function openPaste(box){
           if(inp.classList.contains("draftcr")) drafts.push({name:r.name,login:c.login,password:c.password}); }
         if(pxSet.has(r.name)){ const pin=pxOf(r.name); if(pin){ pin.value=r.proxy; pin.style.color="inherit"; } }
         if(r.vkid){ const iin=box.querySelector('.vkid[data-name="'+cssq(r.name)+'"]'); if(iin){ iin.value=r.vkid; iin.style.color="inherit"; } idItems.push({name:r.name,vk_id:r.vkid}); } });
-      saveDraftsBulk(drafts);
+      saveDrafts(drafts).then(ok=>{ if(!ok) toast("Черновики не сохранились — нет связи. Данные остались в полях",6000); });
       // прокси уже подставлены в поля выше; refresh() здесь НЕ делаем — он перерисовал бы
       // таблицу и стёр только что вставленные креды (черновик успевает не всегда)
       if(pxItems.length) api("/api/profiles/set_proxy",{method:"POST",body:JSON.stringify({items:pxItems})}).then(r=>{
+        const nope=new Set(r.bad||[]);
+        pxItems.forEach(x=>{ if(!nope.has(x.name)){ accPut(x.name,{proxy:x.proxy,has_proxy:true,proxy_guess:false}); fieldSaved("px","px",x.name,x.proxy); } });
         // неверные подсвечиваем в самих полях — иначе они выглядят сохранёнными
         (r.bad||[]).forEach(nm=>{ const pin=pxOf(nm); if(pin) pin.style.color="var(--bad-text)"; });
         if((r.bad||[]).length) toast("Прокси НЕ сохранён (неверный формат) у: "+r.bad.join(", "));
         // смену уже подтвердили до записи — тут только те, у кого прокси не встал на профиль
         if((r.profile_failed||[]).length) proxySaved({profile_failed:r.profile_failed, antik_down:r.antik_down});
         }).catch(err=>toast(err.message));
-      if(idItems.length) api("/api/vkid",{method:"POST",body:JSON.stringify({items:idItems})}).catch(err=>toast(err.message));
+      if(idItems.length) api("/api/vkid",{method:"POST",body:JSON.stringify({items:idItems})})
+        .then(()=>idItems.forEach(x=>{ accPut(x.name,{vk_id:x.vk_id}); fieldSaved("vkid","vk",x.name,x.vk_id); })).catch(err=>toast(err.message));
       close(); toast("Заполнено: кредов "+n+(pxItems.length?", прокси "+pxItems.length:"")
         +(idItems.length?", ID "+idItems.length:"")
         +(pxErr?". Прокси не сохранены — не удалось их проверить ("+pxErr+"), вставьте их ещё раз":"")); } });
@@ -2131,7 +2212,9 @@ function openAccountLog(name){
     accDrawerActions(a)+'</div>';
   o.onclick=e=>{ if(e.target===o) o.remove(); };
   o.querySelector("#lclose").onclick=()=>o.remove();
-  const dg=o.querySelector('[data-dgive]'); if(dg) dg.onclick=()=>{ if(!(a.login&&a.password)) return toast("Нет сохранённых кредов — впишите в строке"); o.remove(); issueItems([{name:a.name,login:a.login,password:a.password}]); };
+  const dg=o.querySelector('[data-dgive]'); if(dg) dg.onclick=()=>{ const typed=credTyped(a.name);      // вписанное в строку важнее сохранённого
+    if(typed!==null){ if(!parseCred(typed)) return toast("Впишите логин:пароль в строке"); o.remove(); return giveOne(a.name); }
+    if(!(a.login&&a.password)) return toast("Нет сохранённых кредов — впишите в строке"); o.remove(); issueItems([{name:a.name,login:a.login,password:a.password}]); };
   const dr=o.querySelector('[data-dretry]'); if(dr) dr.onclick=()=>{ o.remove(); doRetry(a.name); };
   const ds=o.querySelector('[data-dstop]'); if(ds) ds.onclick=()=>{ o.remove(); doStop(a.name); };
   const dres=o.querySelector('[data-dresume]'); if(dres) dres.onclick=async()=>{ dres.disabled=true;
@@ -2292,13 +2375,15 @@ function openCookieFor(name){
     if(f){ const r=new FileReader(); r.onload=()=>{ ta.value=r.result; }; r.readAsText(f); } };
   o.querySelector("#ckcancel").onclick=()=>o.remove();
   const save=o.querySelector("#cksave"); save.onclick=async()=>{
+    if(!ta.value.trim()){ msg.style.display="block"; msg.style.color="var(--warn-text)";      // пустое сохранение снимало куки молча
+      msg.textContent=has?"Вставьте новые куки. Чтобы убрать загруженные, нажмите «Снять куки».":"Вставьте содержимое cookies.txt."; return; }
     save.disabled=true; msg.style.display="none";
     try{ const r=await api("/api/cookies/set",{method:"POST",body:JSON.stringify({name,text:ta.value})});
       const warn=r.count&&!r.has_auth?"Загружено "+r.count+", но нет куки сессии (remixsid) — по кукам не войдёт, пойдёт на пароль. Всё равно сохранено."
         :(r.count&&r.usable===false?"Сохранено, но в профиль не пойдёт: в заявке ещё не вписан новый логин (или логина нет). Впишите новый логин и загрузите куки снова.":"");
       if(warn){ msg.style.display="block"; msg.style.color="var(--warn-text)"; msg.textContent=warn; }
       toast(r.count?("Куки загружены: "+r.count):"Куки сняты");
-      if(!warn){ o.remove(); }
+      if(warn) save.disabled=false; else o.remove();
       refresh();
     }catch(e){ msg.style.display="block"; msg.style.color="var(--bad-text)"; msg.textContent=e.message; save.disabled=false; } };
   const clr=o.querySelector("#ckclear"); if(clr) clr.onclick=async()=>{
@@ -2661,11 +2746,11 @@ async function bulkAcc(path,key,msg){ const names=[...ASEL]; try{ const r=await 
 // которые разобрать не удалось, раньше молча отбрасывались; теперь они видны, и пока
 // они есть, замена не уходит — иначе часть пачки терялась бы незаметно.
 function bulkLines(text){ const out=[]; (text||"").split(/\r?\n/).forEach((raw,i)=>{ const line=raw.trim(); if(!line) return;
-  const p=parseBulk(line)[0]; out.push(p?Object.assign({line:i+1},p):{line:i+1,raw:line,bad:true}); }); return out; }
+  const p=parseBulk(line)[0]; out.push(p&&!p.extra?Object.assign({line:i+1},p):{line:i+1,raw:line,bad:true}); }); return out; }
 function openBulkReplace(){
   const o=document.createElement("div"); o.className="over";
   o.innerHTML='<div class="modal" style="width:720px">'+
-    '<div class="pg-h"><div class="t">Заменить пачкой</div><div class="s">По строке на аккаунт: <b>имя логин:пароль</b>. Аккаунты сразу встанут в очередь на пересоздание и вход.</div></div>'+
+    '<div class="pg-h"><div class="t">Заменить пачкой</div><div class="s">По строке на аккаунт: <b>имя логин:пароль</b>, после пароля можно добавить прокси. Аккаунты сразу встанут в очередь на пересоздание и вход.</div></div>'+
     '<div class="pg-b"><div class="pg-in"><textarea class="f mono" id="bta" rows="6" placeholder="vk-79990000000 79991112222:pass" aria-label="Список: имя логин:пароль" autocomplete="off" spellcheck="false"></textarea></div>'+
       '<div class="pgt pgs" id="btbl" style="--pgc:minmax(0,1.3fr) minmax(0,1fr) minmax(0,1fr)"></div></div>'+
     '<div class="pg-w"></div>'+
@@ -2678,11 +2763,13 @@ function openBulkReplace(){
     const bad=ls.length-good.length, cnt={}; good.forEach(x=>{ cnt[x.name]=(cnt[x.name]||0)+1; });
     const fresh=x=>known.size>0&&!known.has(x.name), colonOf=x=>/:$/.test(x.password);
     const dup=Object.keys(cnt).filter(k=>cnt[k]>1).length, nw=good.filter(fresh).length, colon=good.filter(colonOf).length;
-    tbl.innerHTML=ls.length?'<div class="r h"><div>Аккаунт</div><div>Логин</div><div>Пароль</div></div>'+
+    const px=good.some(x=>x.proxy);
+    tbl.style.setProperty("--pgc","minmax(0,1.3fr) minmax(0,1fr) minmax(0,1fr)"+(px?" minmax(0,1.3fr)":""));
+    tbl.innerHTML=ls.length?'<div class="r h"><div>Аккаунт</div><div>Логин</div><div>Пароль</div>'+(px?'<div>Прокси</div>':'')+'</div>'+
       ls.map(x=>x.bad?'<div class="r"><div class="nm bad">строка '+x.line+'</div>'+cell(x.raw,"v mono bad sp")+'</div>'
-        :'<div class="r">'+cell(x.name,"nm"+((cnt[x.name]>1||fresh(x))?" w":""))+cell(x.login,"v mono")+cell(x.password,"v mono"+(colonOf(x)?" w":""))+'</div>').join(""):"";
+        :'<div class="r">'+cell(x.name,"nm"+((cnt[x.name]>1||fresh(x))?" w":""))+cell(x.login,"v mono")+cell(x.password,"v mono"+(colonOf(x)?" w":""))+(px?cell(x.proxy||"","v mono"):"")+'</div>').join(""):"";
     const notes=[];
-    if(bad) notes.push({cls:"bad",text:bad+" "+plural(bad,"строку","строки","строк")+" не разобрать — нужен вид имя логин:пароль. Исправьте или удалите."});
+    if(bad) notes.push({cls:"bad",text:bad+" "+plural(bad,"строку","строки","строк")+" не разобрать — нужен вид имя логин:пароль или имя логин:пароль прокси. Исправьте или удалите."});
     if(colon) notes.push({cls:"w",text:"У "+colon+" "+plural(colon,"пароля","паролей","паролей")+" "+PG_COLON,act:"Убрать двоеточия",fix:"colon"});
     if(dup) notes.push({cls:"w",text:dup+" "+plural(dup,"аккаунт указан","аккаунта указаны","аккаунтов указано")+" больше одного раза — оставьте по одной строке."});
     if(nw) notes.push({cls:"w",text:nw+" "+plural(nw,"имени","имён","имён")+" нет в списке аккаунтов на сайте — проверьте, не опечатка ли."});
@@ -2698,17 +2785,23 @@ function openBulkReplace(){
   o.onclick=e=>{ if(e.target===o&&!ta.value.trim()) close(); };
   o.querySelector("#bcancel").onclick=close;
   ok.onclick=async()=>{ if(busy) return;
-    const items=good.map(x=>({name:x.name,login:x.login,password:x.password})); busy=true; render();
-    try{ const r=await api("/api/replace",{method:"POST",body:JSON.stringify({items})}), np=r.need_proxy||[];
+    const items=good.map(x=>({name:x.name,login:x.login,password:x.password,proxy:x.proxy||""})); busy=true; render();
+    const pxs=good.filter(x=>x.proxy).map(x=>({name:x.name,proxy:x.proxy,shown:PXCACHE[x.name]||""}));
+    try{ if(pxs.length&&!await confirmProxySave(pxs,"Всё верно, заменить")){ busy=false; render(); return; }
+      const r=await api("/api/replace",{method:"POST",body:JSON.stringify({items})}), np=r.need_proxy||[];
       // без профиля и без прокси замену не ставят — говорим, кого именно, иначе строка терялась молча
       toast("В очередь: "+r.done.length+(r.bad.length?", пропущено: "+r.bad.length:"")+
         (np.length?" · нет профиля и прокси — не поставлены: "+np.slice(0,5).join(", ")+(np.length>5?" и ещё "+(np.length-5):""):""), np.length?10000:0);
       close(); showTaken(r.taken); refresh(); }catch(e){ toast(e.message); busy=false; render(); } };
   document.body.appendChild(o); render(); ta.focus();
 }
+// Прокси после пароля (через пробел или двоеточие) раньше терялся или уходил в пароль.
+// extra — что-то лишнее после пароля, что на прокси не похоже.
 function parseBulk(text){ const out=[]; (text||"").split(/\r?\n/).forEach(line=>{ line=line.trim(); const ci=line.indexOf(":"); if(ci<0) return;
   const before=line.slice(0,ci).trim().split(/\s+/).filter(Boolean); const after=line.slice(ci+1).trim().split(/\s+/).filter(Boolean);
-  if(before.length<2||!after.length) return; out.push({name:before.slice(0,-1).join(" "),login:before[before.length-1],password:after[0]}); }); return out; }
+  if(before.length<2||!after.length) return;
+  const name=before.slice(0,-1).join(" "), login=before[before.length-1], s=splitCredProxy(login+":"+line.slice(ci+1)), c=s&&parseCred(s.cred);
+  out.push(c?{name,login:c.login,password:c.password,proxy:s.proxy}:{name,login,password:after[0],extra:after.slice(1).join(" ")}); }); return out; }
 
 // --- ЭКРАН: Телеграм ---------------------------------------------------------
 // Каркас тот же, что у «Сотрудников»: сверху выбор (там человек, здесь группа) и
@@ -2718,7 +2811,7 @@ function parseBulk(text){ const out=[]; (text||"").split(/\r?\n/).forEach(line=>
 // загрузка и проверка.
 let TGROUP=null, TGROUPS=[], TGQ="", TGTAB="all", TGIQ="", TGITEMS=null, TGDRAWN=null, _tgScroll=0;
 const TGSEL=new Set();      // отмеченные аккаунты (id) — действие тулбара пойдёт только по ним
-let TGOWNERS=null;
+let TGOWNERS=null, TGOWNERS_REQ=null;
 // Паузы раздела (меняются в «Ещё» → «Паузы и таймауты»). Пока не загрузились — исходные.
 let TGSET=null;
 const TGSET0={check_pause_min:10,check_pause_max:30,setup_pause_min:25,setup_pause_max:40,
@@ -2739,10 +2832,12 @@ async function renderTg(){
   wireTgDrag();
   // кого можно назначить: ники ИЗ НАЗВАНИЙ ПАПОК — так человек опознаётся во всей
   // системе. По ролям список был пуст: на проде роли почти не заводят.
-  try{ TGOWNERS=(await api("/api/tg/owners")).items||[]; }catch(e){ TGOWNERS=[]; }
+  // Раздел их не ждёт: список собирается из антика, а он может отвечать долго.
+  tgLoadOwners();
   api("/api/tg/settings").then(s=>{ TGSET=s.values; }).catch(()=>{});
   await loadTgGroups();
 }
+function tgLoadOwners(){ return TGOWNERS_REQ=api("/api/tg/owners").then(r=>{ TGOWNERS=r.items||[]; }).catch(()=>{ TGOWNERS=TGOWNERS||[]; }); }
 async function loadTgGroups(){
   try{ TGROUPS=(await api("/api/tg/groups")).items||[]; }
   catch(e){ const d=document.getElementById("tgmain"); if(d) d.innerHTML='<div class="empty">'+esc(e.message)+'</div>'; return; }
@@ -3653,7 +3748,11 @@ function tgNumberModal(){
   });
 }
 // выбор сотрудника из ролей; allowNone — можно оставить группу ничьей
-function tgPickEmployee(title, allowNone){
+let TGPICKING=false;         // ждём список — второй щелчок не открывает второе окно
+async function tgPickEmployee(title, allowNone){
+  if(TGPICKING) return null;
+  if(!(TGOWNERS||[]).length){ toast("Загружаю список сотрудников…"); TGPICKING=true;
+    try{ await (TGOWNERS?tgLoadOwners():TGOWNERS_REQ||tgLoadOwners()); }finally{ TGPICKING=false; } }
   const list=(TGOWNERS||[]);
   return new Promise(resolve=>{
     const o=document.createElement("div"); o.className="over";

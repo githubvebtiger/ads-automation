@@ -517,7 +517,7 @@ def test_owners_come_from_folder_names(client, monkeypatch):
 
     Роли для этого не годятся — на проде их почти нет, и список был бы пуст."""
     monkeypatch.setattr(undetectable, "list_profiles",
-                        lambda: [{"name": "1.2.3 Иван", "folder": "Рилликс 2 пачка"}])
+                        lambda **k: [{"name": "1.2.3 Иван", "folder": "Рилликс 2 пачка"}])
     items = client.get("/api/tg/owners", headers=_hdr(999)).json()["items"]
     assert [(i["owner"], i["name"]) for i in items] == [("рилликс", "Рилликс")]
 
@@ -539,7 +539,7 @@ def test_owners_flag_nicks_nobody_is_bound_to(client, monkeypatch):
     """Ник без привязки к человеку помечается: иначе сотрудник войдёт и не увидит
     свою пачку, а по интерфейсу это выглядело бы нормально."""
     monkeypatch.setattr(undetectable, "list_profiles",
-                        lambda: [{"name": "x", "folder": "Рилликс 2"},
+                        lambda **k: [{"name": "x", "folder": "Рилликс 2"},
                                  {"name": "y", "folder": "Эссенс 3"}])
     with db.connect() as c:
         db.set_nick(c, "55", "рилликс")
@@ -705,3 +705,72 @@ def test_audit_apply_reports_what_it_could_not_write_and_skips_busy(client, monk
         assert {p: p.read_bytes() for p in before} == before
         text = audit.report(res, apply=True, names=False)
         assert "не удалось записать" in text and "идёт фоновая задача" in text
+
+
+def test_employee_without_nick_sees_no_groups(client):
+    """Пустой ник для tg_groups значил «все группы» — человек видел чужие аккаунты."""
+    gid = _group_with_client(client)
+    with db.connect() as c:
+        db.set_role(c, "77", "user")
+    assert gid and client.get("/api/tg/my", headers=_hdr(77)).json() == {"groups": []}
+
+
+def _group_with_client(client):
+    gid = client.post("/api/tg/groups", json={"number": 2, "owner": "ivan"}, headers=_hdr(999)).json()["id"]
+    r = client.post("/api/tg/upload", data={"group_id": gid}, headers=_hdr(999),
+                    files=_files("1.2.1 A.session", "1.2.1 A.json"))
+    assert r.json()["saved"] == 1
+    return gid
+
+
+def test_group_with_accounts_keeps_its_employee(client):
+    """Файлы лежат в папке сотрудника: снять его с полной группы нельзя."""
+    gid = _group_with_client(client)
+    r = client.post(f"/api/tg/groups/{gid}/assign", json={"owner": ""}, headers=_hdr(999))
+    assert r.status_code == 409
+    with db.connect() as c:
+        assert db.tg_get_group(c, gid)["owner"] == "ivan"
+
+
+def test_orphaned_group_returns_only_to_its_files(client):
+    """Группу, с которой сотрудника успели снять раньше, можно вернуть ему, а другому —
+    только после этого: файлы остались в прежней папке."""
+    gid = _group_with_client(client)
+    with db.connect() as c:
+        db.tg_assign_group(c, gid, None)
+        cid = db.tg_clients(c, gid)[0]["id"]
+    assert client.post(f"/api/tg/code/{cid}", headers=_hdr(999)).status_code == 400   # а не 500
+    other = client.post(f"/api/tg/groups/{gid}/assign", json={"owner": "petr"}, headers=_hdr(999))
+    assert other.status_code == 400 and "прежнего сотрудника" in other.json()["detail"]
+    with db.connect() as c:
+        assert not db.tg_get_group(c, gid)["owner"]
+    for owner in ("ivan", "petr"):
+        assert client.post(f"/api/tg/groups/{gid}/assign", json={"owner": owner},
+                           headers=_hdr(999)).status_code == 200
+        assert tg_store.session_file(owner, 2, "1.2.1 A", "").exists()
+
+
+def test_renamed_orphan_group_still_returns_to_its_files(client):
+    gid = _group_with_client(client)
+    with db.connect() as c:
+        db.tg_assign_group(c, gid, None)
+    assert client.post(f"/api/tg/groups/{gid}/title", json={"title": "Test"}, headers=_hdr(999)).status_code == 200
+    assert client.post(f"/api/tg/groups/{gid}/assign", json={"owner": "ivan"}, headers=_hdr(999)).status_code == 200
+    assert tg_store.session_file("ivan", 2, "1.2.1 A", "Test").exists()
+
+
+def test_orphan_group_does_not_take_a_foreign_folder(client):
+    """Пустая папка с тем же номером — не файлы группы; непустую чужую не занимаем."""
+    gid = _group_with_client(client)
+    with db.connect() as c:
+        db.tg_assign_group(c, gid, None)
+        free = db.tg_add_group(c, 7, None, "")
+    tg_store.ensure_group("petr", 2)
+    r = client.post(f"/api/tg/groups/{gid}/assign", json={"owner": "petr"}, headers=_hdr(999))
+    assert r.status_code == 400 and "прежнего сотрудника" in r.json()["detail"]
+    tg_store.ensure_group("petr", 7)                       # пустая осталась — не мешает
+    assert client.post(f"/api/tg/groups/{free}/assign", json={"owner": "petr"}, headers=_hdr(999)).status_code == 200
+    with db.connect() as c:
+        db.tg_assign_group(c, free, None)
+    (tg_store.group_dir("petr", 7) / "x.txt").write_text("x")
+    assert client.post(f"/api/tg/groups/{free}/assign", json={"owner": "petr"}, headers=_hdr(999)).status_code == 400
