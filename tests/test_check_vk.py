@@ -1,0 +1,188 @@
+"""ops/check_vk.py — проверка аккаунтов VK без входа и без изменений в панели."""
+
+from datetime import datetime, timedelta
+
+import pytest
+
+import db
+import manual_hold
+import undetectable
+from ops import check_vk as cv
+
+
+@pytest.fixture(autouse=True)
+def _tmp(monkeypatch, tmp_path):
+    monkeypatch.setenv("VK_DB_PATH", str(tmp_path / "t.db"))
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db", raising=False)
+    monkeypatch.setattr(manual_hold, "FILE", tmp_path / "hold.json")
+
+
+def _p(pid, name, group):
+    return {"id": pid, "name": name, "cloud_group": group}
+
+
+def test_pick_takes_only_wanted_folders_in_order():
+    got = cv.pick([_p("1", "10.1 Б", "[Мисти] Дарси 1"), _p("2", "2.1 А", "[Мисти]  дарси 1"),
+                   _p("3", "1.1 В", "Дарси 1 пачка"), _p("4", "1.1 Г", "[Мисти] Дарси Резерв 1"),
+                   _p("5", "1.1 Д", "[Вегас] Зевс 4"), _p("6", "1.1 Е", "")], "[Мисти] Дарси")
+    assert [p["id"] for p in got] == ["2", "1", "4"]
+
+
+@pytest.mark.parametrize("row, busy", [
+    ({"status": "logged_in"}, ""), ({"status": "vk_blocked"}, ""), ({"status": None}, ""),
+    ({"status": "retry_exhausted"}, ""), ({"status": "logged_in", "action": "replace"}, cv.REPLACING),
+    ({"held_action": "replace"}, "замена прервана"), ({"request": "requested"}, "открыта заявка"),
+    ({"status": "created"}, cv.LOGIN), ({"status": "failed"}, "ждёт повтора входа"),
+    ({"status": "error: x"}, "ждёт повтора входа")])
+def test_busy_accounts_are_skipped(row, busy):
+    """Запись находим и по имени с лишним пробелом, и по id, если профиль переименовали."""
+    with db.connect() as c:
+        db.upsert_account(c, {"name": "1.1  Иван"})
+        db.set_profile_id(c, "1.1  Иван", "P")
+        for k, v in row.items():
+            c.execute(f"UPDATE accounts SET {k}=?", (v,))
+    assert cv.busy_reason("X", "1.1 иван") == cv.busy_reason("P", "другое имя") == busy
+    assert cv.busy_reason("X", "чужой") == ""
+
+
+def test_run_resumes_and_rechecks_only_unanswered(tmp_path):
+    out = tmp_path / "c.csv"
+    answers = {"1 А": (cv.ALIVE, ""), "1 Б": (cv.UNCLEAR, "капча"), "1 В": (cv.BANNED, "до; 5\nмая")}
+    res = {}
+    cv.run([_p(n, n, "F") for n in answers], res, out, lambda p: answers[p["name"]], lambda s: None)
+    assert res == {cv.ALIVE: ["1 А"], cv.UNCLEAR: ["1 Б"], cv.BANNED: ["1 В"]}
+    now = datetime.now()
+    assert cv.checked_before(out, now - timedelta(hours=1)) == {"1 А", "1 В"}
+    assert cv.checked_before(out, now + timedelta(hours=1)) == set()
+
+
+def test_run_skips_account_taken_into_work_and_keeps_status(tmp_path):
+    with db.connect() as c:
+        db.upsert_account(c, {"name": "1.1  Иван", "action": "replace"})
+        db.upsert_account(c, {"name": "1.2 Пётр"})
+        db.set_status(c, "1.2 Пётр", "logged_in")
+    opened, res = [], {}
+    cv.run([_p("1", "1.1 иван", "F"), _p("2", "1.2 Пётр", "F")], res, tmp_path / "c.csv",
+           lambda p: opened.append(p["id"]) or (cv.BANNED, ""), lambda s: None)
+    assert opened == ["2"] and res[cv.BUSY] == ["1.1 иван"]
+    with db.connect() as c:
+        assert db.get_account(c, "1.2 Пётр")["status"] == "logged_in"
+
+
+def test_run_stops_when_antik_hangs(tmp_path):
+    tried = []
+
+    def down(p):
+        tried.append(p["id"])
+        raise undetectable.UndetectableTransportError("нет")
+    cv.run([_p(str(i), str(i), "F") for i in range(9)], {}, tmp_path / "c.csv", down, lambda s: None)
+    assert len(tried) == cv.MAX_ANTIK_FAILS
+
+
+@pytest.mark.parametrize("text", ["Profile already started", "Profile is locked"])
+def test_someone_elses_window_is_not_touched(monkeypatch, text):
+    calls = []
+
+    def get(path, **kw):
+        if path == "/list":
+            return {"data": {"P": {"name": "1.1 Иван", "status": "Available"}}}
+        calls.append(path)
+        raise undetectable.UndetectableError(text)
+    monkeypatch.setattr(undetectable, "_get", get)
+    assert cv.check(_p("P", "1.1 Иван", "F"))[0] == cv.BUSY
+    assert calls == ["/profile/start/P"]            # ни stop, ни unlock
+    assert manual_hold.held() == set()
+
+
+def test_profile_is_closed_after_a_failure(monkeypatch):
+    calls = []
+
+    def get(path, **kw):
+        calls.append(path)
+        return {"data": {"debug_port": 1}} if "start" in path else {"data": {"P": {"name": "x"}}}
+    monkeypatch.setattr(undetectable, "_get", get)
+    monkeypatch.setattr(cv, "CDP_TIMEOUT_MS", 500)
+    with pytest.raises(Exception):
+        cv.check(_p("P", "1.1 Иван", "F"))          # к браузеру не подключились
+    assert "/profile/stop/P" in calls and calls[-1] == "/profile/unlock/P"
+
+
+def test_open_or_reserved_profile_is_not_started(monkeypatch):
+    calls = []
+    status = {"v": "Started"}
+
+    def get(path, **kw):
+        calls.append(path)
+        return {"data": {"P": {"name": "1.1 Иван", "status": status["v"]}}}
+    monkeypatch.setattr(undetectable, "_get", get)
+    assert cv.check(_p("P", "1.1 Иван", "F"))[0] == cv.BUSY
+    status["v"] = "Available"
+    manual_hold.hold("1.1 Иван", 60)
+    assert cv.check(_p("P", "1.1 Иван", "F"))[0] == cv.BUSY
+    assert manual_hold.held() == {"1.1 Иван"}                  # бронь человека цела
+    assert set(calls) == {"/list"}
+
+
+def _late(monkeypatch, opens_after):
+    """Антик не ответил на запуск, а окно поднялось позже."""
+    calls, polls = [], []
+
+    def get(path, **kw):
+        if path == "/list":
+            polls.append(1)
+            up = calls and opens_after < len(polls) and "/profile/stop/P" not in calls
+            return {"data": {"P": {"name": "1.1 Иван", "status": "Started" if up else "Available"}}}
+        calls.append(path)
+        if "start" in path:
+            raise undetectable.UndetectableTransportError("timeout")
+        return {"data": {}}
+    monkeypatch.setattr(undetectable, "_get", get)
+    monkeypatch.setattr(cv.time, "sleep", lambda s: None)
+    return calls
+
+
+def test_browser_that_opens_late_is_closed(monkeypatch):
+    calls = _late(monkeypatch, opens_after=5)
+    with pytest.raises(undetectable.UndetectableTransportError):
+        cv.check(_p("P", "1.1 Иван", "F"))
+    assert calls == ["/profile/start/P", "/profile/stop/P", "/profile/unlock/P"]
+
+
+def test_window_taken_by_the_bot_is_left_alone(monkeypatch):
+    with db.connect() as c:
+        db.upsert_account(c, {"name": "1.1 Иван", "action": "replace"})
+    calls = _late(monkeypatch, opens_after=1)
+    with pytest.raises(undetectable.UndetectableTransportError):
+        cv.check(_p("P", "1.1 Иван", "F"))
+    assert calls == ["/profile/start/P"]
+
+
+def test_same_names_are_separate_profiles(tmp_path):
+    out = tmp_path / "c.csv"
+    cv.run([_p("1", "1 А", "F")], {}, out, lambda p: (cv.ALIVE, ""), lambda s: None)
+    assert cv.checked_before(out, datetime.now() - timedelta(hours=1)) == {"1"}
+
+
+def test_database_error_does_not_stop_the_run(monkeypatch, tmp_path):
+    monkeypatch.setattr(cv, "busy_reason", lambda *a: 1 / 0)
+    res = {}
+    cv.run([_p("1", "1 А", "F"), _p("2", "1 Б", "F")], res, tmp_path / "c.csv",
+           lambda p: (cv.ALIVE, ""), lambda s: None)
+    assert res == {cv.ERROR: ["1 А", "1 Б"]}
+
+
+def test_ctrl_c_stops_the_run_even_if_profile_did_not_close(monkeypatch, tmp_path):
+    opened = []
+
+    def get(path, **kw):
+        if path == "/list":
+            return {"data": {"P": {"name": "1.1 Иван", "status": "Started" if opened else "Available"}}}
+        if "start" in path:
+            opened.append(path)
+            raise KeyboardInterrupt
+        return {"data": {}}                         # stop «прошёл», а профиль всё ещё открыт
+    monkeypatch.setattr(undetectable, "_get", get)
+    with pytest.raises(KeyboardInterrupt):
+        cv.run([_p("P", "1.1 Иван", "F"), _p("Q", "1.2 Пётр", "F")], {}, tmp_path / "c.csv",
+               sleep=lambda s: None)
+    assert len(opened) == 1

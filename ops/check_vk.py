@@ -1,0 +1,329 @@
+"""Живы ли аккаунты VK в папке антика: активен / в бане / разлогинен.
+
+Открывает профиль, заходит на ленту, смотрит, куда привёл VK, и закрывает профиль.
+Логин и пароль НЕ вводит, статусы в панели НЕ меняет: итог — список на экране и файл
+data/vk_check.csv (открывается в Excel).
+
+Не трогает профили, которые сейчас открыты или залочены (с ними кто-то работает), и
+аккаунты, по которым идёт заявка, замена или вход.
+
+Запуск на сервере:
+    python ops\\check_vk.py "[Мисти] Дарси" --dry          # кого проверим, ничего не открывая
+    python ops\\check_vk.py "[Мисти] Дарси" --limit 5      # проба
+    python ops\\check_vk.py "[Мисти] Дарси"                # все папки, что начинаются так
+
+Остановить — Ctrl+C: открытый профиль закроется, следующий запуск продолжит с места
+остановки (проверенные за последние --hours часов пропускаются, по умолчанию 24).
+"""
+
+import argparse
+import csv
+import os
+import random
+import re
+import shutil
+import signal
+import sys
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import db             # noqa: E402
+import manual_hold    # noqa: E402
+import undetectable   # noqa: E402
+import vk_login       # noqa: E402
+
+OUT = ROOT / "data" / "vk_check.csv"
+FIELDS = ["проверен", "папка", "аккаунт", "итог", "подробности", "id профиля"]
+
+ALIVE, BANNED, LOGGED_OUT = "активен", "в бане", "разлогинен"
+PROXY, UNCLEAR, BUSY, ERROR = "прокси не работает", "не понял", "занят", "ошибка"
+DONE = (ALIVE, BANNED, LOGGED_OUT)          # ответ получен — повторно не проверяем
+
+# По этим статусам бот вот-вот войдёт сам (или уже входит)
+LOGIN_SOON = set(db.NEEDS_LOGIN_STATUSES) | {"requested", "fulfilled", "failed",
+                                            "flood_control", "bad_proxy"}
+MIN_FREE_GB = 5
+MAX_ANTIK_FAILS = 3                         # подряд: антик завис — дальше ждать нечего
+CDP_TIMEOUT_MS = 60_000
+LATE_START = 60                             # столько ждём окно, если антик не ответил на запуск
+REPLACING, LOGIN = "идёт замена", "ждёт входа бота"
+
+
+def busy_reason(pid: str, name: str, cid: str = "") -> str:
+    """Почему аккаунт сейчас нельзя открывать ('' — можно; нет в панели — тоже можно).
+    Ищем по id и по имени (терпимо к пробелам и регистру): профиль в антике могли
+    переименовать, а замена идёт по прежней записи."""
+    ids, want = {str(i) for i in (pid, cid) if i}, undetectable.norm_name(name)
+    why = ""
+    with db.connect() as conn:
+        rows = conn.execute("SELECT name, status, request, action, held_action, profile_id, "
+                            "cloud_id FROM accounts WHERE COALESCE(status,'')<>'deleted'").fetchall()
+    for r in map(dict, rows):
+        if not (ids & {str(r["profile_id"] or ""), str(r["cloud_id"] or "")}
+                or undetectable.norm_name(r["name"]) == want):
+            continue
+        st = (r["status"] or "").strip()
+        if (r["action"] or "").strip():
+            return REPLACING
+        if (r["held_action"] or "").strip():
+            why = why or "замена прервана"
+        elif st in db.NEEDS_LOGIN_STATUSES:
+            why = LOGIN
+        elif (r["request"] or "").strip() == "requested":
+            why = why or "открыта заявка"
+        elif st in LOGIN_SOON or st.startswith("error"):
+            why = why or "ждёт повтора входа"
+    return why
+
+
+def _nat(s: str) -> list:
+    return [int(x) if x.isdigit() else x.lower() for x in re.split(r"(\d+)", s or "")]
+
+
+def pick(profiles, folder: str) -> list[dict]:
+    """Профили папок, чьё название начинается с folder, по порядку."""
+    want = undetectable.norm_name(folder)
+    got = [p for p in profiles if isinstance(p, dict) and p.get("id")
+           and undetectable.norm_name(undetectable._folder_of(p)).startswith(want)]
+    return sorted(got, key=lambda p: (_nat(undetectable._folder_of(p)), _nat(p.get("name") or "")))
+
+
+def checked_before(path: Path, since: datetime) -> set[str]:
+    """id профилей, по которым ответ уже получен не раньше since."""
+    out = set()
+    if path.exists():
+        with path.open(encoding="utf-8-sig", newline="") as f:
+            for r in csv.DictReader(f, delimiter=";"):
+                try:
+                    at = datetime.fromisoformat(r.get(FIELDS[0]) or "")
+                except ValueError:
+                    continue
+                if at >= since and r.get("итог") in DONE:
+                    out.add(r.get("id профиля") or "")
+    return out
+
+
+def save(path: Path, row: dict) -> None:
+    """Дописываем сразу: оборвётся — сделанное не пропадёт."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    while True:
+        new = not path.exists()
+        try:
+            with path.open("a", encoding="utf-8-sig" if new else "utf-8", newline="") as f:
+                w = csv.DictWriter(f, FIELDS, delimiter=";")
+                if new:
+                    w.writeheader()
+                w.writerow(row)
+            return
+        except PermissionError:              # файл открыт в Excel
+            print(f"  ⚠ Закройте файл {path} — жду, чтобы дописать.", flush=True)
+            time.sleep(10)
+
+
+def _blocked_by_vk_id(page) -> bool:
+    """VK ID сам пишет, что страница заблокирована. Текстом судим только на его экранах:
+    на самом сайте те же слова бывают в чужих постах (см. vk_login._on_blocked_page)."""
+    if vk_login._url_parts(page)[0] not in vk_login._ID_HOSTS:
+        return False
+    text = vk_login._body_text(page).lower()
+    return any(m in text for m in vk_login.BLOCKED_MARKERS)
+
+
+def look(context, page) -> tuple[str, str]:
+    """Открываем ленту и смотрим, что ответил VK: (итог, подробности)."""
+    try:
+        vk_login._goto_home(page, vk_login.VK_FEED_URL)
+    except Exception as exc:
+        text = str(exc)
+        code = re.search(r"ERR_[A-Z_]+", text)
+        what = code.group(0) if code else exc.__class__.__name__
+        dead = any(x in what for x in ("PROXY", "TUNNEL", "SOCKS"))
+        return (PROXY if dead else UNCLEAR), "лента не открылась: " + what
+    vk_login._pause(page, 1500, 2500)
+    verdict = vk_login._settle_on_feed(page, context)
+    if verdict in ("unclear", "bounced"):
+        # Медленный прокси или переход через VK ID, который ещё не закончился: живой аккаунт
+        # доедет до ленты, а у забаненного VK ID допишет, что страница заблокирована.
+        vk_login._pause(page, 4000, 5000)
+        verdict = vk_login._settle_on_feed(page, context)
+    if verdict == "feed":
+        return ALIVE, ""
+    if verdict == "blocked" or _blocked_by_vk_id(page):
+        # текст самой страницы блокировки: там бывает, навсегда это или до какого числа
+        vk_login._pause(page, 1500, 2500)
+        return BANNED, " ".join(vk_login._body_text(page).split())[:200]
+    if verdict == "bounced":
+        return LOGGED_OUT, "VK показал форму входа"
+    if vk_login._has_captcha(page):
+        return UNCLEAR, "капча"
+    host, path = vk_login._url_parts(page)
+    return UNCLEAR, f"страница {host}{path}"
+
+
+class LeftOpen(Exception):
+    """Профиль, который мы открыли, не удалось закрыть."""
+
+
+def close(pid: str, name: str, sure: bool, cid: str = "") -> None:
+    """Закрывает профиль, который открыли мы. sure=False — ответа на запуск не дождались:
+    браузер может подняться позже, поэтому ждём его до LATE_START секунд."""
+    if bot_took(pid, name, cid):
+        return                              # бот сам гасит окно перед входом и заменой
+    try:
+        if not sure:
+            for _ in range(LATE_START // 5):
+                if undetectable.is_started(pid):
+                    break
+                time.sleep(5)
+        closed = undetectable.stop_profile_verified(pid)
+    except undetectable.UndetectableError:
+        closed = False
+    if not closed:
+        raise LeftOpen(name)
+    try:
+        undetectable.unlock_profile(pid)    # наш же замок: иначе профиль не откроют
+    except undetectable.UndetectableError:
+        print(f"  ⚠ {name}: не снялся замок — если профиль не открывается, снимите его в антике")
+
+
+def bot_took(pid: str, name: str, cid: str = "") -> bool:
+    """Пока смотрели, аккаунт встал в очередь на замену или вход: окно теперь бота."""
+    for _ in range(3):
+        try:
+            return busy_reason(pid, name, cid) in (REPLACING, LOGIN)
+        except Exception:                   # база занята — спросим ещё раз
+            time.sleep(1)
+    return False
+
+
+def check(profile: dict) -> tuple[str, str]:
+    """Открывает профиль, смотрит ленту, закрывает. Чужое окно не трогает."""
+    from playwright.sync_api import sync_playwright
+    pid, name = str(profile["id"]), profile.get("name") or ""
+    if name in manual_hold.held():
+        return BUSY, "занят вручную"
+    if str(undetectable.get_profile(pid).get("status")).lower() in ("started", "locked"):
+        return BUSY, "профиль открыт или залочен"
+    manual_hold.hold(name, 15)              # метёлка бота не закроет профиль посреди проверки
+    ours, sure = True, False                # до запроса: прервут на запуске — закроем
+    try:
+        try:
+            # не undetectable.start_profile: та к уже открытому окну подключается
+            data = undetectable._get(f"/profile/start/{pid}").get("data", {})
+            sure = True
+        except undetectable.UndetectableTransportError as exc:
+            ours = not exc.not_sent         # запрос ушёл — профиль мог и открыться
+            raise
+        except undetectable.UndetectableError as exc:
+            ours, low = False, str(exc).lower()
+            if "already started" in low or "locked" in low:
+                return BUSY, "профиль открыт или залочен"
+            raise
+        with sync_playwright() as p:
+            browser = p.chromium.connect_over_cdp(undetectable.cdp_endpoint(data),
+                                                  timeout=CDP_TIMEOUT_MS)
+            context = browser.contexts[0] if browser.contexts else browser.new_context()
+            page = context.pages[0] if context.pages else context.new_page()
+            return look(context, page)
+    finally:
+        stopping = isinstance(sys.exc_info()[1], KeyboardInterrupt)
+        # второй Ctrl+C не должен оборвать закрытие
+        old = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        try:
+            if ours:
+                close(pid, name, sure, str(profile.get("cloud_id") or ""))
+        except LeftOpen:
+            if not stopping:                # иначе сбой закрытия подменил бы Ctrl+C
+                raise
+            print(f"  ⚠ {name}: профиль не закрылся — закройте его в антике")
+        finally:
+            manual_hold.release(name)
+            signal.signal(signal.SIGINT, old)
+
+
+def run(todo, res: dict, out: Path = OUT, check_one=check, sleep=time.sleep,
+        pause: float = 4) -> None:
+    """Проверяет профили по очереди, складывая в res {итог: [имена]} (res — снаружи, чтобы
+    итог был виден и после Ctrl+C)."""
+    fails = 0
+    for i, p in enumerate(todo, 1):
+        name, folder = p.get("name") or "", undetectable._folder_of(p)
+        if shutil.disk_usage(ROOT).free < MIN_FREE_GB * 2 ** 30:
+            print(f"⛔ На диске меньше {MIN_FREE_GB} ГБ — останавливаюсь.")
+            break
+        why = ""
+        try:
+            # за часы прогона могло измениться
+            why = busy_reason(str(p["id"]), name, p.get("cloud_id") or "")
+            verdict, detail = (BUSY, why) if why else check_one(p)
+            fails = 0
+        except LeftOpen:
+            verdict, detail, fails = ERROR, "профиль не закрылся — закройте его в антике", fails + 1
+        except undetectable.UndetectableTransportError:
+            verdict, detail, fails = ERROR, "антик не ответил", fails + 1
+        except Exception as exc:
+            verdict, detail, fails = ERROR, exc.__class__.__name__, 0
+        res.setdefault(verdict, []).append(name)
+        save(out, dict(zip(FIELDS, [datetime.now().isoformat(timespec="seconds"), folder,
+                                    name, verdict, detail, p["id"]])))
+        print(f"[{i}/{len(todo)}] {folder} | {name} | {verdict}"
+              + (f" ({detail})" if detail and verdict != BANNED else ""), flush=True)
+        if fails >= MAX_ANTIK_FAILS:
+            print(f"⛔ Антик не ответил {fails} раза подряд — останавливаюсь. "
+                  "Проверьте его и запустите снова: продолжу с места остановки.")
+            break
+        if not why and i < len(todo):
+            sleep(pause * random.uniform(0.7, 1.3))
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Проверка аккаунтов VK в папках антика")
+    ap.add_argument("folder", help="начало названия папки")
+    ap.add_argument("--limit", type=int, default=0, help="сколько проверить (0 — все)")
+    ap.add_argument("--hours", type=float, default=24, help="не повторять проверенных за столько часов")
+    ap.add_argument("--dry", action="store_true", help="только показать, кого проверим")
+    a = ap.parse_args()
+    if not undetectable.norm_name(a.folder):
+        sys.exit("Укажите папку.")
+    found = pick(undetectable.list_profiles(), a.folder)
+    if not found:
+        sys.exit(f"Папок, которые начинаются с «{a.folder}», в антике не нашёл.")
+    before = checked_before(OUT, datetime.now() - timedelta(hours=a.hours))
+    todo = [p for p in found if str(p["id"]) not in before]
+    folders: dict = {}
+    for p in found:
+        folders[undetectable._folder_of(p)] = folders.get(undetectable._folder_of(p), 0) + 1
+    for f, n in folders.items():
+        print(f"{n:4}  {f}")
+    print(f"Профилей: {len(found)}, уже проверены: {len(found) - len(todo)}, осталось: {len(todo)}")
+    if a.limit > 0:
+        todo = todo[:a.limit]
+    if a.dry:
+        return
+    t0, res = time.monotonic(), {}
+    try:
+        run(todo, res)
+    except KeyboardInterrupt:
+        print("\nОстановлено. Запустите снова — продолжу с места остановки.")
+    n = sum(map(len, res.values()))
+    if n:
+        print(f"\nПроверено {n} за {(time.monotonic() - t0) / 60:.0f} мин:")
+        for k in sorted(res, key=lambda k: -len(res[k])):
+            print(f"  {k}: {len(res[k])}")
+        for k in (BANNED, LOGGED_OUT):
+            if res.get(k):
+                print(f"\n{k}:\n  " + "\n  ".join(res[k]))
+    print(f"\nПолный список: {OUT}")
+
+
+if __name__ == "__main__":
+    for _s in (sys.stdout, sys.stderr):
+        try:
+            _s.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+    main()
