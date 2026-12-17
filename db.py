@@ -1588,7 +1588,9 @@ def tg_groups(conn, owner=None) -> list[dict]:
     bad = ",".join("'%s'" % s for s in TG_CHECK_BAD)
     sql = ("SELECT g.*, (SELECT COUNT(*) FROM tg_clients c WHERE c.group_id=g.id) AS clients, "
            "(SELECT COUNT(*) FROM tg_clients c WHERE c.group_id=g.id "
-           f" AND (c.status!='ready' OR c.check_state IN ({bad}))) AS problems "
+           f" AND (c.status!='ready' OR c.check_state IN ({bad}) "
+           # спамблок — тоже проблема: писать с аккаунта нельзя (tg_info — JSON от json.dumps)
+           """ OR (c.check_state='alive' AND c.tg_info LIKE '%"spam": "limited"%'))) AS problems """
            "FROM tg_groups g")
     args: tuple = ()
     who = tg_norm_owner(owner)
@@ -1677,7 +1679,19 @@ def tg_delete_client(conn, client_id: int) -> None:
 
 def tg_set_check(conn, client_id: int, state: str, text: str = "", info: dict | None = None,
                  now: str | None = None) -> None:
-    """Запоминает итог проверки сессии. info — что вернул Telegram (без телефона)."""
+    """Запоминает итог проверки сессии. info — что вернул Telegram (без телефона).
+    Спамблок спрашивает только проверка, вход в антике знает только своя задача:
+    чего в info нет, то у аккаунта остаётся прежним; что есть (хоть None) — заменяется."""
+    if info:
+        if "spam" in info:
+            info = {**info, "spam_at": now or _now()}
+        row = conn.execute("SELECT tg_info FROM tg_clients WHERE id=?", (int(client_id),)).fetchone()
+        try:
+            old = json.loads(row[0]) if row and row[0] else {}
+        except ValueError:
+            old = {}
+        if isinstance(old, dict):
+            info = {**old, **info}
     conn.execute(
         "UPDATE tg_clients SET check_state=?, check_text=?, checked_at=?, "
         "tg_info=COALESCE(?, tg_info) WHERE id=?",
@@ -1742,6 +1756,10 @@ def tg_job_get(conn, job_id: int) -> dict | None:
         "SELECT status, COUNT(*) AS n FROM tg_job_items WHERE job_id=? GROUP BY status",
         (int(job_id),))}
     job["total"] = sum(job["counts"].values())
+    # Проверка прошла, но @SpamBot сказал «ограничен»: в полосе это не «в порядке».
+    job["spam"] = conn.execute(
+        "SELECT COUNT(*) FROM tg_job_items WHERE job_id=? AND status='ok' AND result LIKE ?",
+        (int(job_id), '%"spam": "limited"%')).fetchone()[0]
     return job
 
 

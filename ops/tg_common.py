@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -178,6 +179,50 @@ def profile(me) -> dict:
             "first_name": getattr(me, "first_name", None) or "",
             "last_name": getattr(me, "last_name", None) or "",
             "premium": bool(getattr(me, "premium", False))}
+
+
+# --- спамблок (@SpamBot) -----------------------------------------------------------
+# Отвечает на языке аккаунта, поэтому признаки — на русском и английском.
+_SPAM_FREE = ("good news", "no limits", "free as a bird", "свободен от", "хорошие новости",
+              "нет ограничений")
+_SPAM_LIMITED = ("limited", "ограничен", "restricted")
+_SPAM_UNTIL = re.compile(r"(?:released on|lifted on|until|будут автоматически сняты|сняты|до)\s+"
+                         r"([0-9][^\n]{3,40}?(?:UTC|\d{4}))", re.I)
+
+
+def parse_spam(text) -> dict:
+    """Ответ @SpamBot → {"spam": free|limited|unknown, "spam_until": дата или "",
+    "spam_text": начало ответа}. «limited» без даты — блок бессрочный."""
+    text = str(text or "").strip()
+    low = text.lower()
+    short = " ".join(text.split())[:300]
+    if any(k in low for k in _SPAM_FREE):
+        return {"spam": "free", "spam_until": "", "spam_text": short}
+    if any(k in low for k in _SPAM_LIMITED):
+        m = _SPAM_UNTIL.search(text)
+        return {"spam": "limited", "spam_until": m.group(1).strip() if m else "", "spam_text": short}
+    return {"spam": "unknown", "spam_until": "", "spam_text": short}
+
+
+SPAM_WAIT = 15.0
+
+
+async def spam_status(client, timeout: float = CONNECT_TIMEOUT, sleep=asyncio.sleep) -> dict:
+    """Спрашивает @SpamBot (/start) и разбирает ответ. Любой сбой — «unknown» с
+    причиной: проверка сессии из-за бота не должна проваливаться, сессия-то жива."""
+    try:
+        bot = await asyncio.wait_for(client.get_input_entity("SpamBot"), timeout)
+        sent = await asyncio.wait_for(client.send_message(bot, "/start"), timeout)
+        waited = 0.0
+        while waited < SPAM_WAIT:
+            await sleep(1.5)
+            waited += 1.5
+            for m in await asyncio.wait_for(client.get_messages(bot, limit=3), timeout):
+                if m.id > sent.id and not m.out and (m.message or "").strip():
+                    return parse_spam(m.message)
+        return {"spam": "unknown", "spam_until": "", "spam_text": "SpamBot не ответил"}
+    except Exception as exc:
+        return {"spam": "unknown", "spam_until": "", "spam_text": "SpamBot: " + str(explain(exc))}
 
 
 def emit(payload: dict) -> None:

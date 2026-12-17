@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Проверка одной сессии Telegram: подключиться и спросить, чей это аккаунт.
+"""Проверка одной сессии Telegram: подключиться и спросить, чей это аккаунт, и
+есть ли на нём спамблок.
 
-Ничего в аккаунте не меняет и никому не пишет: connect и один запрос «кто я». Вход — только через прокси из JSON аккаунта.
+Ничего в аккаунте не меняет. Пишет только @SpamBot (/start) — так Telegram сам
+говорит, ограничен ли аккаунт. Вход — только через прокси из JSON аккаунта.
 
     python ops\\tg_check.py --session "C:\\...\\1.2.3 Иван.session"
 
 Ответ — одна строка JSON в stdout:
 
-    {"status":"ok","state":"alive","user_id":1,"username":"ivan","first_name":"Иван",...}
+    {"status":"ok","state":"alive","user_id":1,"username":"ivan","first_name":"Иван",...,
+     "spam":"free|limited|unknown","spam_until":"…","spam_text":"…"}
     {"status":"error","state":"dead","message":"сессия отозвана — ..."}
 
 Коды причин (`state`) описаны в tg_common. Код выхода: 0 — сессия жива, 1 — нет
@@ -30,7 +33,7 @@ async def check(session_path: Path, json_path: Path | None, timeout: float) -> d
     try:
         await tg_common.connect(client, timeout)
         me = await tg_common.authorized_me(client, timeout)
-        return tg_common.profile(me)
+        return {**tg_common.profile(me), **await tg_common.spam_status(client, timeout)}
     finally:
         await tg_common.disconnect(client)
 

@@ -585,6 +585,10 @@ def _check_cli(monkeypatch, capsys, tmp_path, client, cfg=GOOD):
 
     monkeypatch.setattr(check.tg_common, "make_client", make)
     monkeypatch.setattr(check.tg_common, "self_request", lambda: "who-am-i")  # telethon тут нет
+
+    async def spam(client, timeout):
+        return {"spam": "free", "spam_until": "", "spam_text": "Good news"}
+    monkeypatch.setattr(check.tg_common, "spam_status", spam)
     monkeypatch.setattr(sys, "argv", ["tg_check.py", "--session", str(session)])
     code = check.main()
     return code, json.loads(capsys.readouterr().out.strip().splitlines()[-1]), made
@@ -595,7 +599,8 @@ def test_check_script_reports_the_owner_without_the_phone(monkeypatch, capsys, t
     code, out, made = _check_cli(monkeypatch, capsys, tmp_path, client)
     assert code == 0 and client.closed
     assert out == {"status": "ok", "state": "alive", "user_id": 7, "username": "ivan",
-                   "first_name": "Иван", "last_name": "", "premium": True}
+                   "first_name": "Иван", "last_name": "", "premium": True,
+                   "spam": "free", "spam_until": "", "spam_text": "Good news"}
     assert made["kw"] == {"receive_updates": False}
 
 

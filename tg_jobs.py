@@ -70,7 +70,8 @@ KINDS: dict[str, Kind] = {
     # Таймаут — с запасом над худшим случаем самого скрипта: три шага по 45 с
     # (подключение, авторизация, профиль), отключение 15 с и запуск интерпретатора.
     # Убить скрипт раньше значило бы записать живой сессии «нет связи».
-    "check": Kind("Проверка сессий", OPS / "tg_check.py", (10.0, 30.0), 200.0),
+    # Плюс вопрос @SpamBot: найти бота, написать, подождать ответ до 15 с.
+    "check": Kind("Проверка сессий", OPS / "tg_check.py", (10.0, 30.0), 320.0),
     # Настройка: до восьми шагов с паузой 8–15 с между ними, девять запросов
     # приватности, загрузка аватара, расчёт пароля. Обычно это две-три минуты;
     # таймаут — с большим запасом: убитый посреди смены пароля скрипт хуже долгого.
@@ -81,6 +82,11 @@ KINDS: dict[str, Kind] = {
     # скрипт аккаунт не теряет (см. tg_store.finish_swap), но вход мог уже пройти.
     "renew": Kind("Пересоздание сессий", OPS / "tg_renew.py", (40.0, 70.0), 600.0,
                   changing=True),
+    # Вход в Telegram Web в профиле антика: обычно минута-две. Худший случай: связь
+    # с Telegram 2×45 с, антик (список, создание, запуск) по 90 с, браузер — не дольше
+    # tg_antik.BROWSER_BUDGET (360 с), остановка с проверкой до ~4 мин. Скрипт, убитый
+    # по таймауту, оставил бы профиль открытым — поэтому запас.
+    "antik": Kind("Вход в антике", OPS / "tg_antik.py", (20.0, 40.0), 900.0, changing=True),
 }
 
 # Изменяющую задачу такой итог по аккаунту останавливает ЦЕЛИКОМ: Telegram просит
@@ -113,8 +119,14 @@ def _finish_check(conn, client: dict, data: dict) -> tuple[str, dict]:
     if data.get("status") == "ok":
         info = {k: data.get(k) for k in
                 ("user_id", "username", "first_name", "last_name", "premium")}
+        spam = {k: data.get(k) or "" for k in ("spam", "spam_until", "spam_text")}
+        if spam["spam"] in ("free", "limited"):
+            info.update(spam)
+        # «unknown» (бот не ответил) прежний ответ @SpamBot не затирает; прежний скрипт
+        # спамблок не спрашивал вовсе
         db.tg_set_check(conn, client["id"], "alive", "", info)
-        return "ok", {"state": "alive", **info}
+        return "ok", {"state": "alive", **info, **({"spam": spam["spam"], "spam_text": spam["spam_text"]}
+                                                    if spam["spam"] == "unknown" else {})}
     state = str(data.get("state") or "error")
     message = str(data.get("message") or CHECK_TEXT.get(state) or CHECK_TEXT["error"])
     if state == "busy":
@@ -182,7 +194,29 @@ def _finish_renew(conn, client: dict, data: dict) -> tuple[str, dict]:
     return ("ok" if data.get("status") == "ok" else "failed"), result
 
 
-FINISH = {"check": _finish_check, "setup": _finish_setup, "renew": _finish_renew}
+def _finish_antik(conn, client: dict, data: dict) -> tuple[str, dict]:
+    """Итог входа в антике. Удался — сессия жива, и у аккаунта помним, когда и в
+    каком профиле вошли. Не удался до подтверждения QR — правило как у настройки."""
+    if data.get("status") == "ok":
+        info = {k: data[k] for k in ("user_id", "username", "first_name", "last_name", "premium")
+                if k in data}                   # чего в ответе нет — остаётся прежним
+        info.update(antik_at=db._now(), antik_profile=str(data.get("profile") or ""))
+        db.tg_set_check(conn, client["id"], "alive", "", info)
+        result = {"state": "alive", "username": info.get("username") or "",
+                  "profile": info["antik_profile"], "created": bool(data.get("created")),
+                  "already": bool(data.get("already"))}
+        if data.get("note"):
+            result["note"] = str(data["note"])
+        return "ok", result
+    if data.get("stage") == "preflight":
+        return _finish_setup(conn, client, data)
+    state = str(data.get("state") or "error")
+    return "failed", {"state": state, "stage": "steps", "message": str(
+        data.get("message") or CHECK_TEXT.get(state) or CHECK_TEXT["error"])}
+
+
+FINISH = {"check": _finish_check, "setup": _finish_setup, "renew": _finish_renew,
+          "antik": _finish_antik}
 
 
 # --- секреты и файлы задач -------------------------------------------------------

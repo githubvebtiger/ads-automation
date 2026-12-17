@@ -281,7 +281,12 @@ class ProfileLockedError(UndetectableError):
     блокировку (остановкой профиля или вручную)."""
 
 
-def start_profile(profile_id: str, start_pages: str | None = None) -> dict:
+class ProfileStartedError(UndetectableError):
+    """Профиль уже открыт (вручную или другим процессом) — его браузер не наш."""
+
+
+def start_profile(profile_id: str, start_pages: str | None = None,
+                  reuse_started: bool = True) -> dict:
     """Запускает профиль и возвращает data с debug_port и websocket_link.
 
     start_pages — какие вкладки открыть при запуске (через запятую). None → берём
@@ -291,7 +296,8 @@ def start_profile(profile_id: str, start_pages: str | None = None) -> dict:
     Если профиль уже запущен (частый случай — окно открыто вручную),
     Undetectable отдаёт ошибку 'Profile already started'. В этом случае
     берём точку подключения из /list, где для запущенного профиля уже
-    лежат debug_port и websocket_link.
+    лежат debug_port и websocket_link. reuse_started=False — не брать чужой
+    открытый браузер, а ответить ProfileStartedError.
     """
     pages = START_PAGES if start_pages is None else start_pages
     params = {"start-pages": pages} if pages else None
@@ -303,6 +309,8 @@ def start_profile(profile_id: str, start_pages: str | None = None) -> dict:
             raise ProfileLockedError(str(exc)) from exc
         if "already started" not in low:
             raise
+        if not reuse_started:
+            raise ProfileStartedError(str(exc)) from exc
         data = get_profile(profile_id)
 
     if not data.get("debug_port") and not data.get("websocket_link"):

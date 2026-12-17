@@ -9,3 +9,4 @@ uvicorn[standard]>=0.29,<1
 python-multipart>=0.0.9,<1    # загрузка файлов сессий (multipart/form-data)
 telethon>=1.36,<1.45           # получение кода подтверждения Telegram (ops/get_code.py)
 python-socks[asyncio]>=2.0     # socks5-прокси для telethon
+opencv-python-headless>=4.8,<5 # чтение QR-кода Telegram Web при входе в антике (ops/tg_qr.py)
