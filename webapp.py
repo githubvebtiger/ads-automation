@@ -11,13 +11,14 @@
     uvicorn webapp:app --host 127.0.0.1 --port 8080
 """
 
+import asyncio
 import json
 import os
 import re
 import shutil
 import threading
 import time
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 
 from contextlib import asynccontextmanager, contextmanager
 
@@ -2190,7 +2191,13 @@ def api_employees_roster(u: dict = Depends(require("admin", "issuer"))):
     Раньше здесь читалась только таблица, и сотрудники, заведённые файлом, в списке
     не появлялись вовсе — а именно так они и заведены на проде."""
     with db.connect() as conn:
-        return {"items": _roster_items(conn)}
+        items = _roster_items(conn)
+        # ники — и тем, у кого роли сотрудника нет, но заявки на них есть: список на
+        # странице собирается из заявок, и без ника им писалось «ник не задан»
+        chats = {it["chat"] for it in items} | {str(r[0]) for r in conn.execute(
+            "SELECT DISTINCT requested_chat FROM accounts WHERE COALESCE(requested_chat, '') != ''")}
+        nicks = {c: n for c in chats if (n := _nick_of(conn, c))}
+        return {"items": items, "nicks": nicks}
 
 
 def _default_nick(conn, chat: str) -> str:
@@ -2633,8 +2640,21 @@ def api_tg_my(u: dict = Depends(require("admin", "issuer", "user"))):
         return {"groups": out}
 
 
+# Код и вход по номеру ждут Telegram минутами. В общем пуле сайта (40 потоков) десяток-
+# другой таких запросов останавливал бы панель у всех — у них свои потоки.
+_tg_slow = ThreadPoolExecutor(max_workers=32, thread_name_prefix="tg-slow")
+
+
+async def _in_tg_slow(fn, *args):
+    return await asyncio.get_running_loop().run_in_executor(_tg_slow, fn, *args)
+
+
 @app.post("/api/tg/code/{client_id}")
-def api_tg_code(client_id: int, u: dict = Depends(require("admin", "issuer", "user"))):
+async def api_tg_code(client_id: int, u: dict = Depends(require("admin", "issuer", "user"))):
+    return await _in_tg_slow(_tg_code, client_id, u)
+
+
+def _tg_code(client_id: int, u: dict) -> dict:
     """Код подтверждения из Telegram — вызовом ops/get_code.py.
 
     Соединение с БД закрываем ДО запуска скрипта: он идёт в сеть минуты (сроки — в настройках раздела),
@@ -2843,7 +2863,11 @@ def _tg_login_install(login, answer: dict, u: dict) -> dict:
 
 
 @app.post("/api/tg/create")
-def api_tg_create(body: TgCreateBody, u: dict = Depends(require("admin", "issuer"))):
+async def api_tg_create(body: TgCreateBody, u: dict = Depends(require("admin", "issuer"))):
+    return await _in_tg_slow(_tg_create, body, u)
+
+
+def _tg_create(body: TgCreateBody, u: dict) -> dict:
     """Начинает вход по номеру: проверяет всё, что можно проверить без Telegram, и
     только потом просит код — он одноразовый, и тратить его на опечатку незачем."""
     with db.connect() as conn:
@@ -2889,8 +2913,12 @@ def api_tg_create(body: TgCreateBody, u: dict = Depends(require("admin", "issuer
 
 
 @app.post("/api/tg/create/{token}")
-def api_tg_create_reply(token: str, body: TgCreateReply,
-                        u: dict = Depends(require("admin", "issuer"))):
+async def api_tg_create_reply(token: str, body: TgCreateReply,
+                              u: dict = Depends(require("admin", "issuer"))):
+    return await _in_tg_slow(_tg_create_reply, token, body, u)
+
+
+def _tg_create_reply(token: str, body: TgCreateReply, u: dict) -> dict:
     """Код или пароль 2FA для начатого входа. Запрос ждёт, пока скрипт войдёт в
     аккаунт и подержит новую сессию на связи, — до полуминуты."""
     if (body.code is None) == (body.password is None):

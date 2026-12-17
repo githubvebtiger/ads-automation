@@ -454,6 +454,13 @@ a.fo:hover{color:var(--ink)}
 .modal{width:560px;max-width:100%;max-height:calc(100vh - 32px);display:flex;flex-direction:column;background:var(--bg);border:1px solid var(--layer-line);border-radius:16px;overflow:hidden;box-shadow:var(--pop-sh)}
 .toast{position:fixed;bottom:26px;left:50%;transform:translateX(-50%);z-index:80;padding:9px 14px;background:var(--pri);color:var(--pri-ink);border-radius:10px;box-shadow:var(--pop-sh);font-weight:500;max-width:calc(100% - 32px);text-align:center;opacity:0;transition:opacity .18s;pointer-events:none}
 .toast.show{opacity:1}
+.busybar{position:fixed;top:0;left:0;right:0;height:2px;z-index:90;overflow:hidden}
+.busybar::after{content:"";position:absolute;inset:0;width:35%;background:var(--run);animation:busyrun 1.2s linear infinite}
+@keyframes busyrun{from{transform:translateX(-100%)}to{transform:translateX(290%)}}
+.netbar{position:fixed;bottom:26px;left:50%;transform:translateX(-50%);z-index:85;max-width:calc(100% - 32px);padding:9px 14px;border-radius:10px;background:var(--bad-bg);color:var(--bad-text);border:1px solid var(--line);box-shadow:var(--pop-sh);line-height:1.45}
+.netbar b{font-weight:500}
+.busybar[hidden],.netbar[hidden]{display:none}
+body:has(.netbar:not([hidden])) .toast{bottom:96px}
 .cf{display:flex;gap:12px;padding:20px 20px 4px}
 .cf h2{font-size:17px;line-height:24px;font-weight:600;letter-spacing:-.03em;color:var(--ink);margin-top:5px}
 .ct{width:34px;height:34px;border-radius:9px;background:var(--wash);color:var(--ink);display:grid;place-items:center;flex:none}
@@ -564,11 +571,14 @@ a.fo:hover{color:var(--ink)}
 </head>
 <body>
 <div id="root"><div class="empty">Загрузка…</div></div>
-<div class="toast" id="toast"></div>
+<div class="toast" id="toast" role="status"></div>
+<div class="busybar" id="busybar" hidden></div>
+<div class="netbar" id="netbar" role="alert" hidden></div>
 <script>
 const tg = window.Telegram && window.Telegram.WebApp;
 // значки Lucide: один набор на весь сайт, толщина линии — под соседний текст
 const I={
+ history:'<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>',
  sliders:'<line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>',
  users:'<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
  layers:'<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>',
@@ -701,10 +711,43 @@ function toast(m,ms){ const t=document.getElementById("toast"); t.textContent=m;
 function searchField(id,val,ph,wrapStyle){
   return '<label class="inp" for="'+esc(id)+'" style="'+(wrapStyle||"")+'">'+ic("search")+
     '<input id="'+esc(id)+'" value="'+esc(val)+'" placeholder="'+esc(ph)+'" aria-label="'+esc(ph)+'" autocomplete="off"></label>'; }
+// Действие идёт дольше мгновения — сверху бежит полоска, а нажатая кнопка не принимает
+// второй щелчок: раньше медленная кнопка молчала, и её жали ещё раз. Фоновые запросы
+// (опрос, черновики) полоску не показывают.
+const API_QUIET=/^\/api\/(draft|vkid|profiles\/status|tg\/code\/)/, API_BG=/^\/api\/(accounts|board|me|nick|employees_roster|login_schedule|tg\/(jobs|my|owners|settings))(\?|$)/;
+let LASTCLICK={t:0,el:null}, BUSYN=0;
+document.addEventListener("click",e=>{ LASTCLICK={t:Date.now(), el:e.target.closest?e.target.closest("button"):null}; },true);
+function busyStart(path,method){
+  const act=method!=="GET", now=Date.now()-LASTCLICK.t<300;
+  if(API_QUIET.test(path)||(!act&&(!now||API_BG.test(path)))) return ()=>{};
+  const b=act&&now&&LASTCLICK.el&&LASTCLICK.el.isConnected&&!LASTCLICK.el.disabled?LASTCLICK.el:null;
+  if(b) b.disabled=true;
+  const bar=document.getElementById("busybar"); let on=false;
+  const t=setTimeout(()=>{ on=true; BUSYN++; bar.hidden=false; },400);
+  return ()=>{ clearTimeout(t); if(b) b.disabled=false; if(on&&!--BUSYN) bar.hidden=true; }; }
+// Связь пропала или сессия закончилась — говорим об этом, пока не вернётся: раньше
+// страница молча показывала старое, а черновики не сохранялись.
+let NETBAD="", NETT=null;
+function netState(s){
+  if(s===NETBAD||!ME) return; NETBAD=s;
+  const el=document.getElementById("netbar"); clearInterval(NETT); el.hidden=!s;
+  if(!s){ (NET_FAIL.size?loadAccounts(true):Promise.resolve()).catch(()=>{}).then(()=>{ if(POLL_NOW) POLL_NOW(); }); return; }
+  const inTg=tg&&tg.initData;
+  el.innerHTML=s==="auth"
+    ?'<b>Сессия закончилась.</b> '+(inTg?"Закройте приложение и откройте его снова.":'<a class="lnk" id="netLogin" role="button" tabindex="0">Войдите через бота</a> — вписанное на этой странице останется.')
+    :'<b>Нет связи с сервером.</b> Вписанное останется на странице и сохранится, когда связь вернётся.';
+  const a=el.querySelector("#netLogin"); if(a) a.onclick=async()=>{ try{ const c=await (await fetch("/api/config")).json();
+    if(c.bot_username) window.open("https://t.me/"+encodeURIComponent(c.bot_username),"_blank","noopener"); }catch(e){} };
+  NETT=setInterval(()=>{ if(!document.hidden) api("/api/me").catch(()=>{}); },5000); }
 async function api(path,opts){ opts=opts||{};
   const h=Object.assign({"Content-Type":"application/json"}, opts.headers||{});
   if(tg&&tg.initData) h["X-Telegram-Init-Data"]=tg.initData;
-  const r=await fetch(path,Object.assign({},opts,{headers:h}));
+  const free=busyStart(path,opts.method||"GET");
+  let r; try{ r=await fetch(path,Object.assign({},opts,{headers:h})); }
+  catch(e){ if(!(e instanceof TypeError)) throw e;          // запрос сняли сами (вышло время опроса)
+    netState("off"); throw new TypeError("Нет связи с сервером — попробуйте ещё раз"); }
+  finally{ free(); }
+  netState(r.status===401?"auth":(r.status>=502?"off":""));
   if(ANT_EDIT.test(path)) antForget();
   if(!r.ok){ let d="Ошибка "+r.status; try{ d=(await r.json()).detail||d; }catch(e){} throw new Error(d); }
   return r.json(); }
@@ -804,7 +847,8 @@ async function loadAccounts(force,ms){ if(force||!CACHE.accounts){ const n=++ACC
   let r; try{ r=await api("/api/accounts",ab?{signal:ab.signal}:{}); }finally{ clearTimeout(t); }
   Object.keys(FRESH).forEach(k=>{ if(FRESH[k].at<t0) delete FRESH[k]; });
   r.items.forEach(a=>{ if(FRESH[a.name]) Object.assign(a,FRESH[a.name].f); });
-  if(n>ACC_GOT){ ACC_GOT=n; CACHE.accounts=r.items; CACHE.antikAt=r.antik_at||""; CACHE.at=Date.now(); } } ACC=CACHE.accounts; return ACC; }
+  if(n>ACC_GOT){ ACC_GOT=n; CACHE.accounts=r.items; CACHE.antikAt=r.antik_at||""; CACHE.at=Date.now();
+    if(NET_FAIL.size){ ACC=r.items; resendFailed(); } } } ACC=CACHE.accounts; return ACC; }
 // После действия обновляем только таблицу: раньше раздел собирался заново, и всё, что
 // вписали в другие строки и отметили, пропадало.
 async function refresh(){ await loadAccounts(true); if(repaint()) startPoll(); else go(); }
@@ -828,7 +872,10 @@ function stopPoll(){ POLL_GEN++; if(POLL){ clearTimeout(POLL); POLL=null; } clea
 // LASTPTR — только что нажали мышью: замени мы кнопку до отпускания, клик бы пропал.
 let LASTKEY=0, LASTPTR=0;
 ["input","keydown"].forEach(t=>document.addEventListener(t,()=>{ LASTKEY=Date.now(); },true));
-document.addEventListener("pointerdown",()=>{ LASTKEY=LASTPTR=Date.now(); },true);
+let PTRDOWN=null;           // где нажали: выделяли текст в окне и отпустили за краем — окно не закрываем
+document.addEventListener("pointerdown",e=>{ LASTKEY=LASTPTR=Date.now(); PTRDOWN=e.target; },true);
+document.addEventListener("click",e=>{ const t=e.target;
+  if(t&&t.classList&&t.classList.contains("over")&&PTRDOWN&&PTRDOWN!==t) e.stopPropagation(); },true);
 // пока перерисовываем, поле исчезает и теряет фокус — это не «вышли из поля», сохранять нечего
 let REDRAWING=false;
 window.addEventListener("blur",e=>{ if(REDRAWING) e.stopImmediatePropagation(); },true);
@@ -877,7 +924,10 @@ document.addEventListener("visibilitychange",()=>{ if(document.hidden) return;
   if(POLL_NOW) POLL_NOW();
   if(MYPOLL&&!DEMO&&USCREEN==="list"&&!busyUi()) drawMyRequests(true);
   tickLive(); });
-async function ensureRoster(){ if(ROSTER) return ROSTER; try{ ROSTER=(await api("/api/employees_roster")).items||[]; }catch(e){ ROSTER=[]; } return ROSTER; }
+let NICKS={};
+// Сбой не запоминаем — спросим снова: раньше список сотрудников пустел до перезагрузки.
+async function loadRoster(){ const r=await api("/api/employees_roster"); ROSTER=r.items||[]; NICKS=r.nicks||{}; return ROSTER; }
+async function ensureRoster(){ if(ROSTER) return ROSTER; try{ return await loadRoster(); }catch(e){ return []; } }
 function counts(rows){ return { total:rows.length, req:rows.filter(a=>a.status==="requested").length,
   prob:rows.filter(a=>a.cls==="problem").length, ok:rows.filter(a=>a.cls==="ok").length }; }
 function peopleFromAcc(){ const g={};
@@ -887,7 +937,7 @@ function peopleFromAcc(){ const g={};
 function people(){ const list=peopleFromAcc(); const have=new Set(list.map(p=>p.chat));
   (ROSTER||[]).forEach(e=>{ if(!have.has(e.chat)) list.push({chat:e.chat, name:e.name, nick:"", rows:[], c:counts([])}); });
   return list.sort((a,b)=>(b.c.req+b.c.prob)-(a.c.req+a.c.prob)||(a.name||"").localeCompare(b.name||"")); }
-function rosterNick(chat){ const e=(ROSTER||[]).find(x=>x.chat===chat); return e&&e.nick||""; }
+function rosterNick(chat){ return NICKS[chat]||""; }
 
 // --- каркас: меню слева с подписями; внизу расписание входов, тема и пользователь ---
 const NAV=[["employees","Сотрудники","users"],["accounts","Аккаунты","layers"],["tg","Телеграм","send"],["stats","Статистика","chart"],["access","Доступы","key"]];
@@ -926,6 +976,7 @@ function meLabel(){ return ME.name?ME.name:(ME.username?"@"+ME.username:"id "+ME
 function go(){
   stopPoll();
   const det=document.getElementById("detbody"); if(det&&ACC) snapshotDet(det);   // ушли из раздела — вписанное ждёт возвращения
+  const asc=document.getElementById("accscroll"); if(asc) _accScroll=asc.scrollTop;
   if(SECTION==="employees") return renderEmployees();
   if(SECTION==="accounts") return renderAccounts();
   if(SECTION==="tg") return renderTg();
@@ -941,8 +992,10 @@ async function renderEmployees(){
   const list=people();
   window._openTotal=list.reduce((a,p)=>a+p.c.req+p.c.prob,0);
   if(!PERSON||!list.some(p=>p.chat===PERSON)) PERSON=list[0]?list[0].chat:null;
-  drawEmpScreen(list); startPoll();
+  drawEmpScreen(list); startPoll(); pollIfOld();
 }
+// Раздел рисуется из загруженного раньше — сразу же сверяем с сервером, а не через 15–45 с.
+function pollIfOld(){ if(Date.now()-CACHE.at>3000&&POLL_NOW) POLL_NOW(); }
 // Выпадающая панель у кнопки (списки выбора): закрывается кликом мимо и Esc.
 function openPop(anchor, html, width){
   document.querySelectorAll(".emp-pop").forEach(m=>m.remove());
@@ -979,13 +1032,15 @@ function openEmpPicker(list, anchor){
   const draw=()=>{ const q=EMPQ.trim().toLowerCase();
     const l=q?list.filter(p=>((p.name||"")+" "+rosterNick(p.chat)).toLowerCase().includes(q)):list;
     pop.querySelector("#eplist").innerHTML=l.length?l.map(p=>{ const open=p.c.req+p.c.prob, nick=rosterNick(p.chat);
-      return '<a class="li'+(p.chat===PERSON?" on":"")+'" role="button" tabindex="0" data-emp="'+esc(p.chat)+'"><span class="t"><b>'+esc(p.name)+'</b><span>'+(nick?"@"+esc(nick):"ник не задан")+'</span></span>'+
+      return '<a class="li'+(p.chat===PERSON?" on":"")+'" role="button" tabindex="0" data-emp="'+esc(p.chat)+'"><span class="t"><b>'+esc(p.name)+'</b><span>'+(nick?"@"+esc(nick):(ROSTER?"ник не задан":""))+'</span></span>'+
         (p.c.prob?'<span class="pill bad" title="аккаунтов с проблемой">'+p.c.prob+'</span>':"")+
         (open?'<span class="pill" title="открытых замен">'+open+'</span>':"")+'</a>'; }).join("")
       :'<div class="cap">Никого не найдено</div>';
     pop.querySelectorAll("[data-emp]").forEach(e=>e.onclick=()=>{ PERSON=e.dataset.emp; ITAB="all"; IQ=""; SELTICKET=""; _detScroll=0; o.close(); drawEmpScreen(list); });
   };
   draw();
+  const had=JSON.stringify(NICKS);        // ник могли задать, а сотрудник — появиться, пока страница открыта
+  loadRoster().then(()=>{ if(pop.isConnected&&JSON.stringify(NICKS)!==had) draw(); }).catch(()=>{});
   const inp=pop.querySelector("#empq"); inp.focus(); inp.oninput=()=>{ EMPQ=inp.value; draw(); };
   inp.onkeydown=e=>{ if(e.key==="Enter"){ const f=pop.querySelector("[data-emp]"); if(f) f.click(); } };
   if(!cur) return;
@@ -1284,17 +1339,20 @@ function fullLines(rows, box){
     return cols.join("\t");
   }).join("\n");
 }
-function copyText(txt, msg){
+// «Скопировано» — только когда правда скопировали: браузер может и отказать.
+async function copyText(txt, msg){
   if(!txt) return toast("Нечего копировать");
-  try{ navigator.clipboard.writeText(txt); }catch(e){}
-  toast(msg||"Скопировано");
+  let ok=false;
+  try{ await navigator.clipboard.writeText(txt); ok=true; }
+  catch(e){ const t=document.createElement("textarea"), ae=document.activeElement; t.value=txt; t.style.cssText="position:fixed;opacity:0";
+    document.body.appendChild(t); t.select(); try{ ok=document.execCommand("copy"); }catch(_){} t.remove(); if(ae&&ae.focus) ae.focus({preventScroll:true}); }
+  toast(ok?(msg||"Скопировано"):"Браузер не дал скопировать — выделите текст и нажмите Ctrl+C", ok?0:6000);
 }
 function copyNameProxy(rows, box){
   if(!rows.length) return toast("Нечего копировать");
   const txt=nameProxyLines(rows, box);
-  try{ navigator.clipboard.writeText(txt); }catch(e){}
   const withPx=rows.filter(a=>(((box&&(box.querySelector('.px[data-name="'+cssq(a.name)+'"]')||{}).value)||a.proxy||PXCACHE[a.name]||"")+"").trim()).length;
-  toast("Скопировано строк: "+rows.length+(withPx<rows.length?(" (без прокси: "+(rows.length-withPx)+")"):""));
+  copyText(txt, "Скопировано строк: "+rows.length+(withPx<rows.length?(" (без прокси: "+(rows.length-withPx)+")"):""));
 }
 // Перерисовка (поллинг, поиск, смена вкладки) не должна терять работу оператора:
 // снимаем набранные креды/прокси и отметки, после перерисовки возвращаем на место.
@@ -1359,7 +1417,9 @@ const DRAFT_SENT={};        // что ушло последним и что по
 // логин не должен губить пароль), поэтому стёртое нарочно шлём с clear.
 async function saveDrafts(items){
   if(!items.length) return true;
-  let r; try{ r=await api("/api/draft",{method:"POST",body:JSON.stringify({items:items.map(({raw,...it})=>it)})}); }catch(e){ return false; }
+  let r; try{ r=await api("/api/draft",{method:"POST",body:JSON.stringify({items:items.map(({raw,...it})=>it)})}); }
+  catch(e){ items.forEach(it=>netFail("cr",it.name)); if(!NETBAD) toast("Черновик не сохранён: "+e.message,5000); return false; }
+  items.forEach(it=>NET_FAIL.delete("cr|"+it.name));
   const ok=new Set(r.saved||[]);
   items.forEach(it=>{ if(!ok.has(it.name)) return;            // заявку уже выдали — сервер не записал
     const was=(ACC||[]).find(a=>a.name===it.name)||{};
@@ -1367,7 +1427,28 @@ async function saveDrafts(items){
     const a=accPut(it.name,f), v=credText(f);
     if(a) credsOld(a,f.login,f.password).then(o=>accPut(it.name,{creds_old:o}));
     fieldSaved("cr","cr",it.name,v,it.raw); DRAFT_SENT[it.name]={v:it.login+(it.password?":"+it.password:""), def:v}; });
-  return true; }
+  return ok; }
+// Не дошедшее до сервера (логин:пароль, прокси, ID) шлём ещё раз, когда он снова отвечает, —
+// по свежему списку. Запоминаем, что лежало на сервере, когда правили: если за время обрыва
+// там появилось другое, чужое не затираем — говорим, и решает человек.
+const NET_FAIL=new Map();   // «поле|аккаунт» → что было на сервере
+const SRV={cr:credText, px:a=>a.proxy||"", vkid:a=>a.vk_id||""};
+function netFail(cls,nm){ const a=(ACC||[]).find(x=>x.name===nm), k=cls+"|"+nm; if(a&&!NET_FAIL.has(k)) NET_FAIL.set(k,SRV[cls](a)); }
+function resendFailed(){ const items=[], alien=[];
+  [...NET_FAIL].forEach(([k,was])=>{ const i=k.indexOf("|"), cls=k.slice(0,i), nm=k.slice(i+1), a=ACC.find(x=>x.name===nm), f=rowField(cls,nm);
+    const typed=cls==="cr"?credTyped(nm):(f?f.value:null), v=(typed||"").trim();
+    if(cls!=="cr"&&a&&!f) return;                  // строки нет на экране — дошлём, когда появится
+    NET_FAIL.delete(k);
+    if(!a||typed===null||v===SRV[cls](a)||(cls==="cr"&&a.status!=="requested")) return;
+    if(SRV[cls](a)!==was) return alien.push(nm);
+    if(cls!=="cr"){ if(f!==document.activeElement) f.dispatchEvent(new Event("blur")); return; }   // сохранит само поле
+    const c=splitDraft(v); items.push({name:nm,login:c.login,password:c.password,clear:!v,raw:v}); });
+  const al=[...new Set(alien)];                    // окном, а не подсказкой: её тут же сменило бы «Прокси сохранён»
+  if(al.length) tgInfoModal("Сверьте данные","Пока не было связи, эти аккаунты изменил кто-то другой. Ваши правки не записаны и остались в полях:<br>"+
+    al.slice(0,10).map(esc).join("<br>")+(al.length>10?"<br>и ещё "+(al.length-10):""));
+  if(items.length) saveDrafts(items).then(ok=>{ if(!ok) return;
+    const no=items.filter(it=>!ok.has(it.name)).map(it=>it.name);
+    toast(ok.size?"Черновики сохранены: "+ok.size+(no.length?" · не приняты: "+no.slice(0,4).join(", "):""):"Черновики не приняты: "+no.slice(0,4).join(", "), no.length?9000:0); }); }
 // Сохраняем только изменённое: раньше хватало щёлкнуть в поле и уйти, чтобы старое значение
 // легло поверх того, что тем временем вписал другой выдающий.
 function wireDrafts(box){ box.querySelectorAll(".draftcr").forEach(inp=>{ const nm=inp.dataset.name; let t, busy=false;
@@ -1436,6 +1517,7 @@ function openMenu(anchor, items, opt){
     m.style.left=left+"px"; m.style.top=top+"px"; m.style.visibility="visible";
   }
 }
+let ISSUING=false;
 async function issueItems(items){
   // Старые креды (логин заменяемого аккаунта) — почти всегда забытые в строке данные:
   // спрашиваем отдельно, иначе профиль войдёт обратно в тот же аккаунт.
@@ -1453,6 +1535,8 @@ async function issueItems(items){
   const ok=await confirmModal({title:"Запустить вход в VK?", okText:n>1?"Запустить вход · "+n:"Запустить вход",
     message:(n>1?"Профили (<b>"+n+"</b>) будут пересозданы и войдут в VK.":"Профиль будет пересоздан и войдёт в VK.")+" Действие запускает автоматизацию — подтвердите, чтобы не нажать случайно."});
   if(!ok) return;
+  if(ISSUING) return toast("Предыдущая выдача ещё отправляется"); ISSUING=true;
+  toast("Ставлю в очередь…",60000);
   try{ const res=await api("/api/replace",{method:"POST",body:JSON.stringify({items})});
   toast("В очередь на замену: "+res.done.length+(res.bad.length?", пропущено: "+res.bad.length:""));
   // выданное больше не правка и не отметка; остальное на экране не трогаем
@@ -1463,7 +1547,7 @@ async function issueItems(items){
   const np=(res.need_proxy)||[];
   if(np.length) setTimeout(()=>toast("Нет профиля в антике: "+np.join(", ")+" — впишите прокси в строке и повторите"), 2200);
   showTaken(res.taken);
-  refresh(); }catch(e){ toast(e.message); } }
+  refresh(); }catch(e){ toast(e.message); }finally{ ISSUING=false; } }
 // Логин уже выдан другому аккаунту — сервер такие строки не выдал. Показываем окном,
 // а не тостом: это ошибка в кредах, её надо заметить и исправить.
 function showTaken(list){ if(!list||!list.length) return;
@@ -1534,14 +1618,14 @@ function wireDetRows(box){
   box.querySelectorAll("[data-rowmore]").forEach(b=>b.onclick=()=>{ const a=(ACC||[]).find(x=>x.name===b.dataset.rowmore); if(a) empRowMenu(a, b); });
   box.querySelectorAll("[data-act]").forEach(b=>b.onclick=()=>ROWACT[b.dataset.act](b.dataset.name));
   box.querySelectorAll("[data-ck]").forEach(b=>b.onclick=()=>openCookieFor(b.dataset.ck));
-  box.querySelectorAll("[data-copy]").forEach(b=>b.onclick=()=>{ try{ navigator.clipboard.writeText(b.dataset.copy); }catch(e){} toast("Скопировано"); });
+  box.querySelectorAll("[data-copy]").forEach(b=>b.onclick=()=>copyText(b.dataset.copy));
   // «Копировать ▾» у выданного — явно выбираем, ЧТО копируем (раньше кнопка «Копир.»
   // молча брала логин:пароль, а ⧉ у имени — имя+прокси; было не угадать)
   box.querySelectorAll("[data-copymenu]").forEach(btn=>btn.onclick=()=>{
     const nm=btn.dataset.copymenu, a=(ACC||[]).find(x=>x.name===nm)||{name:nm};
     const px=((box.querySelector('.px[data-name="'+cssq(nm)+'"]')||{}).value||a.proxy||PXCACHE[nm]||"").trim();
     const put=(v,what)=>{ if(!v) return toast("Нечего копировать: "+what);
-      try{ navigator.clipboard.writeText(v); }catch(e){} toast(what+" — скопировано"); };
+      copyText(v, what+" — скопировано"); };
     openMenu(btn, [
       {label:"всё одной строкой", icon:"copy",
        onClick:()=>put(fullLines([a], box), "ID, имя, логин:пароль и прокси")},
@@ -1558,9 +1642,8 @@ function wireDetRows(box){
   box.querySelectorAll(".npcopy").forEach(b=>b.onclick=e=>{ e.stopPropagation(); const nm=b.dataset.nm;
     const a=(ACC||[]).find(x=>x.name===nm)||{name:nm};
     const line=nameProxyLines([a], box);
-    try{ navigator.clipboard.writeText(line); }catch(e){}
     const cols=line.split("\t").length;
-    toast(cols>2?"Имя + прокси + ID скопированы"
+    copyText(line, cols>2?"Имя + прокси + ID скопированы"
         :(cols>1?"Имя + прокси скопированы":"Имя скопировано (прокси нет)")); });
   box.querySelectorAll("[data-log]").forEach(b=>b.onclick=()=>openAccountLog(b.dataset.log));
   box.querySelectorAll("[data-resume]").forEach(b=>b.onclick=async()=>{ b.disabled=true;
@@ -1572,7 +1655,7 @@ function wireDetRows(box){
     const push=()=>{ const v=inp.value.trim(); if(v===inp.defaultValue.trim()||v===sent) return; sent=v;
       api("/api/vkid",{method:"POST",body:JSON.stringify({items:[{name:nm,vk_id:v}]})})
         .then(()=>{ accPut(nm,{vk_id:v}); fieldSaved("vkid","vk",nm,v); toast(v?"ID ВК сохранён":"ID ВК очищен"); })
-        .catch(err=>toast(err.message)).finally(()=>{ if(sent===v) sent=null;
+        .catch(err=>{ if(NETBAD) netFail("vkid",nm); toast(err.message); }).finally(()=>{ if(sent===v) sent=null;
           if(inp.isConnected&&inp.value.trim()!==v) push(); }); };      // исправили, пока ждали ответа
     inp.addEventListener("input",()=>{ clearTimeout(t); t=setTimeout(push,900); });
     inp.addEventListener("blur",()=>{ clearTimeout(t); push(); }); });
@@ -1602,7 +1685,7 @@ function wireDetRows(box){
         toast((r.profile_failed||[]).length?"Прокси сохранён только в панели":"Прокси сохранён");
         const c=(r.changes||[])[0]||{};
         proxySaved(r, {undo:validProxy(c.prev||"")?()=>send(c.prev,{guess:c.guess}):null}); })
-        .catch(err=>toast(err.message)).finally(()=>{ inflight=null;
+        .catch(err=>{ if(NETBAD) netFail("px",nm); toast(err.message); }).finally(()=>{ inflight=null;
           if(inp.isConnected&&inp!==document.activeElement&&tidyProxy(inp.value)!==tidyProxy(v)) push(); }); };   // исправили, пока ждали ответа
     const push=()=>{ const v=tidyProxy(inp.value); if(v&&v!==inp.value.trim()) inp.value=v;
       if(!v||v===inp.defaultValue.trim()||v===inflight||v===rejected) return; send(v); };
@@ -1695,7 +1778,8 @@ async function loadDetStatus(rows,box,attempt,gen){
 async function openFolderPicker(names){
   const targets=(Array.isArray(names)?names:[names]).filter(Boolean);
   if(!targets.length) return toast("Ничего не выбрано");
-  let raw; try{ raw=(await api("/api/folders")).folders; }catch(e){ return toast(e.message); }
+  let raw; try{ const d=await api("/api/folders"); raw=d.folders;
+    if(d.error) return toast("Антик не ответил — список папок не получен. Попробуйте ещё раз",6000); }catch(e){ return toast(e.message); }
   // ответ может быть списком имён или словарём {имя:число} — берём только имена
   let list=Array.isArray(raw)?raw.slice():Object.keys(raw||{});
   list=list.filter(f=>f&&String(f).trim());
@@ -1943,7 +2027,7 @@ function openPaste(box){
           if(inp.classList.contains("draftcr")) drafts.push({name:r.name,login:c.login,password:c.password}); }
         if(pxSet.has(r.name)){ const pin=pxOf(r.name); if(pin){ pin.value=r.proxy; pin.style.color="inherit"; } }
         if(r.vkid){ const iin=box.querySelector('.vkid[data-name="'+cssq(r.name)+'"]'); if(iin){ iin.value=r.vkid; iin.style.color="inherit"; } idItems.push({name:r.name,vk_id:r.vkid}); } });
-      saveDrafts(drafts).then(ok=>{ if(!ok) toast("Черновики не сохранились — нет связи. Данные остались в полях",6000); });
+      saveDrafts(drafts);
       // прокси уже подставлены в поля выше; refresh() здесь НЕ делаем — он перерисовал бы
       // таблицу и стёр только что вставленные креды (черновик успевает не всегда)
       if(pxItems.length) api("/api/profiles/set_proxy",{method:"POST",body:JSON.stringify({items:pxItems})}).then(r=>{
@@ -2219,7 +2303,7 @@ function openAccountLog(name){
   const ds=o.querySelector('[data-dstop]'); if(ds) ds.onclick=()=>{ o.remove(); doStop(a.name); };
   const dres=o.querySelector('[data-dresume]'); if(dres) dres.onclick=async()=>{ dres.disabled=true;
     try{ const r=await api("/api/resume",{method:"POST",body:JSON.stringify({names:[a.name]})}); toast(r.resumed.length?"Возвращён в очередь":((r.no_profile||[]).length?"Нет профиля — впишите прокси и нажмите «Заменить»":"Не удалось")); o.remove(); refresh(); }catch(e){ toast(e.message); dres.disabled=false; } };
-  const dc=o.querySelector('[data-dcopy]'); if(dc) dc.onclick=()=>{ try{ navigator.clipboard.writeText((a.login||"")+":"+(a.password||"")); }catch(e){} toast("Скопировано"); };
+  const dc=o.querySelector('[data-dcopy]'); if(dc) dc.onclick=()=>copyText((a.login||"")+":"+(a.password||""));
   document.body.appendChild(o);
   const body=o.querySelector("#logbody");
   Promise.all([
@@ -2630,7 +2714,7 @@ function accFolderOf(a){ return a.cloud_folder||a.folder||""; }
 async function renderAccounts(){
   shell('<div id="accwrap" style="position:relative;display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden"><div class="empty">Загрузка…</div></div>');
   try{ await loadAccounts(); }catch(e){ document.getElementById("accwrap").innerHTML='<div class="empty">'+esc(e.message)+'</div>'; startPoll(); return; }
-  drawAcc(); startPoll();
+  drawAcc(); startPoll(); pollIfOld();
 }
 function openAccPicker(anchor, folders, none){
   const opts=[{key:"",name:"Все аккаунты",sub:"общий список",rows:ACC}]
@@ -2699,7 +2783,7 @@ function drawAcc(){
     '<button id="aClear" aria-label="Снять отметки" title="Снять отметки">'+ic("x")+'</button></div>':"";
   wrap.innerHTML=head+'<div class="tbl" id="accscroll"'+(ASEL.size?' style="padding-bottom:76px"':'')+'>'+content+'</div>'+foot+bulk;
   wrap.querySelector("#accscroll").scrollTop=_accScroll;
-  const qi=wrap.querySelector("#accq"); qi.oninput=()=>{ ACCQ=qi.value; ACCPAGE=0; drawAcc(); };
+  const qi=wrap.querySelector("#accq"); qi.oninput=()=>{ ACCQ=qi.value; ACCPAGE=0; wrap.querySelector("#accscroll").scrollTop=0; drawAcc(); };
   const turn=d=>{ ACCPAGE+=d; _accScroll=0; wrap.querySelector("#accscroll").scrollTop=0; drawAcc(); };
   const pv=wrap.querySelector("#accPrev"), nx=wrap.querySelector("#accNext"), sz=wrap.querySelector("#accSize");
   if(pv) pv.onclick=()=>turn(-1);
@@ -2740,7 +2824,13 @@ function drawAcc(){
     {label:"Папка по пачке", icon:"folder", title:"Подобрать папку по пачке — где лежат аккаунты с той же средней цифрой", onClick:folderPack},
     {label:"Прокси из пачки", icon:"globe", title:"Взять прокси у соседа по папке (та же вторая цифра)", onClick:proxyPack} ]));
 }
-async function bulkAcc(path,key,msg){ const names=[...ASEL]; try{ const r=await api(path,{method:"POST",body:JSON.stringify({names})}); toast((r[key]||[]).length?msg:"Нет подходящих"); ASEL.clear(); refresh(); }catch(e){ toast(e.message); } }
+async function bulkAcc(path,key,msg){ const names=[...ASEL];
+  try{ const r=await api(path,{method:"POST",body:JSON.stringify({names})}), k=(r[key]||[]).length, n=names.length;
+    const np=r.no_profile||[], bad=r.bad||[], lst=a=>a.slice(0,4).join(", ")+(a.length>4?" и ещё "+(a.length-4):"");
+    const why=(np.length?" · нет профиля в антике: "+lst(np):"")+(bad.length?" · не удалось: "+lst(bad):"");
+    const rest=n-k-np.length-bad.length;
+    toast((k?msg+": "+k+(k<n?" из "+n:""):"Ничего не сделано")+why+(rest>0?" · не подошли по статусу: "+rest:""), k<n?9000:0);
+    ASEL.clear(); refresh(); }catch(e){ toast(e.message); } }
 // «Заменить пачкой»: аккаунты заранее не выбраны — имя стоит в самой строке, поэтому
 // список вставляют одним полем, а таблица под ним показывает, как он понят. Строки,
 // которые разобрать не удалось, раньше молча отбрасывались; теперь они видны, и пока
@@ -2898,11 +2988,11 @@ function openTgPicker(anchor){
 // экран обновляется каждые несколько секунд и дёргаться под рукой не должен.
 async function drawTgDetail(){
   const main=document.getElementById("tgmain"); if(!main) return;
-  const g=TGROUPS.find(x=>x.id===TGROUP);
+  const g=TGROUPS.find(x=>x.id===TGROUP);          // вернёт true, если список на экране свежий
   if(!g){ TGITEMS=null; TGDRAWN=null;
     main.innerHTML=tgHead(null,"")+'<div class="tbl"><div class="empty"><b>Групп пока нет</b><span>Группа — это пачка аккаунтов одного сотрудника.</span>'+
       '<button class="b2" id="tgAdd0">'+ic("plus")+'Создать группу</button></div></div>';
-    wireTgTop(null); main.querySelector("#tgAdd0").onclick=tgCreate; return; }
+    wireTgTop(null); main.querySelector("#tgAdd0").onclick=tgCreate; return true; }
   const fresh=TGDRAWN!==g.id;
   if(fresh){ main.innerHTML=tgHead(g,"")+'<div class="tbl"><div class="empty">Загрузка…</div></div>'; wireTgTop(g); }
   let items;
@@ -2913,6 +3003,7 @@ async function drawTgDetail(){
   const can=new Set(items.filter(tgCheckable).map(c=>c.id));
   [...TGSEL].forEach(id=>{ if(!can.has(id)) TGSEL.delete(id); });
   drawTgBody();
+  return true;
 }
 const TGTABS=[["all","Все статусы"],["problem","Проблемы"],["fresh","Не проверены"],["alive","Живые"]];
 // Отрисовка из уже загруженного списка: фильтр, поиск и отметки меняются без сети.
@@ -2982,6 +3073,7 @@ function drawTgBody(){
     {label:g.title?"Переименовать":"Дать название", icon:"edit", onClick:()=>tgRename(g)},
     {label:g.owner?"Сменить сотрудника":"Назначить сотрудника", icon:"swap", onClick:()=>tgAssign(g)},
     {sep:true},
+    {label:"Задачи", icon:"history", title:"Итоги прошлых задач и очередь", onClick:tgJobsModal},
     {label:"Паузы и таймауты", icon:"timer", title:"Паузы между аккаунтами, таймаут связи, сроки кода входа — для всех групп", onClick:()=>tgPauseModal()},
     {label:"Список устройств", icon:"monitor", title:"Устройства и версии для новых сессий — для всех групп", onClick:()=>tgDevicesModal()},
     {sep:true},
@@ -3035,31 +3127,39 @@ function tgClientRow(c){
 // Сайт только ставит задачу и перечитывает её ход: проверка двадцати аккаунтов идёт
 // минут десять (между аккаунтами пауза, как в исходной программе), и исполняет её
 // сервер. Страницу можно закрыть — задача дойдёт до конца, итог останется у аккаунтов.
-let TGJOB=null, TGJOBT=null, TGJOBGEN=0, TGJOBSIG="", TGCLSIG="", CODEWAIT=0;
+let TGJOB=null, TGJOBS=[], TGJOBT=null, TGJOBGEN=0, TGJOBSIG="", TGCLSIG="";
 function tgJobActive(j){ return !!j&&(j.status==="queued"||j.status==="running"); }
+// Завершённую полосу показываем и после перезагрузки страницы — полсуток или пока не
+// скроют (скрытое помним в браузере): итог раньше пропадал вместе с ней.
+function tgJobHidden(){ try{ return +localStorage.getItem("tgJobHidden")||0; }catch(e){ return 0; } }
+function tgJobState(j){ return tgJobActive(j)?(j.status==="queued"?"ждёт очереди":(j.cancelling?"останавливается после текущего аккаунта":"идёт")):
+  ({done:"завершена",cancelled:"отменена",interrupted:"прервана перезапуском сайта",halted:"остановлена — нужна ваша проверка"}[j.status]||j.status); }
+function tgJobParts(j){ const c=j.counts||{}; return [c.ok?"в порядке "+c.ok:"", c.failed?"с проблемой "+c.failed:"", c.skipped?"пропущено "+c.skipped:""].filter(Boolean).join(" · "); }
+function tgJobDot(j){ return tgJobActive(j)?"run":(j.status==="done"?"ok":(j.status==="halted"?"bad":"")); }
+function tgJobQueued(){ return TGJOBS.filter(j=>tgJobActive(j)&&!(TGJOB&&j.id===TGJOB.id)).length; }
+async function tgJobCancel(id){
+  try{ await api("/api/tg/jobs/"+id+"/cancel",{method:"POST"}); }catch(e){ toast(e.message); }
+  TGJOBSIG=""; TGCLSIG=""; return tgJobWatch(); }      // полосу рисуем заново и после отказа: ссылка снова живая
 // Полоса задачи — плоская строка под тулбаром (как строка «причина замены» у заявок),
 // ход задачи — тонкая линия по её нижней кромке.
 function tgJobBar(){
   const j=TGJOB; if(!j) return "";
   const c=j.counts||{}, done=(c.ok||0)+(c.failed||0)+(c.skipped||0), act=tgJobActive(j);
-  const state=act?(j.status==="queued"?"ждёт очереди":(j.cancelling?"останавливается после текущего аккаунта":"идёт")):
-    ({done:"завершена",cancelled:"отменена",interrupted:"прервана перезапуском сайта",halted:"остановлена — нужна ваша проверка"}[j.status]||j.status);
+  const state=tgJobState(j), parts=tgJobParts(j), more=tgJobQueued();
   const pct=j.total?Math.round(done*100/j.total):0;
-  const parts=[c.ok?"в порядке "+c.ok:"", c.failed?"с проблемой "+c.failed:"", c.skipped?"пропущено "+c.skipped:""].filter(Boolean).join(" · ");
   const lk=(id,t,cls)=>'<a class="lnk'+(cls||"")+'" role="button" tabindex="0" id="'+id+'">'+t+'</a>';
-  return '<div class="strip"><i class="d '+(act?"run":(j.status==="done"?"ok":(j.status==="halted"?"bad":"")))+'"></i><b>'+esc(j.title)+'</b>'+
+  return '<div class="strip"><i class="d '+tgJobDot(j)+'"></i><b>'+esc(j.title)+'</b>'+
     '<span class="mu">'+state+' · '+done+' из '+j.total+(parts?" · "+parts:"")+'</span>'+
-    lk("tgJobMore","подробнее"," r")+(act?(j.cancelling?"":lk("tgJobStop","отменить")):lk("tgJobHide","скрыть"))+
+    (more?lk("tgJobAll","ещё в очереди: "+more," r"):"")+lk("tgJobMore","подробнее",more?"":" r")+(act?(j.cancelling?"":lk("tgJobStop","отменить")):lk("tgJobHide","скрыть"))+
     '<span class="prog" style="width:'+pct+'%"></span></div>';
 }
 function wireTgJobBar(){
   const bar=document.getElementById("tgjobbar"); if(!bar||!TGJOB) return;
   const id=TGJOB.id, on=(sel,fn)=>{ const b=bar.querySelector(sel); if(b) b.onclick=fn; };
   on("#tgJobMore",()=>tgJobModal(id));
-  on("#tgJobHide",()=>{ TGJOB=null; TGJOBSIG=""; bar.innerHTML=""; });
-  on("#tgJobStop",async ev=>{ ev.currentTarget.style.pointerEvents="none";
-    try{ await api("/api/tg/jobs/"+id+"/cancel",{method:"POST"}); }catch(e){ toast(e.message); }
-    tgJobWatch(); });
+  on("#tgJobAll",tgJobsModal);
+  on("#tgJobHide",()=>{ try{ localStorage.setItem("tgJobHidden",String(id)); }catch(e){} TGJOB=null; TGJOBSIG=""; bar.innerHTML=""; });
+  on("#tgJobStop",ev=>{ ev.currentTarget.style.pointerEvents="none"; tgJobCancel(id); });
 }
 // Цикл опроса один. Новый запуск (нажали «Проверить», «Отменить», загрузили файлы)
 // меняет номер поколения, и опрос, который в этот момент ждал ответа сервера, по
@@ -3072,11 +3172,14 @@ async function tgJobTick(gen){
   try{ d=await api("/api/tg/jobs"); }
   catch(e){ return again(8000); }
   if(gen!==TGJOBGEN) return;
-  const items=d.items||[];
+  const items=TGJOBS=d.items||[];
   const act=items.find(j=>j.status==="running")||items.slice().reverse().find(j=>j.status==="queued");
   if(act) TGJOB=act;                                     // идущая важнее показанной раньше
-  else if(TGJOB) TGJOB=items.find(j=>j.id===TGJOB.id)||null;
-  const sig=TGJOB?[TGJOB.id,TGJOB.status,TGJOB.cancelling,JSON.stringify(TGJOB.counts)].join(":"):"";
+  else{
+    if(TGJOB) TGJOB=items.find(j=>j.id===TGJOB.id)||null;
+    const at=j=>String(j.finished_at||""), l=items.slice().sort((a,b)=>at(b).localeCompare(at(a)))[0];   // закончилась последней
+    if(l&&l.id!==tgJobHidden()&&Date.now()-Date.parse(l.finished_at)<12*3600e3&&(!TGJOB||at(l)>at(TGJOB))) TGJOB=l; }
+  const sig=TGJOB?[TGJOB.id,TGJOB.status,TGJOB.cancelling,JSON.stringify(TGJOB.counts),tgJobQueued()].join(":"):"";
   if(sig!==TGJOBSIG){
     TGJOBSIG=sig;
     const bar=document.getElementById("tgjobbar");
@@ -3084,8 +3187,9 @@ async function tgJobTick(gen){
   }
   // Список аккаунтов перечитываем, когда у задачи что-то сдвинулось — но не под
   // открытым окном или меню: они привязаны к строкам, которые перерисовка заменит.
-  if(sig!==TGCLSIG&&!CODEWAIT&&!document.querySelector(".over,.menu-pop,.emp-pop")){ TGCLSIG=sig; drawTgDetail(); }
-  if(d.active||sig!==TGCLSIG) again(3000);
+  // Не перечитался (сбой) — TGCLSIG прежний, повторим: иначе итог задачи не появлялся бы.
+  if(sig!==TGCLSIG&&!document.querySelector(".over,.menu-pop,.emp-pop")&&await drawTgDetail()&&gen===TGJOBGEN) TGCLSIG=sig;
+  again(d.active||sig!==TGCLSIG?3000:30000);           // в покое — редко: задачу мог поставить другой выдающий
 }
 async function tgCheck(body, btn){
   if(btn) btn.disabled=true;
@@ -3130,6 +3234,39 @@ async function tgRenewMany(ids){
     toast(m,4000);
     TGSEL.clear(); TGCLSIG=""; await tgJobWatch();
   }catch(e){ toast(e.message); }
+}
+// Последние задачи: итоги прошлых и отмена тех, что ждут очереди.
+function tgJobsModal(){
+  const o=document.createElement("div"); o.className="over";
+  o.innerHTML='<div class="modal" style="width:560px"><div class="pg-h"><div class="t">Задачи</div><div class="s">Последние 20. Идут по одной, для всех групп.</div></div>'+
+    '<div id="tgjl" style="overflow-y:auto;min-height:0;padding:0 22px"><div class="empty">Загрузка…</div></div>'+
+    '<div class="pg-f"><button class="btn" id="tgjx">Закрыть</button></div></div>';
+  const list=o.querySelector("#tgjl"); let t=null, drawn="";
+  const close=()=>{ clearTimeout(t); document.removeEventListener("keydown",onKey); o.remove(); };
+  const onKey=e=>{ if(e.key==="Escape"&&!o.nextElementSibling) close(); };      // поверх открыто «подробнее» — закроется оно
+  const load=async()=>{ clearTimeout(t);
+    let d; try{ d=await api("/api/tg/jobs"); }catch(e){ drawn=""; list.innerHTML='<div class="empty">'+esc(e.message)+'</div>'; if(o.isConnected) t=setTimeout(load,5000); return; }
+    if(!o.isConnected) return;
+    const jobs=d.items||[];
+    const html=jobs.length?jobs.map(j=>{ const p=tgJobParts(j), act=tgJobActive(j);
+      return '<div style="display:flex;align-items:flex-start;gap:10px;padding:10px 0;border-top:1px solid var(--line2)"><i class="d '+tgJobDot(j)+'" style="margin-top:7px"></i>'+
+        '<div style="flex:1;min-width:0"><div style="font-weight:500;color:var(--text)">'+esc(j.title)+' №'+j.id+' <span class="mu" style="font-weight:400">· '+agoHtml(j.created_at,"text","")+'</span></div>'+
+          '<div style="font-size:13px;color:var(--muted)">'+tgJobState(j)+' · '+j.total+' '+plural(j.total,"аккаунт","аккаунта","аккаунтов")+(p?" · "+p:"")+'</div></div>'+
+        (act&&!j.cancelling?'<button class="b2 sm" data-jstop="'+j.id+'">Отменить</button>':"")+
+        '<button class="b2 sm" data-jmore="'+j.id+'">Подробнее</button></div>'; }).join("")
+      :'<div class="empty"><b>Задач пока не было</b></div>';
+    if(html!==drawn&&Date.now()-LASTPTR<500){ t=setTimeout(load,600); return; }       // кнопку могут как раз нажимать
+    if(d.active) t=setTimeout(load,3000);
+    if(html===drawn) return; drawn=html;
+    const ae=document.activeElement, fk=list.contains(ae)&&["jstop","jmore"].find(k=>ae.dataset[k]), fv=fk&&ae.dataset[fk];
+    list.innerHTML=html;
+    const fb=fk&&list.querySelector("[data-"+fk+'="'+fv+'"]'); if(fb) fb.focus({preventScroll:true});
+    list.querySelectorAll("[data-jmore]").forEach(b=>b.onclick=()=>tgJobModal(+b.dataset.jmore));
+    list.querySelectorAll("[data-jstop]").forEach(b=>b.onclick=async()=>{ clearTimeout(t); b.disabled=true; await tgJobCancel(+b.dataset.jstop); drawn=""; load(); }); };
+  o.onclick=e=>{ if(e.target===o) close(); };
+  o.querySelector("#tgjx").onclick=close;
+  document.addEventListener("keydown",onKey);
+  document.body.appendChild(o); load();
 }
 async function tgJobModal(id){
   let d;
@@ -3407,9 +3544,16 @@ function tgSessionModal(g){
     '<div id="tgnbody" style="padding:6px 22px 18px;overflow-y:auto"></div>'+
     '<div id="tgnfoot" style="padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:10px"></div></div>';
   const body=o.querySelector("#tgnbody"), foot=o.querySelector("#tgnfoot");
+  // Начатый вход помним до его конца: страницу перезагрузили посреди него — он держал бы
+  // номер и наименование минут пять, поэтому перед новым сначала отменяем прежний.
+  const keep=t=>{ token=t; try{ t?sessionStorage.setItem("tgLogin",t):sessionStorage.removeItem("tgLogin"); }catch(e){} };
+  const dropOld=async()=>{ let t=null; try{ t=sessionStorage.getItem("tgLogin"); }catch(e){} if(!t) return;
+    try{ await api("/api/tg/create/"+t,{method:"DELETE"}); }
+    catch(e){ if(e instanceof TypeError||/выполняется/.test(e.message)) throw e; }      // ещё держит номер — не забываем о нём
+    keep(null); };
   const drop=()=>{ document.removeEventListener("keydown",onKey); o.remove(); };
   const close=()=>{ if(busy) return;
-    if(token){ const t=token; token=null; api("/api/tg/create/"+t,{method:"DELETE"}).catch(()=>{}); }
+    if(token){ const t=token; keep(null); api("/api/tg/create/"+t,{method:"DELETE"}).catch(()=>{}); }
     drop(); };
   const onKey=e=>{ if(e.key==="Escape") return close();
     if(e.key==="Enter"&&!busy&&(document.activeElement||{}).tagName==="INPUT"){ const b=foot.querySelector(".pri"); if(b) b.click(); } };
@@ -3448,8 +3592,9 @@ function tgSessionModal(g){
     const p=problem(); if(p) return form(p);
     wait("Подключаемся к Telegram через прокси и просим код…");
     try{
+      await dropOld();
       const d=await api("/api/tg/create",{method:"POST",body:JSON.stringify({group_id:g.id,name:st.name.trim(),phone:st.phone,proxy:st.proxy.trim(),password:st.pass||null})});
-      busy=false; token=d.token; st.pass=""; ask(d);
+      busy=false; keep(d.token); st.pass=""; ask(d);
     }catch(e){ busy=false; form(e instanceof TypeError?"Нет связи с сайтом — запрос не дошёл.":e.message); }
   };
   const ask=d=>{ step=d.step;
@@ -3474,13 +3619,13 @@ function tgSessionModal(g){
       const d=await api("/api/tg/create/"+token,{method:"POST",body:JSON.stringify(code?{code:v}:{password:v})});
       busy=false;
       if(d.step!=="done") return ask(d);
-      token=null; drop();
+      keep(null); drop();
       toast(d.status==="ready"?"Сессия создана: "+d.name:"Сессия создана, но файлы не в порядке: "+(d.error||""),5000);
       TGCLSIG=""; drawTgDetail();
     }catch(e){
       // Ошибка сервера значит, что вход закончен (её текст говорит чем). Обрыв связи
       // этого не значит: вход мог и завершиться — отменять его вслепую нельзя.
-      busy=false; token=null;
+      busy=false; keep(null);
       fail(e instanceof TypeError?"Связь с сайтом прервалась, ответ не получен. Обновите страницу: если вход успел завершиться, аккаунт уже в группе.":e.message);
     }
   };
@@ -3501,8 +3646,9 @@ async function tgCreate(){
   if(!(n>0)) return toast("Номер должен быть числом больше нуля");
   const owner=await tgPickEmployee("Кому эта группа?", true);
   if(owner===null) return;
-  try{ await api("/api/tg/groups",{method:"POST",
-    body:JSON.stringify({number:n, owner:owner, title:got.title})}); }
+  try{ const r=await api("/api/tg/groups",{method:"POST",
+      body:JSON.stringify({number:n, owner:owner, title:got.title})});
+    TGROUP=r.id; tgResetView(); }
   catch(e){ return toast(e.message); }
   toast("Группа "+n+" создана");
   await loadTgGroups();
@@ -3669,8 +3815,11 @@ async function tgDeleteClient(id, name){
 // за минуты ожидания таблица успевает перерисоваться, и кнопка с отсчётом
 // иначе превращалась бы обратно в «Код», будто ничего не происходит.
 const TGWAIT=new Map();     // id аккаунта → когда начали ждать код
-function tgPaintWaits(){ TGWAIT.forEach((t0,id)=>{ const b=document.querySelector('[data-tgcode="'+id+'"]');
+const tgCodeBtn=id=>document.querySelector('[data-tgcode="'+id+'"],[data-mycode="'+id+'"]');
+function tgPaintWaits(){ TGWAIT.forEach((t0,id)=>{ const b=tgCodeBtn(id);
   if(b){ b.disabled=true; b.textContent="ждём "+Math.round((Date.now()-t0)/1000)+" с"; } }); }
+// Запрос кода идёт минуты (сроки — в настройках раздела): скрипт ждёт, пока Telegram
+// пришлёт свежий. Поэтому кнопка заблокирована и показывает отсчёт.
 async function tgAskCode(id){
   if(TGWAIT.has(id)) return;
   TGWAIT.set(id, Date.now()); tgPaintWaits();
@@ -3678,26 +3827,7 @@ async function tgAskCode(id){
   try{ const d=await api("/api/tg/code/"+id,{method:"POST"}); codeModal(d.code); }
   catch(e){ tgInfoModal("Код не пришёл", '<div>'+esc(e.message)+'</div>'); }
   finally{ clearInterval(t); TGWAIT.delete(id);
-    const b=document.querySelector('[data-tgcode="'+id+'"]'); if(b){ b.disabled=false; b.textContent="Код"; } }
-}
-// Запрос кода идёт минуты (сроки — в настройках раздела): скрипт ждёт, пока Telegram пришлёт свежий.
-// Поэтому кнопка блокируется и показывает отсчёт — иначе человек решит, что
-// интерфейс завис, и начнёт жать повторно.
-async function askCode(id, btn){
-  const back=btn?btn.textContent:"";
-  let sec=0, t=null;
-  if(btn){ btn.disabled=true; btn.textContent="Ждём код… 0 с";
-    t=setInterval(()=>{ sec++; btn.textContent="Ждём код… "+sec+" с"; }, 1000); }
-  CODEWAIT++;
-  try{
-    const d=await api("/api/tg/code/"+id,{method:"POST"});
-    codeModal(d.code);
-  }catch(e){
-    tgInfoModal("Код не пришёл", '<div>'+esc(e.message)+'</div>');
-  }finally{
-    CODEWAIT--;
-    if(btn){ clearInterval(t); btn.disabled=false; btn.textContent=back; }
-  }
+    const b=tgCodeBtn(id); if(b){ b.disabled=false; b.textContent=b.dataset.mycode?"Запросить код":"Код"; } }
 }
 // Код показываем крупно и моноширинным: его переписывают глазами в чужое окно.
 function codeModal(code){
@@ -3837,7 +3967,7 @@ async function renderAccess(){
       '<div class="hint">Главные админы (защищены): '+owners+'</div></div>'+
     '<div class="panel"><h2>Кому выдан доступ</h2>'+people+'</div></div>';
   const setRole=async(subject,role,btn)=>{ if(btn) btn.disabled=true;
-    try{ const r=await api("/api/roles/set",{method:"POST",body:JSON.stringify({subject,role})}); toast(r.protected&&r.protected.length?"Защищён":(r.applied.join("; ")||"Без изменений")); renderAccess(); }
+    try{ const r=await api("/api/roles/set",{method:"POST",body:JSON.stringify({subject,role})}); toast(r.protected&&r.protected.length?"Защищён":(r.applied.join("; ")||"Без изменений")); ROSTER=null; renderAccess(); }
     catch(e){ toast(e.message); if(btn) btn.disabled=false; } };
   b.querySelector("#accessAdd").onclick=ev=>{ const subject=b.querySelector("#accInput").value.trim(); if(!subject) return toast("Впишите @username или chat_id");
     setRole(subject, b.querySelector("#accRole").value, ev.currentTarget); };
@@ -3845,7 +3975,7 @@ async function renderAccess(){
   b.querySelectorAll("[data-role]").forEach(x=>x.onclick=()=>openMenu(x, ROLE_OPTS.map(r=>({label:r[1], on:x.dataset.cur===r[0],
     onClick:()=>{ if(x.dataset.cur!==r[0]) setRole(x.dataset.role, r[0], x); }})), {width:190}));
   b.querySelectorAll("[data-rm]").forEach(x=>x.onclick=async()=>{ if(!await confirmModal({danger:true,icon:"lock",title:"Убрать доступ?",okText:"Убрать доступ",message:"Доступ у <b>"+esc(x.dataset.rm)+"</b> будет снят."})) return; x.disabled=true;
-    try{ const r=await api("/api/roles/remove",{method:"POST",body:JSON.stringify({subject:x.dataset.rm})}); if(r.protected&&r.protected.length){ toast("Защищён"); x.disabled=false; } else { toast("Доступ убран"); renderAccess(); } }catch(e){ toast(e.message); x.disabled=false; } });
+    try{ const r=await api("/api/roles/remove",{method:"POST",body:JSON.stringify({subject:x.dataset.rm})}); if(r.protected&&r.protected.length){ toast("Защищён"); x.disabled=false; } else { toast("Доступ убран"); ROSTER=null; renderAccess(); } }catch(e){ toast(e.message); x.disabled=false; } });
 }
 
 // --- вход / роли -------------------------------------------------------------
@@ -3968,6 +4098,12 @@ async function drawMyTg(){
   if(DEMO){ d=DEMO_TG; }
   else { try{ d=await api("/api/tg/my"); }
     catch(e){ box.innerHTML='<div class="empty">'+esc(e.message)+'</div>'; return; } }
+  renderMyTg(d);
+}
+// Поиск рисует уже загруженное: раньше каждая буква ждала сервер, и набранное тем
+// временем переставлялось («1.4.1» превращалось в «1.1.4»).
+function renderMyTg(d){
+  const box=document.getElementById("mytg"); if(!box) return;
   const groups=d.groups||[];
   const total=groups.reduce((a,g)=>a+(g.items||[]).length,0);
   if(!total){ box.innerHTML='<div class="empty"><b>Телеграм-аккаунтов за вами пока нет</b></div>'; return; }
@@ -3981,9 +4117,10 @@ async function drawMyTg(){
         '<div class="tk-b">'+items.map(myTgRow).join("")+'</div></section>';
     }).join("")||'<div class="empty"><b>Ничего не найдено</b></div>');
   const inp=box.querySelector("#mytgq");
-  if(inp) inp.oninput=()=>{ MYTGQ=inp.value; const c=inp.selectionStart; drawMyTg().then(()=>{
-    const n=document.getElementById("mytgq"); if(n){ n.focus(); n.setSelectionRange(c,c); } }); };
-  box.querySelectorAll("[data-mycode]").forEach(b=>b.onclick=()=>myTgCode(+b.dataset.mycode, b));
+  if(inp) inp.oninput=()=>{ MYTGQ=inp.value; const c=inp.selectionStart; renderMyTg(d);
+    const n=document.getElementById("mytgq"); if(n){ n.focus(); n.setSelectionRange(c,c); } };
+  box.querySelectorAll("[data-mycode]").forEach(b=>b.onclick=()=>myTgCode(+b.dataset.mycode));
+  tgPaintWaits();
 }
 function myTgRow(c){
   const ok=c.status==="ready";
@@ -3991,10 +4128,10 @@ function myTgRow(c){
       (ok?"":'<div class="st"><i class="d bad"></i><span>'+esc(c.error||"проблема")+'</span></div>')+'</div>'+
     '<button class="'+(ok?"b1":"b2")+' sm" data-mycode="'+c.id+'"'+(ok?"":' disabled title="Сначала нужно устранить проблему с аккаунтом"')+'>Запросить код</button></div></div>';
 }
-async function myTgCode(id, btn){
+async function myTgCode(id){
   if(DEMO||id<0) return tgInfoModal("Демо",
     '<div>Это вымышленный аккаунт — настоящий код здесь взять неоткуда.</div>');
-  return askCode(id, btn);
+  return tgAskCode(id);
 }
 let MYSCOPE="open", MYLIMIT=50;   // «Мои заявки»: показывать активные / все, сколько тянуть
 // Кабинет сотрудника тоже обновляется сам: статусы и выданные данные приходят без

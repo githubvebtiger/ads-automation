@@ -774,3 +774,17 @@ def test_orphan_group_does_not_take_a_foreign_folder(client):
         db.tg_assign_group(c, free, None)
     (tg_store.group_dir("petr", 7) / "x.txt").write_text("x")
     assert client.post(f"/api/tg/groups/{free}/assign", json={"owner": "petr"}, headers=_hdr(999)).status_code == 400
+
+
+def test_code_requests_do_not_use_the_common_threads(client, monkeypatch):
+    """Код ждут минутами: такие запросы не должны занимать общий пул сайта."""
+    import threading
+    gid = _group_with_client(client)
+    with db.connect() as c:
+        cl = db.tg_clients(c, gid)[0]
+        db.tg_upsert_client(c, gid, cl["name"], "ready", "")
+    seen = []
+    monkeypatch.setattr(webapp.tg_code, "request_code",
+                        lambda *a, **k: seen.append(threading.current_thread().name) or "12345")
+    r = client.post(f"/api/tg/code/{cl['id']}", headers=_hdr(999))
+    assert r.json()["code"] == "12345" and seen[0].startswith("tg-slow")

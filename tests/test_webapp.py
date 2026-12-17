@@ -3126,3 +3126,17 @@ def test_bulk_replace_saves_the_pasted_proxy(client, monkeypatch):
     with db.connect() as c:
         assert db.get_account(c, "new")["proxy"] == "1.2.3.4:80:u:w"
         assert db.get_account(c, "broken") is None
+
+
+def test_roster_gives_nicks_of_everyone_with_requests(client):
+    """Список сотрудников собирается и из заявок: ник нужен и тем, у кого роли нет."""
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        db.set_role(c, "200", "user")
+        db.set_nick(c, "200", "Rill")
+        db.set_nick(c, "300", "mist")
+        db.request_replacement(c, "a", requested_by="x", requested_chat="300", reason="ban_hook")
+        db.request_replacement(c, "b", requested_by="y", requested_chat="400", reason="ban_hook")
+    r = client.get("/api/employees_roster", headers=_hdr({"id": 777})).json()
+    assert [i["chat"] for i in r["items"]] == ["200"]
+    assert r["nicks"] == {"200": "rill", "300": "mist"}
