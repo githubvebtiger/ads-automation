@@ -2967,7 +2967,7 @@ def _tg_job_view(job: dict) -> dict:
             "title": kind.title if kind else job["kind"],
             "status": job["status"], "cancelling": bool(job.get("cancel")),
             "total": job.get("total", 0), "counts": job.get("counts", {}),
-            "spam": job.get("spam", 0),
+            "spam": job.get("spam", 0), "single": job.get("single"),
             "created_at": job.get("created_at"), "started_at": job.get("started_at"),
             "finished_at": job.get("finished_at")}
 

@@ -144,6 +144,68 @@ def test_antik_login_failure_before_the_qr_leaves_the_account_as_it_was(env):
     assert _c(cid)["check_state"] is None               # про сессию ничего нового
 
 
+def test_antik_outcome_is_visible_without_opening_the_job(env):
+    """С прода: «непонятно, был ли вход» — неудача видна у аккаунта, итог задачи на
+    один аккаунт — в полосе."""
+    cid = _account(env, "1.2.1 Иван")
+    with db.connect() as conn:
+        db.tg_set_check(conn, cid, "alive", "", {"user_id": 7, "first_name": "Иван"})
+    job = _antik_job([cid])
+    runner, _ = _runner({"status": "error", "state": "error", "stage": "steps",
+                         "message": "QR подтверждён, но Telegram Web не открыл чаты"})
+    runner.run_next()
+    c = _c(cid)
+    info = json.loads(c["tg_info"])
+    assert c["check_state"] == "alive" and info["first_name"] == "Иван"     # сессию не трогали
+    assert "не открыл чаты" in info["antik_fail"]["message"] and not info["antik_fail"]["untouched"]
+    with db.connect() as conn:
+        one = db.tg_job_get(conn, job)["single"]
+    assert one["name"] == "1.2.1 Иван" and one["status"] == "failed"
+    assert one["result"]["stage"] == "steps" and "чаты" in one["result"]["message"]
+    from fastapi.testclient import TestClient
+    r = TestClient(webapp.app).get("/api/tg/jobs", headers=_hdr(999))
+    assert r.json()["items"][0]["single"]["name"] == "1.2.1 Иван"
+    # удачный вход стирает запись о неудаче
+    _antik_job([cid])
+    runner, _ = _runner({"status": "ok", "state": "alive", "profile": "1.2.1 Иван"})
+    runner.run_next()
+    info = json.loads(_c(cid)["tg_info"])
+    assert info.get("antik_fail") is None and info["antik_at"]     # одной записью с успехом
+    with db.connect() as conn:
+        two = _antik_job([cid, _account(env, "1.2.2 Пётр")])
+        assert "single" not in db.tg_job_get(conn, two)
+
+
+def test_any_failed_antik_attempt_replaces_the_old_success(env, monkeypatch):
+    """Неудача мимо скрипта (аккаунт занят, сбой, обрыв) тоже видна у аккаунта —
+    иначе в списке висело бы старое «вошёл»."""
+    cid = _account(env, "1.2.1 Иван")
+    _antik_job([cid])
+    runner, _ = _runner({"status": "ok", "state": "alive", "profile": "1.2.1 Иван"})
+    runner.run_next()
+    with db.connect() as conn:
+        db.tg_set_check(conn, cid, "alive", "", {"username": None, "first_name": "Иван"})
+    assert json.loads(_c(cid)["tg_info"])["antik_at"]
+    # замок сессии занят — до Telegram не дошли
+    job = _antik_job([cid])
+    runner, _ = _runner({"status": "ok", "state": "alive"})
+    monkeypatch.setattr(runner, "_run_item", lambda *a, **k: (
+        "failed", {"state": "busy", "message": "аккаунт занят другим запросом"}, False))
+    runner.run_next()
+    info = json.loads(_c(cid)["tg_info"])
+    assert info["antik_fail"]["untouched"] and "занят" in info["antik_fail"]["message"]
+    assert "username" in info and info["username"] is None     # чужие None не стираем
+    assert _items(job)["1.2.1 Иван"]["result"]["stage"] == "preflight"
+    # обрыв посреди входа — исход неизвестен
+    job = _antik_job([cid])
+    with db.connect() as conn:
+        db.tg_job_start(conn, job)
+        db.tg_job_item_start(conn, db.tg_job_items(conn, job)[0]["id"])
+        db.tg_jobs_recover(conn)
+    f = json.loads(_c(cid)["tg_info"])["antik_fail"]
+    assert not f["untouched"] and "оборвался" in f["message"]
+
+
 def test_dead_session_stops_the_antik_job(env):
     a, b = _account(env, "1.2.1 Иван"), _account(env, "1.2.2 Пётр")
     job = _antik_job([a, b])

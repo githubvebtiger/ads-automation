@@ -200,7 +200,8 @@ def _finish_antik(conn, client: dict, data: dict) -> tuple[str, dict]:
     if data.get("status") == "ok":
         info = {k: data[k] for k in ("user_id", "username", "first_name", "last_name", "premium")
                 if k in data}                   # чего в ответе нет — остаётся прежним
-        info.update(antik_at=db._now(), antik_profile=str(data.get("profile") or ""))
+        info.update(antik_at=db._now(), antik_profile=str(data.get("profile") or ""),
+                    antik_fail=None)            # прошлая неудача больше не актуальна
         db.tg_set_check(conn, client["id"], "alive", "", info)
         result = {"state": "alive", "username": info.get("username") or "",
                   "profile": info["antik_profile"], "created": bool(data.get("created")),
@@ -511,8 +512,20 @@ class Runner:
             except Exception as exc:             # итог аккаунта обязан быть записан
                 status, touched = "failed", True
                 result = {"state": "error", "message": f"{type(exc).__name__}: {exc}"}
+            if job["kind"] == "antik" and status != "ok" and not touched:
+                result = {**result, "stage": "preflight"}     # до Telegram не дошли
             with db.connect() as conn:
                 db.tg_job_item_finish(conn, item["id"], status, result)
+                if job["kind"] == "antik" and status != "ok" and item.get("client_id"):
+                    # у аккаунта — чем кончилась последняя попытка (любая неудача:
+                    # занят, сбой скрипта, пропуск), чтобы в списке не висело старое «вошёл»
+                    try:
+                        if not result.get("message"):
+                            result = {**result, "message": CHECK_TEXT.get(
+                                result.get("state"), CHECK_TEXT["error"])}
+                        db.tg_antik_failed(conn, item["client_id"], result)
+                    except Exception as exc:     # noqa: BLE001 — итог задачи важнее
+                        print(f"[tg-jobs] не записали неудачу входа: {exc}", file=sys.stderr)
             if kind and kind.changing and (result.get("state") in HALT_STATES
                                            or result.get("halt")):
                 why = result.get("message") or CHECK_TEXT.get(result.get("state"), "")

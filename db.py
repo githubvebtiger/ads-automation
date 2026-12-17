@@ -1721,6 +1721,37 @@ def tg_set_check(conn, client_id: int, state: str, text: str = "", info: dict | 
     conn.commit()
 
 
+def tg_merge_info(conn, client_id: int, info: dict) -> None:
+    """Дописывает в tg_info аккаунта (None — убрать ключ), не трогая итог проверки:
+    неудачный вход в антике ничего не говорит о самой сессии."""
+    row = conn.execute("SELECT tg_info FROM tg_clients WHERE id=?", (int(client_id),)).fetchone()
+    if not row:
+        return
+    try:
+        old = json.loads(row[0]) if row[0] else {}
+    except ValueError:
+        old = {}
+    new = dict(old) if isinstance(old, dict) else {}
+    for key, value in info.items():
+        if value is None:
+            new.pop(key, None)
+        else:
+            new[key] = value
+    conn.execute("UPDATE tg_clients SET tg_info=? WHERE id=?",
+                 (json.dumps(new, ensure_ascii=False), int(client_id)))
+    conn.commit()
+
+
+def tg_antik_failed(conn, client_id: int, result: dict, now: str | None = None) -> None:
+    """Вход в антике не удался — помним у аккаунта, чтобы в списке не висело старое
+    «вошёл». untouched — до подтверждения QR (аккаунт не тронут); иначе исход
+    неизвестен: Telegram мог вход и принять."""
+    tg_merge_info(conn, client_id, {"antik_fail": {
+        "at": now or _now(),
+        "message": str((result or {}).get("message") or "ошибка")[:300],
+        "untouched": (result or {}).get("stage") == "preflight"}})
+
+
 # --- Телеграм: фоновые задачи ---------------------------------------------------
 # Постановка и учёт. Исполняет задачи tg_jobs.Runner — БД не знает, что именно
 # делается с аккаунтом, она хранит очередь и итог по каждому.
@@ -1781,6 +1812,15 @@ def tg_job_get(conn, job_id: int) -> dict | None:
     job["spam"] = conn.execute(
         "SELECT COUNT(*) FROM tg_job_items WHERE job_id=? AND status='ok' AND result LIKE ?",
         (int(job_id), '%"spam": "limited"%')).fetchone()[0]
+    if job["total"] == 1:
+        # задача на один аккаунт: итог — прямо в полосе, без «подробнее»
+        it = _tg_item_view(conn.execute(
+            "SELECT name, status, result FROM tg_job_items WHERE job_id=?", (int(job_id),)).fetchone())
+        r = it.get("result") or {}
+        job["single"] = {"name": it.get("name") or "", "status": it.get("status"),
+                         "result": {k: r[k] for k in ("state", "stage", "message", "already",
+                                                      "created", "note", "spam", "spam_until",
+                                                      "username") if k in r}}
     return job
 
 
@@ -1822,6 +1862,13 @@ def tg_job_finish(conn, job_id: int, status: str, now: str | None = None,
     человек должен это видеть.
     """
     now = now or _now()
+    kind = conn.execute("SELECT kind FROM tg_jobs WHERE id=?", (int(job_id),)).fetchone()
+    if kind and kind[0] == "antik":
+        for r in conn.execute("SELECT client_id FROM tg_job_items WHERE job_id=? AND "
+                              "status='running'", (int(job_id),)).fetchall():
+            if r[0] is not None:
+                tg_antik_failed(conn, r[0], {"message": "вход оборвался — исход неизвестен, "
+                                                        "проверьте профиль"}, now)
     reason = reason or {"cancelled": "задача отменена",
                         "interrupted": "задача прервана до этого аккаунта",
                         "halted": "задача остановлена до этого аккаунта",

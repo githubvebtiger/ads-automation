@@ -3138,8 +3138,14 @@ function tgStateCell(c){
   else if(c.check_state){ const m=TG_STATE[c.check_state]||TG_STATE.error; t=m[0]; k=m[1];
     if(c.check_state!=="alive") note=c.check_text||""; }
   else t="Не проверена";
-  return '<div class="st"><i class="d '+k+'"></i><span>'+t+'</span></div>'+(note?'<div class="s2">'+esc(note)+'</div>':"");
+  const html=note?esc(note):(!c.busy&&c.status==="ready"?tgAntikNote(c.tg_info):"");
+  return '<div class="st"><i class="d '+k+'"></i><span>'+t+'</span></div>'+(html?'<div class="s2"><span>'+html+'</span></div>':"");
 }
+// Последний вход в антике — строкой под статусом сессии: удался или почему нет (HTML)
+function tgAntikNote(i){ if(!i) return "";
+  const ok=i.antik_at||"", f=i.antik_fail&&i.antik_fail.at?i.antik_fail:null;
+  if(f&&f.at>=ok) return (f.untouched?"в антике не вошёл ":"вход в антике не подтверждён ")+agoHtml(f.at,"text")+": "+esc(f.message||"ошибка");
+  return ok?"в антике вошёл "+agoHtml(ok,"text"):""; }
 function tgClientRow(c){
   const ok=c.status==="ready", can=tgCheckable(c), i=(c.check_state==="alive"&&c.tg_info)||null;
   const who=i?(esc(((i.first_name||"")+" "+(i.last_name||"")).trim()||"без имени")+
@@ -3166,7 +3172,11 @@ function tgJobActive(j){ return !!j&&(j.status==="queued"||j.status==="running")
 function tgJobHidden(){ try{ return +localStorage.getItem("tgJobHidden")||0; }catch(e){ return 0; } }
 function tgJobState(j){ return tgJobActive(j)?(j.status==="queued"?"ждёт очереди":(j.cancelling?"останавливается после текущего аккаунта":"идёт")):
   ({done:"завершена",cancelled:"отменена",interrupted:"прервана перезапуском сайта",halted:"остановлена — нужна ваша проверка"}[j.status]||j.status); }
-function tgJobParts(j){ const c=j.counts||{}, sp=j.spam||0; return [c.ok-sp>0?"в порядке "+(c.ok-sp):"", sp?"спамблок "+sp:"", c.failed?"с проблемой "+c.failed:"", c.skipped?"пропущено "+c.skipped:""].filter(Boolean).join(" · "); }
+function tgJobParts(j){ const c=j.counts||{}, sp=j.spam||0;
+  const one=j.single; if(one&&(one.status==="ok"||one.status==="failed"||one.status==="skipped"))
+    return esc(one.name)+": "+esc(tgItemText(j.kind, one));
+  if(j.kind==="antik") return [c.ok?"вошли "+c.ok:"", c.failed?"не вошли "+c.failed:"", c.skipped?"пропущено "+c.skipped:""].filter(Boolean).join(" · ");
+  return [c.ok-sp>0?"в порядке "+(c.ok-sp):"", sp?"спамблок "+sp:"", c.failed?"с проблемой "+c.failed:"", c.skipped?"пропущено "+c.skipped:""].filter(Boolean).join(" · "); }
 function tgJobDot(j){ return tgJobActive(j)?"run":(j.status==="done"?"ok":(j.status==="halted"?"bad":"")); }
 function tgJobQueued(){ return TGJOBS.filter(j=>tgJobActive(j)&&!(TGJOB&&j.id===TGJOB.id)).length; }
 async function tgJobCancel(id){
@@ -3181,7 +3191,7 @@ function tgJobBar(){
   const pct=j.total?Math.round(done*100/j.total):0;
   const lk=(id,t,cls)=>'<a class="lnk'+(cls||"")+'" role="button" tabindex="0" id="'+id+'">'+t+'</a>';
   return '<div class="strip"><i class="d '+tgJobDot(j)+'"></i><b>'+esc(j.title)+'</b>'+
-    '<span class="mu">'+state+' · '+done+' из '+j.total+(parts?" · "+parts:"")+'</span>'+
+    '<span class="mu"'+(j.single&&parts?' title="'+parts+'"':"")+'>'+state+' · '+done+' из '+j.total+(parts?" · "+parts:"")+'</span>'+
     (more?lk("tgJobAll","ещё в очереди: "+more," r"):"")+lk("tgJobMore","подробнее",more?"":" r")+(act?(j.cancelling?"":lk("tgJobStop","отменить")):lk("tgJobHide","скрыть"))+
     '<span class="prog" style="width:'+pct+'%"></span></div>';
 }
@@ -3320,18 +3330,21 @@ function tgJobsModal(){
   document.addEventListener("keydown",onKey);
   document.body.appendChild(o); load();
 }
+// Итог по одному аккаунту задачи — одной фразой (и в «подробнее», и в полосе)
+function tgItemText(kind, it){ const r=it.result||{}, changing=kind!=="check";
+  if(it.status==="ok"&&kind==="antik") return (r.already?"вход в профиле уже был":"вошёл в Telegram Web")+(r.created?" · создан новый профиль":"")+(r.note?" · "+r.note:"");
+  if(it.status==="ok") return kind==="setup"?"настроен":(kind==="renew"?"сессия пересоздана":"жива"+(r.spam==="limited"?" · спамблок "+(r.spam_until?"до "+r.spam_until:"бессрочный"):(r.spam==="free"?" · спамблока нет":(r.spam==="unknown"?" · @SpamBot не ответил":""))))+(r.username?" · @"+r.username:"");
+  if(it.status==="running") return {setup:"настраивается…",renew:"пересоздаётся…",antik:"входит…"}[kind]||"проверяется…";
+  if(it.status==="queued") return "ждёт очереди";
+  const m=r.message||(TG_STATE[r.state]||TG_STATE.error)[0];
+  if(kind==="antik"&&it.status==="skipped") return "пропущен: "+m;
+  if(kind==="antik") return r.stage==="preflight"?"не вошёл: "+m+" (аккаунт не тронут)":"вход не подтверждён: "+m;
+  return changing&&r.stage==="preflight"?"аккаунт не тронут: "+m:m; }
 async function tgJobModal(id){
   let d;
   try{ d=await api("/api/tg/jobs/"+id); }catch(e){ return toast(e.message); }
   const col={ok:STCOL.ready.dot,failed:STCOL.problem.dot,skipped:STCOL.cancelled.dot,running:STCOL.progress.dot,queued:"var(--idle)"};
-  const kind=d.job.kind, changing=kind!=="check";
-  const text=it=>{ const r=it.result||{};
-    if(it.status==="ok"&&kind==="antik") return (r.already?"вход в профиле уже был":"вошёл в Telegram Web")+(r.created?" · создан новый профиль":"")+(r.note?" · "+r.note:"");
-    if(it.status==="ok") return kind==="setup"?"настроен":(kind==="renew"?"сессия пересоздана":"жива"+(r.spam==="limited"?" · спамблок "+(r.spam_until?"до "+r.spam_until:"бессрочный"):(r.spam==="free"?" · спамблока нет":(r.spam==="unknown"?" · @SpamBot не ответил":""))))+(r.username?" · @"+r.username:"");
-    if(it.status==="running") return {setup:"настраивается…",renew:"пересоздаётся…",antik:"входит…"}[kind]||"проверяется…";
-    if(it.status==="queued") return "ждёт очереди";
-    const m=r.message||(TG_STATE[r.state]||TG_STATE.error)[0];
-    return changing&&r.stage==="preflight"?"аккаунт не тронут: "+m:m; };
+  const kind=d.job.kind, text=it=>tgItemText(kind, it);
   // у настройки под итогом — что стало с каждым шагом
   // под итогом — что успело выполниться; несделанное с причинами уже названо в самом итоге
   const steps=it=>{ const r=it.result||{}, all=r.steps||[], nm=s=>TG_STEPS[s.key]||s.key;
