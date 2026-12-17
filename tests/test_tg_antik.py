@@ -7,6 +7,7 @@ Telegram, антик и браузер здесь не участвуют: кл�
 import asyncio
 import json
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -201,24 +202,200 @@ def test_script_marks_errors_before_the_qr_as_preflight(monkeypatch, capsys, tmp
     assert out["stage"] == "preflight" and out["status"] == "error"
 
 
+# Матрицы QR с тестовыми токенами (1 — тёмный модуль), снятые эталонным кодировщиком.
+# Картинку рисуем сами: без OpenCV и NumPy, как и само чтение (ops/tg_qr.py).
+_QR_LIGHT_TEXT = "tg://login?token=AQTESTtokenTESTtokenTESTtokenTESTtokenTESTtokenX"
+_QR_LIGHT = (
+    "111111101001110000100010001111111",
+    "100000100110010001110110001000001",
+    "101110100010110100001110001011101",
+    "101110100000110001011000101011101",
+    "101110100101011111110110001011101",
+    "100000100010111001000001001000001",
+    "111111101010101010101010101111111",
+    "000000001011010100010001100000000",
+    "110110100111001101011101101000001",
+    "000001010100111001110011000111000",
+    "011111110011011110001111010000001",
+    "110100001111101001101000001110111",
+    "010000100101100111010100111101000",
+    "010010011100011010010011000101010",
+    "010000100001111110011010101000110",
+    "101010011111000000111000011001100",
+    "111001110010010111000111011111000",
+    "000010000111110001101000000110011",
+    "110010100111000111010101111000011",
+    "010000001100111110010000001111100",
+    "100110111010111010010000000100000",
+    "110010010100010100000000011111100",
+    "101000101110101110101111001100011",
+    "101110001100000001001010110110100",
+    "110011110000011111010001111111001",
+    "000000001100101110010101100010000",
+    "111111100010001100010000101011100",
+    "100000100110111110110001100011111",
+    "101110101001100000011011111111001",
+    "101110101011000101011110110100000",
+    "101110100110111101010010101011001",
+    "100000101101010110110010101110111",
+    "111111101001010011010001110001000",
+)
+_QR_DARK_TEXT = "tg://login?token=AQdark"
+_QR_DARK = (
+    "1111111010101001101111111",
+    "1000001001111010101000001",
+    "1011101011100110001011101",
+    "1011101011101010101011101",
+    "1011101010011001001011101",
+    "1000001000110100101000001",
+    "1111111010101010101111111",
+    "0000000000101001100000000",
+    "1111001010111011110011101",
+    "0100100010101000100101110",
+    "1100011101111000101110110",
+    "1011110011100100001110111",
+    "1100111001101111001011111",
+    "0000110111011011101111111",
+    "0101111110110100011011010",
+    "1010010000110010010101001",
+    "1100111011101101111110100",
+    "0000000010100110100011011",
+    "1111111001100100101010111",
+    "1000001001010011100011001",
+    "1011101001000010111110010",
+    "1011101010000100111010111",
+    "1011101011000111101110010",
+    "1000001010011110010011100",
+    "1111111010111000001111111",
+)
+
+
+def _png(rows: list[list[int]]) -> bytes:
+    """Серое 8-битное PNG из строк яркостей 0..255."""
+    import struct, zlib
+    h, w = len(rows), len(rows[0])
+    raw = b"".join(b"\x00" + bytes(r) for r in rows)
+
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 0, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+def _qr_picture(matrix, cell=7, pad=6, dots=True, logo=0.0, invert=False) -> bytes:
+    """QR как у Telegram Web: круглые точки, дырка под логотип в центре."""
+    n = len(matrix)
+    size = n * cell + 2 * pad
+    mid, hole = size / 2, n * cell * logo
+    img = []
+    for y in range(size):
+        row = []
+        for x in range(size):
+            c, r = (x - pad) // cell, (y - pad) // cell
+            on = 0 <= r < n and 0 <= c < n and matrix[r][c] == "1"
+            if on and dots:
+                cx, cy = pad + c * cell + cell / 2, pad + r * cell + cell / 2
+                on = (x + .5 - cx) ** 2 + (y + .5 - cy) ** 2 <= (cell / 2) ** 2
+            if hole and (x - mid) ** 2 + (y - mid) ** 2 <= hole ** 2:
+                on = False
+            v = 0 if on else 255
+            row.append(255 - v if invert else v)
+        img.append(row)
+    return _png(img)
+
+
 def test_telegram_styled_qr_is_decoded():
     """QR Telegram Web: круглые точки и дырка под логотип в центре."""
-    cv2 = pytest.importorskip("cv2")
-    import numpy as np
     qr = _ops("tg_qr")
-    text = "tg://login?token=AQTESTtokenTESTtokenTESTtokenTESTtokenTESTtokenX"
-    q = (cv2.QRCodeEncoder.create().encode(text) > 127).astype(np.uint8)
-    ys, xs = np.where(q == 0)
-    g = q[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
-    n, s = g.shape[0], 7
-    img = np.full((n * s + 6, n * s + 6), 255, np.uint8)
-    for r in range(n):
-        for c in range(n):
-            if g[r, c] == 0:
-                cv2.circle(img, (3 + c * s + s // 2, 3 + r * s + s // 2), s // 2, 0, -1, cv2.LINE_AA)
-    cv2.circle(img, (img.shape[1] // 2, img.shape[0] // 2), int(n * s * 0.12), 255, -1)
-    assert qr.decode(cv2.imencode(".png", img)[1].tobytes()) == text
-    assert qr.decode(cv2.imencode(".png", np.full((50, 50), 255, np.uint8))[1].tobytes()) is None
+    assert qr.decode(_qr_picture(_QR_LIGHT, logo=0.12)) == _QR_LIGHT_TEXT
+    assert qr.decode(_png([[255] * 50 for _ in range(50)])) is None
+    assert qr.decode(b"not a png") is None
+
+
+def _png_rgba(gray: list[list[int]]) -> bytes:
+    """Цветное PNG с прозрачностью, строки сжаты всеми фильтрами по кругу (0–4) —
+    так снимки отдаёт Chromium."""
+    import struct, zlib
+    h, w = len(gray), len(gray[0])
+    out, prev = bytearray(), bytearray(w * 4)
+    for y, row in enumerate(gray):
+        line = bytearray()
+        for v in row:
+            line += bytes((v, max(v - 10, 0), min(v + 5, 255), 255))
+        f = y % 5
+        enc = bytearray()
+        for x, b in enumerate(line):
+            a = line[x - 4] if x >= 4 else 0
+            up, c = prev[x], (prev[x - 4] if x >= 4 else 0)
+            if f == 1:
+                b -= a
+            elif f == 2:
+                b -= up
+            elif f == 3:
+                b -= (a + up) >> 1
+            elif f == 4:
+                p = a + up - c
+                pa, pb, pc = abs(p - a), abs(p - up), abs(p - c)
+                b -= a if pa <= pb and pa <= pc else (up if pb <= pc else c)
+            enc.append(b & 255)
+        out += bytes((f,)) + enc
+        prev = line
+
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(bytes(out))) + chunk(b"IEND", b""))
+
+
+def test_color_screenshot_with_every_row_filter_is_read():
+    import struct, zlib
+    qr = _ops("tg_qr")
+    png = _qr_picture(_QR_LIGHT, cell=5, logo=0.1)
+    raw = zlib.decompress(png[png.index(b"IDAT") + 4:png.index(b"IEND") - 8])
+    w = struct.unpack(">I", png[16:20])[0]
+    gray = [list(raw[i + 1:i + 1 + w]) for i in range(0, len(raw), w + 1)]
+    assert qr.decode(_png_rgba(gray)) == _QR_LIGHT_TEXT
+    assert qr.png_gray(_png_rgba(gray))[2][: w] == [min(max((v * 299 + max(v - 10, 0) * 587
+                                                             + min(v + 5, 255) * 114) // 1000, 0), 255)
+                                                     for v in gray[0]]
+
+
+def test_qr_text_with_a_long_eci_header():
+    qr = _ops("tg_qr")
+    # ECI 900 (16-битная форма 10xxxxxx xxxxxxxx), затем байты «ok», конец
+    bits = "0111" + "10" + f"{900:014b}" + "0100" + f"{2:08b}" + f"{ord('o'):08b}" + f"{ord('k'):08b}" + "0000"
+    bits += "0" * (-len(bits) % 8)
+    data = [int(bits[i:i + 8], 2) for i in range(0, len(bits), 8)]
+    assert qr._text(data, 4) == "ok"
+
+
+def test_qr_reader_needs_no_numpy():
+    """С прода: NumPy на VPS не грузится («built with baseline optimizations») —
+    чтение QR не должно от него зависеть."""
+    import ast
+    src = (Path(__file__).resolve().parent.parent / "ops" / "tg_qr.py").read_text(encoding="utf-8")
+    names = {a.name.split(".")[0] for n in ast.walk(ast.parse(src))
+             if isinstance(n, (ast.Import, ast.ImportFrom)) for a in getattr(n, "names", [])}
+    mods = {n.module.split(".")[0] for n in ast.walk(ast.parse(src))
+            if isinstance(n, ast.ImportFrom) and n.module}
+    assert not ({"cv2", "numpy", "PIL"} & (names | mods))
+
+
+def test_reed_solomon_fixes_up_to_half_of_its_spare_bytes():
+    import random
+    qr = _ops("tg_qr")
+    rnd = random.Random(7)
+    for _ in range(200):
+        nsym, k = rnd.choice([7, 10, 16, 22, 26, 28]), rnd.randint(5, 60)
+        data = [rnd.randrange(256) for _ in range(k)]
+        cw = qr.rs_encode(data, nsym)
+        for p in rnd.sample(range(len(cw)), rnd.randint(0, nsym // 2)):
+            cw[p] ^= rnd.randint(1, 255)
+        assert qr.rs_correct(cw, nsym)[:k] == data
+    cw = qr.rs_encode([1, 2, 3, 4, 5], 4)
+    for p in range(3):
+        cw[p] ^= 0x55
+    assert qr.rs_correct(cw, 4) != qr.rs_encode([1, 2, 3, 4, 5], 4)    # больше, чем можно
 
 
 def test_site_accepts_the_antik_job(env):
@@ -397,10 +574,6 @@ def test_unanswered_spambot_keeps_the_known_spamblock(env):
 
 
 def test_dark_theme_qr_is_decoded_too():
-    cv2 = pytest.importorskip("cv2")
-    import numpy as np
     qr = _ops("tg_qr")
-    text = "tg://login?token=AQdark"
-    q = cv2.QRCodeEncoder.create().encode(text)
-    big = cv2.resize(q, None, fx=6, fy=6, interpolation=cv2.INTER_NEAREST)
-    assert qr.decode(cv2.imencode(".png", 255 - big)[1].tobytes()) == text
+    assert qr.decode(_qr_picture(_QR_DARK, cell=6, dots=False, invert=True)) == _QR_DARK_TEXT
+    assert qr.decode(_qr_picture(_QR_LIGHT, logo=0.12, invert=True)) == _QR_LIGHT_TEXT

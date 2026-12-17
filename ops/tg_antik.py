@@ -109,7 +109,7 @@ async def _accept(client, page, timeout: float, progress: dict) -> None:
     for _ in range(QR_TRIES):
         await asyncio.sleep(1.5)                 # QR дорисовывается после появления
         png = await page.locator(QR).first.screenshot(timeout=15000)
-        token = login_token(tg_qr.decode(png))
+        token = login_token(await asyncio.to_thread(tg_qr.decode, png))
         progress["sent"] = True
         try:
             await asyncio.wait_for(client(functions.auth.AcceptLoginTokenRequest(token=token)),
