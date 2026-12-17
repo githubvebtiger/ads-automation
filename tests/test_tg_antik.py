@@ -532,6 +532,142 @@ def test_telegrams_answer_to_the_qr_is_reported_as_after_the_change(monkeypatch)
     assert e.value.extra["stage"] == "preflight" and progress["sent"] is False
 
 
+class _Web:
+    """Telegram Web по сценарию: какие экраны видны, что ввели."""
+
+    def __init__(self, shown, user="7"):
+        self.shown, self.user, self.typed = set(shown), user, []
+        self.on_enter = None
+        page = self
+
+        class Loc:
+            def __init__(self, sel):
+                self.sel, self.first = sel, self
+
+            async def is_visible(self):
+                if ".error" in self.sel:
+                    return ".error" in page.shown
+                return any(k in self.sel for k in page.shown)
+
+            async def fill(self, text):
+                page.typed.append(text)
+
+            async def screenshot(self, timeout=None):
+                return b"png"
+        self.Loc = Loc
+
+        class Keys:
+            async def press(self, key):
+                if page.on_enter:
+                    page.on_enter(page)
+        self.keyboard = Keys()
+
+    def locator(self, sel):
+        return self.Loc(sel)
+
+    async def goto(self, *a, **k):
+        return None
+
+    async def evaluate(self, js):
+        return self.user
+
+
+class _Me:
+    id = 7
+
+
+def _fast(monkeypatch, antik):
+    monkeypatch.setattr(antik, "DONE_WAIT", 0.3)
+    real = asyncio.sleep
+
+    async def short(t):
+        await real(min(t, 0.01))
+    monkeypatch.setattr(antik.asyncio, "sleep", short)
+
+
+def test_old_qr_on_the_page_is_not_taken_for_the_answer(monkeypatch):
+    """С прода: сразу после подтверждения старый QR ещё виден — это не «чаты не
+    открылись», ждём следующий экран."""
+    antik = _ops("tg_antik")
+    _fast(monkeypatch, antik)
+    page = _Web({"qrCanvas"})
+
+    async def later():
+        await asyncio.sleep(0)
+        page.shown = {"chatlist"}
+
+    async def go():
+        t = asyncio.ensure_future(later())
+        r = await antik._after_accept(page, _Me(), "")
+        await t
+        return r
+    assert asyncio.run(go()) is False
+
+
+def test_two_fa_password_is_entered_and_old_field_is_not_an_answer(monkeypatch):
+    antik = _ops("tg_antik")
+    _fast(monkeypatch, antik)
+    page = _Web({"password"})
+
+    def accepted(p):
+        p.shown = {"chatlist"}
+    page.on_enter = accepted
+    assert asyncio.run(antik._after_accept(page, _Me(), "pw")) is False
+    assert page.typed == ["pw"]
+    # неверный пароль — поле так и осталось
+    page = _Web({"password"})
+    with pytest.raises(antik.ScriptError) as e:
+        asyncio.run(antik._after_accept(page, _Me(), "bad"))
+    assert e.value.state == "need_2fa"
+    # tweb пометил поле ошибкой — не ждём минуту
+    monkeypatch.setattr(antik, "DONE_WAIT", 30)
+    page = _Web({"password"})
+
+    def wrong(p):
+        p.shown = {"password", ".error"}
+    page.on_enter = wrong
+    with pytest.raises(antik.ScriptError) as e:
+        asyncio.run(asyncio.wait_for(antik._after_accept(page, _Me(), "bad"), 5))
+    assert e.value.state == "need_2fa"
+    # пароля в JSON нет
+    with pytest.raises(antik.ScriptError) as e:
+        asyncio.run(antik._after_accept(_Web({"password"}), _Me(), ""))
+    assert e.value.state == "need_2fa" and e.value.extra["stage"] == "steps"
+
+
+def test_login_left_at_the_password_step_is_finished(monkeypatch):
+    """С прода: прошлый запуск подтвердил QR, Telegram Web ждёт пароль 2FA —
+    следующий запуск вводит его, а не пишет «не показал QR»."""
+    antik = _ops("tg_antik")
+    _fast(monkeypatch, antik)
+    monkeypatch.setattr(antik, "PAGE_WAIT", 0.3)
+    page = _Web({"password"})
+
+    def accepted(p):
+        p.shown = {"chatlist"}
+    page.on_enter = accepted
+    progress = {}
+    assert asyncio.run(antik._web(page, None, _Me(), "pw", 5, progress)) is False
+    assert page.typed == ["pw"] and progress["resumed"] and not progress.get("sent")
+    # чей это вход — Telegram Web не назвал: не засчитываем
+    page = _Web({"password"}, user=None)
+    page.on_enter = accepted
+    with pytest.raises(antik.ScriptError) as e:
+        asyncio.run(antik._web(page, None, _Me(), "pw", 5, {}))
+    assert e.value.extra["stage"] == "steps"
+    # сбой браузера при доводке — не «QR отправлен»
+    err = antik._browser_error(RuntimeError("boom"), {"resumed": True}, "")
+    assert "прошлого входа" in str(err) and err.extra["stage"] == "steps"
+
+
+def test_someone_else_in_web_after_login_is_an_error(monkeypatch):
+    antik = _ops("tg_antik")
+    _fast(monkeypatch, antik)
+    with pytest.raises(antik.ScriptError) as e:
+        asyncio.run(antik._after_accept(_Web({"chatlist"}, user="99"), _Me(), ""))
+    assert e.value.extra["stage"] == "steps"
+
+
 def test_browser_timeout_still_closes_the_profile(monkeypatch, tmp_path):
     antik = _ops("tg_antik")
     session = tmp_path / "1.2.1 Иван.session"

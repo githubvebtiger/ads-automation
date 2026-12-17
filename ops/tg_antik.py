@@ -38,6 +38,7 @@ WEB = "https://web.telegram.org/k/"
 QR = 'canvas[class*="qrCanvas"]'
 CHATS = "#column-left .chatlist, .chatlist-container"
 PASSWORD = 'input[type="password"]'
+PASSWORD_BAD = 'input[type="password"].error'     # tweb так помечает неверный пароль
 PAGE_WAIT = 60.0            # страница и QR
 DONE_WAIT = 60.0            # после подтверждения — пока откроется список чатов
 QR_TRIES = 3                # QR живёт ~30 с: просрочился — читаем новый
@@ -81,11 +82,16 @@ def login_token(text: str | None) -> bytes:
     return base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))
 
 
-async def _screen(page, wait: float) -> str:
-    """Что показывает Telegram Web: chats | qr | password | "" (не дождались)."""
+SCREENS = (("chats", CHATS), ("bad", PASSWORD_BAD), ("password", PASSWORD), ("qr", QR))
+
+
+async def _screen(page, wait: float, want=("chats", "password", "qr")) -> str:
+    """Что показывает Telegram Web из want: chats | password | qr | "" (не дождались).
+    Ждём только нужные экраны: сразу после подтверждения QR старый код ещё на
+    странице, а после ввода пароля ещё видно его поле — это не ответ."""
     end = time.monotonic() + wait
     while time.monotonic() < end:
-        for name, sel in (("chats", CHATS), ("password", PASSWORD), ("qr", QR)):
+        for name, sel in ((n, s) for n, s in SCREENS if n in want):
             try:
                 if await page.locator(sel).first.is_visible():
                     return name
@@ -145,10 +151,16 @@ async def _web(page, client, me, password: str, timeout: float, progress: dict) 
             raise ScriptError("в Telegram Web этого профиля уже вошёл другой аккаунт — "
                               "выйдите из него вручную", "error", stage="preflight")
         return True
+    if screen == "password":
+        # прошлый запуск подтвердил QR, а до пароля 2FA не дошёл — доводим вход. Чей он,
+        # по экрану не понять: после входа требуем, чтобы Telegram Web назвал этот аккаунт
+        progress["resumed"] = True
+        await _password(page, password)
+        return await _check_user(page, me, strict=True)
     if screen != "qr":
         raise ScriptError("Telegram Web не показал QR-код для входа", "error", stage="preflight")
     await _accept(client, page, timeout, progress)
-    return await _after_accept(page, password)
+    return await _after_accept(page, me, password)
 
 
 def _browser_error(exc: BaseException, progress: dict, secret: str) -> ScriptError:
@@ -167,24 +179,50 @@ def _browser_error(exc: BaseException, progress: dict, secret: str) -> ScriptErr
     if sent:
         return ScriptError(f"QR отправлен в Telegram, но дальше сбой ({what}) — проверьте "
                            "профиль вручную", "error", stage="steps")
+    if progress.get("resumed"):
+        return ScriptError(f"Telegram Web ждал пароль 2FA от прошлого входа, довести не "
+                           f"вышло ({what}) — проверьте профиль вручную", "error", stage="steps")
     return ScriptError(f"антик или Telegram Web: {what}", "error", stage="preflight")
 
 
-async def _after_accept(page, password: str) -> bool:
-    screen = await _screen(page, DONE_WAIT)
+async def _after_accept(page, me, password: str) -> bool:
+    screen = await _screen(page, DONE_WAIT, ("chats", "password"))
     if screen == "password":
-        if not password:
-            raise ScriptError("Telegram Web просит пароль 2FA, а в JSON аккаунта его нет",
-                              "need_2fa", stage="steps")
-        await page.locator(PASSWORD).first.fill(password)
-        await page.keyboard.press("Enter")
-        screen = await _screen(page, DONE_WAIT)
-        if screen == "password":
-            raise ScriptError("Telegram Web не принял пароль 2FA из JSON", "need_2fa",
-                              stage="steps")
-    if screen != "chats":
+        await _password(page, password)
+    elif screen != "chats":
         raise ScriptError("QR подтверждён, но Telegram Web не открыл чаты — проверьте "
                           "профиль вручную", "error", stage="steps")
+    return await _check_user(page, me)
+
+
+async def _password(page, password: str) -> None:
+    """Пароль 2FA из JSON аккаунта → чаты."""
+    if not password:
+        raise ScriptError("Telegram Web просит пароль 2FA, а в JSON аккаунта его нет",
+                          "need_2fa", stage="steps")
+    await page.locator(PASSWORD).first.fill(password)
+    await page.keyboard.press("Enter")
+    screen = await _screen(page, DONE_WAIT, ("chats", "bad"))
+    if screen == "chats":
+        return
+    if screen == "bad" or await _screen(page, 1, ("password",)) == "password":
+        raise ScriptError("Telegram Web не принял пароль 2FA из JSON", "need_2fa",
+                          stage="steps")
+    raise ScriptError("пароль 2FA введён, но Telegram Web не открыл чаты — проверьте "
+                      "профиль вручную", "error", stage="steps")
+
+
+async def _check_user(page, me, strict: bool = False) -> bool:
+    """Вошёл именно этот аккаунт. strict — Telegram Web обязан его назвать (вход,
+    начатый не нами); иначе неизвестный пользователь не ошибка: QR подтвердили мы.
+    Возвращает False — вход сделан этим запуском."""
+    try:
+        who = await page.evaluate(_WEB_USER)
+    except Exception:
+        who = None
+    if (who or strict) and who != str(me.id):
+        raise ScriptError("в Telegram Web этого профиля оказался другой аккаунт или не "
+                          "понять какой — проверьте профиль вручную", "error", stage="steps")
     return False
 
 
