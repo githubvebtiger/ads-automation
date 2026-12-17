@@ -276,8 +276,14 @@ class NickBody(BaseModel):
 
 
 def _index_profiles(profiles):
-    """Поиск профиля по имени в готовом /list (см. undetectable.profile_finder)."""
-    return undetectable.profile_finder(profiles)
+    """Поиск профиля по имени в готовом /list (см. undetectable.profile_finder). Из
+    одноимённых — тот, что панель помнит за аккаунтом (его id в базе)."""
+    try:
+        with db.connect() as conn:
+            known = db.known_profile_ids(conn)
+    except Exception:
+        known = set()
+    return undetectable.profile_finder(profiles, known)
 
 
 # Доска опрашивается часто и многими вкладками, а /list у антика бывает долгим (или антик

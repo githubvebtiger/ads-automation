@@ -256,13 +256,16 @@ def _old_record(name: str, other: dict) -> bool:
     return not busy and (other.get("status") or "").strip() in IDLE_STATUSES
 
 
-def _old_profiles(conn, acc, find_by_name, find_own, renamed=None) -> list[dict]:
+def _old_profiles(conn, acc, find_by_name, find_own, renamed=None,
+                  spared=None) -> list[dict]:
     """Профили, которые можно удалить перед пересозданием; свой (по id из базы) — первым.
     ProfileConflict, если удаление могло бы снести чужой профиль:
       * профиль, который помнит панель, в антике назван иначе, а с нужным именем профиля
         нет — его могли отдать другому аккаунту, а создать рядом новый — получить дубль;
       * профилей с таким именем несколько, и они в разных папках — возможно, это разные
-        аккаунты. В одной папке — настоящий дубль, удаляем все;
+        аккаунты. Исключение — папка выбрана в заявке явно (не угадана по пачке) и в ней
+        есть такой профиль: удаляем только профили из неё, остальные не трогаем и
+        складываем в spared. В одной папке — настоящий дубль, удаляем все;
       * найденный профиль привязан и к другому аккаунту панели (кроме случая, когда у того
         в антике есть свой профиль с его именем — тогда привязка устарела, — и кроме прежней
         записи этого же аккаунта, см. _old_record) — или мог бы: аккаунт
@@ -276,17 +279,33 @@ def _old_profiles(conn, acc, find_by_name, find_own, renamed=None) -> list[dict]
         return bool(ids & {str(p.get("id") or ""), str(p.get("cloud_id") or "")})
 
     matches = sorted(find_by_name(name) or [], key=lambda p: not own(p))
+    # «чужие», которые прошлый проход решил не трогать (remember_spared), — не трогаем и сейчас
+    known = {str(i) for i in db.old_profile(acc).get("spared") or []}
+    if known:
+        if spared is not None:
+            spared.extend(m for m in matches if str(m.get("id")) in known)
+        matches = [m for m in matches if str(m.get("id")) not in known]
     if ids and not any(own(m) for m in matches):
         p = find_own(ids)
         if p and undetectable.norm_name(p.get("name")) == undetectable.norm_name(name):
             matches.insert(0, p)                # появился между двумя чтениями списка
         elif p and not matches:
             raise ProfileConflict(f"профиль аккаунта в антике называется «{p.get('name')}»")
-    folders = sorted({str(undetectable._folder_of(m) or "").strip() for m in matches})
+    folder_of = lambda m: str(undetectable._folder_of(m) or "").strip()  # noqa: E731
+    folders = sorted({folder_of(m) for m in matches})
     if len(folders) > 1:
-        raise ProfileConflict(
-            f"в антике профилей с этим именем: {len(matches)}, и они в разных папках: "
-            + ", ".join(f"«{f}»" if f else "без папки" for f in folders))
+        chosen = "" if acc.get("folder_guess") else (acc.get("folder") or "").strip()
+        mine = [m for m in matches if chosen and folder_of(m) == chosen]
+        if not mine:
+            listed = ", ".join(f"«{f}»" if f else "без папки" for f in folders)
+            hint = (f"; в выбранной в заявке папке «{chosen}» такого профиля нет" if chosen else
+                    " — выберите в заявке папку этого аккаунта: удалится профиль из неё, "
+                    "остальные не тронем")
+            raise ProfileConflict(f"в антике профилей с этим именем: {len(matches)}, и они "
+                                  f"в разных папках: {listed}{hint}")
+        if spared is not None:
+            spared.extend(m for m in matches if m not in mine)
+        matches = mine
     mids = [str(i) for m in matches for i in (m.get("id"), m.get("cloud_id")) if i]
     if mids:
         marks = ",".join("?" * len(mids))
@@ -346,6 +365,21 @@ def _do_delete(matches, stop_profile, delete_by_id, present) -> bool:
     raise undetectable.UndetectableError(
         f"не удалось проверить удаление старого профиля: {problem}" if problem else
         "старый профиль не удалился: антик принял команду, но профиль остался в списке")
+
+
+def _log_spared(conn, name: str, spared: list[dict], now) -> None:
+    """Одноимённые профили из других папок, которые замена не тронула: запоминаем их
+    (следующий проход их тоже не тронет) и пишем в лог — один раз, а не каждый проход."""
+    if not spared:
+        return
+    db.remember_spared(conn, name, [m.get("id") for m in spared])
+    where = ", ".join(sorted({f"«{undetectable._folder_of(m)}»" if undetectable._folder_of(m)
+                              else "без папки" for m in spared}))
+    note = ("профиль с этим именем есть и в папке " + where +
+            " — его не трогаем: удаляем только из папки, выбранной в заявке")
+    last = next((e["detail"] for e in db.account_log(conn, name, 20) if e["kind"] == "note"), "")
+    if last != note:
+        db.log_event(conn, name, "note", note, now)
 
 
 CONFLICT_STATUS = "profile_conflict"
@@ -446,8 +480,11 @@ def process_actions(conn, *, apply: bool = False, now=None,
         stopped = acc.get("status") == CONFLICT_STATUS    # остановка ещё не снята
         try:
             if action == "delete":
-                matches = _old_profiles(conn, acc, find_by_name, find_own)
+                spared = []
+                matches = _old_profiles(conn, acc, find_by_name, find_own, spared=spared)
                 stopped = False
+                _log_spared(conn, name, spared, now)
+                conn.commit()
                 _do_delete(matches, stop_profile, delete_by_id, present)
                 db.set_status(conn, name, "deleted", now)
                 db.clear_action(conn, name, now)
@@ -458,8 +495,8 @@ def process_actions(conn, *, apply: bool = False, now=None,
                 # прокси, а аккаунт теперь другой). Папка — где лежал старый профиль
                 # (_recreate_group). Если create упадёт — action НЕ очистится (следующий
                 # прогон до-создаст; само-восстановление).
-                renamed = []
-                matches = _old_profiles(conn, acc, find_by_name, find_own, renamed)
+                renamed, spared = [], []
+                matches = _old_profiles(conn, acc, find_by_name, find_own, renamed, spared)
                 stopped = False
                 # старый профиль мог удалить прошлый, сорвавшийся проход — берём то, что
                 # он запомнил (ниже перекроется живым профилем, если тот на месте)
@@ -496,6 +533,7 @@ def process_actions(conn, *, apply: bool = False, now=None,
                     db.log_event(conn, old, "note", f"профиль в антике переименован в «{name}» — "
                                  "заменяется под этим именем", now)
                     db.set_status(conn, old, "deleted", now)
+                _log_spared(conn, name, spared, now)
                 conn.commit()
                 _do_delete(matches, stop_profile, delete_by_id, present)
                 # id удалённого профиля не держим: прервётся создание — строка честно «без профиля»
@@ -507,7 +545,9 @@ def process_actions(conn, *, apply: bool = False, now=None,
                     proxy_override=proxy_override, cloud_group=group,
                     on_created=lambda p: _save_pid(conn, name, p, now),   # пишет profile_id
                     update_profile=update_profile, find_by_name=find_by_name,
-                    old_ids=[m.get("id") for m in matches])
+                    # одноимённый профиль из чужой папки — не «наш новый», даже если
+                    # создание облачным сорвалось и мы ищем, не появился ли профиль
+                    old_ids=[m.get("id") for m in (*matches, *spared)])
                 res = ("replaced" if action == "replace" else "created") + ("" if cid else "_no_cloud_id")
                 # нет cloud_id — стираем старый: он от удалённого профиля и сбивал бы
                 # сопоставление по cloud_id (сверка осколков, папок)

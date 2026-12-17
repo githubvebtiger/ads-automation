@@ -2958,6 +2958,30 @@ def test_move_to_group_skips_profiles_already_there(monkeypatch):
     assert undetectable.move_to_group(["A"], "X") == [] and calls == []
 
 
+def test_move_to_group_never_moves_one_of_twins_at_random(monkeypatch):
+    """Два профиля с одним именем в разных папках: первый попавшийся мог быть чужим."""
+    calls, reasons = [], {}
+    twins = [{"id": "P1", "name": "A", "cloud_id": "c1", "cloud_group": "Фред"},
+             {"id": "P2", "name": "A", "cloud_id": "c2", "cloud_group": "Дарси"}]
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: twins)
+    monkeypatch.setattr(undetectable, "update_profile", lambda pid, cfg: calls.append(pid))
+    assert undetectable.move_to_group(["A"], "Дарси") == [] and calls == []    # один уже там
+    assert undetectable.move_to_group(["A"], "Новая", reasons) == ["A"] and calls == []
+    assert reasons == {"A": "dups"}
+
+
+def test_profile_finder_prefers_the_profile_the_panel_knows(client):
+    twins = [{"id": "OLD", "name": "A", "cloud_group": "Фред"},
+             {"id": "NEW", "name": "A", "cloud_id": "CN", "cloud_group": "Дарси"}]
+    assert undetectable.profile_finder(twins)("A")["id"] == "OLD"
+    assert undetectable.profile_finder(twins, {"CN"})("A")["id"] == "NEW"
+    with db.connect() as c:
+        db.upsert_account(c, {"name": "A", "vk_login": "+7", "vk_password": "p"})
+        db.set_cloud_id(c, "A", "CN")
+        assert "CN" in db.known_profile_ids(c)
+    assert webapp._index_profiles(twins)("A")["id"] == "NEW"
+
+
 
 def test_assign_folder_marks_unmoved_choice(client, monkeypatch):
     with db.connect() as c:

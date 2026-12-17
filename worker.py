@@ -14,6 +14,7 @@
 import json
 import os
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
@@ -160,6 +161,7 @@ def sync_folders(conn, accounts, profiles, now: str | None = None) -> list[tuple
     Профиль ищем как панель — по ТОЧНОМУ имени (без «похожих»: иначе 12.3.5 без своего
     профиля получил бы папку 12.3.1), затем по id/cloud_id. Возвращает [(имя, было, стало)]."""
     exact = {undetectable.norm_name(p.get("name")): p for p in profiles or [] if isinstance(p, dict)}
+    twins = Counter(undetectable.norm_name(p.get("name")) for p in profiles or [] if isinstance(p, dict))
     by_id = {str(p.get("id")): p for p in profiles or [] if isinstance(p, dict)}
     by_cloud = {str(p.get("cloud_id")): p for p in profiles or []
                 if isinstance(p, dict) and p.get("cloud_id")}
@@ -175,8 +177,16 @@ def sync_folders(conn, accounts, profiles, now: str | None = None) -> list[tuple
         name = a.get("name") or ""
         if not name or db.is_removed(a) or (a.get("action") or "").strip():
             continue
-        p = (exact.get(undetectable.norm_name(name)) or by_id.get(str(a.get("profile_id") or ""))
-             or by_cloud.get(str(a.get("cloud_id") or "")))
+        mine = (by_id.get(str(a.get("profile_id") or ""))
+                or by_cloud.get(str(a.get("cloud_id") or "")))
+        if twins[undetectable.norm_name(name)] > 1:
+            # одноимённые профили в антике: папку берём только у своего (по id), иначе
+            # записали бы чужую — а по папке из панели замена решает, какой удалять
+            if not mine or undetectable.norm_name(mine.get("name")) != undetectable.norm_name(name):
+                continue
+            p = mine
+        else:
+            p = exact.get(undetectable.norm_name(name)) or mine
         live = str(undetectable._folder_of(p or {}) or "").strip()
         old = (a.get("folder") or "").strip()
         if not live or live == old:

@@ -1096,7 +1096,19 @@ function openRqPicker(p, tickets, list, anchor){
   o.pop.querySelectorAll("[data-tk]").forEach(e=>e.onclick=()=>{ SELTICKET=e.dataset.tk; ITAB="all"; IQ=""; _detScroll=0; o.close(); drawDetBody(p,tickets,list); });
   o.pop.querySelector("#rqNew").onclick=()=>{ o.close(); openRequest(PERSON); };
 }
-const ITABS=[["all","Все статусы"],["waiting","Ждут выдачи"],["problem","Проблемы"],["ready","Выдано"]];
+const ITABS=[["all","Все статусы"],["waiting","Ждут выдачи"],["problem","Проблемы"],["ready","Выдано"],["folder","Папка не как у всех"]];
+// Папка заявки — та, где лежит большинство её аккаунтов. Невыданный аккаунт без папки
+// или в другой папке легко проглядеть внизу списка: его отмечаем в строке и считаем
+// в шапке. Только для экрана заявки (DETMAIN пересчитывает drawDetBody).
+let DETMAIN="", DETANY=false;
+const fldOf=a=>a.cloud_folder||a.folder||"";
+function detMain(items){ const c={}; items.forEach(a=>{ const f=fldOf(a); if(f) c[f]=(c[f]||0)+1; });
+  const top=Object.keys(c).sort((x,y)=>c[y]-c[x]);
+  return top.length&&(top.length===1||c[top[0]]>c[top[1]])?top[0]:""; }
+function fldOdd(a,f){ if(a.cls==="ok"||bucket(a)==="cancelled") return false;
+  f=f===undefined?fldOf(a):f; return f?(!!DETMAIN&&f!==DETMAIN):DETANY; }
+const FLD_ODD=f=>f?"Остальные аккаунты заявки в папке «"+DETMAIN+"», а этот — в «"+f+"». Проверьте, тот ли это аккаунт и та ли папка"
+  :"У аккаунта нет папки, а у остальных в заявке есть"+(DETMAIN?" («"+DETMAIN+"»)":"")+" — выберите её";
 // Экран сотрудника. Над таблицей одна строка: кто, какая заявка, поиск, фильтр по
 // статусу, одно главное действие и «Ещё». Остальное — в выпадающих списках.
 function drawDetBody(p,tickets,list){
@@ -1114,10 +1126,13 @@ function drawDetBody(p,tickets,list){
       '<button class="b2" id="reqAny">'+ic("plus")+'Запросить замену</button></div></div>';
     wireHead(); box.querySelector("#reqAny").onclick=()=>openRequest(PERSON); return; }
   const items=t.items, q=rqInfo(t);
+  DETMAIN=detMain(items); DETANY=items.some(a=>!!fldOf(a));
   const cnt={all:items.length, waiting:items.filter(a=>a.status==="requested").length,
-    problem:items.filter(a=>a.cls==="problem").length, ready:items.filter(a=>a.cls==="ok").length};
+    problem:items.filter(a=>a.cls==="problem").length, ready:items.filter(a=>a.cls==="ok").length,
+    folder:items.filter(a=>fldOdd(a)).length};
+  if(ITAB==="folder"&&!cnt.folder) ITAB="all";
   const iq=IQ.trim().toLowerCase();
-  let vis=items.filter(a=>{ const okT= ITAB==="waiting"?a.status==="requested" : ITAB==="problem"?a.cls==="problem" : ITAB==="ready"?a.cls==="ok" : true;
+  let vis=items.filter(a=>{ const okT= ITAB==="waiting"?a.status==="requested" : ITAB==="problem"?a.cls==="problem" : ITAB==="ready"?a.cls==="ok" : ITAB==="folder"?fldOdd(a) : true;
     return okT && (!iq || (a.name||"").toLowerCase().includes(iq)); });
   vis.sort((a,b)=>GORDER[bucket(a)]-GORDER[bucket(b)] || reqCmp(a,b));
   // счётчик кнопки = что РЕАЛЬНО выдастся: только видимые строки, без «в работе» и
@@ -1126,7 +1141,8 @@ function drawDetBody(p,tickets,list){
   const ft=ITABS.find(x=>x[0]===ITAB)||ITABS[0];
   const head='<header class="top"><div class="cx">'+pkBtn+
     '<button class="pk2" id="rqPick" aria-haspopup="true"'+agoTitle(q.at,"Заявка {}: "+q.accs+(q.reason?', причина замены — '+esc(q.reason):'')+". Нажмите, чтобы выбрать другую","давно")+'>'+
-      '<i class="d '+q.k+'"></i><span>Заявка '+agoHtml(q.at,"text","давно")+'</span><span class="mu">выдано '+t.done+' из '+q.n+'</span>'+ic("down")+'</button></div>'+
+      '<i class="d '+q.k+'"></i><span>Заявка '+agoHtml(q.at,"text","давно")+'</span><span class="mu">выдано '+t.done+' из '+q.n+'</span>'+ic("down")+'</button>'+
+      (cnt.folder&&ITAB!=="folder"?'<a class="pill w" role="button" tabindex="0" id="fldOddBtn" title="Аккаунты без папки'+(DETMAIN?' или не в папке «'+esc(DETMAIN)+'», где остальные':'')+'. Нажмите, чтобы показать только их">папка не как у всех · '+cnt.folder+'</a>':'')+'</div>'+
     '<div class="btns">'+searchField("iq",IQ,"поиск аккаунта")+
       '<button class="b2'+(ITAB==="all"?"":" fon")+'" id="itFilter" title="Показать только аккаунты с выбранным статусом">'+(ITAB==="all"?ft[1]:ft[1]+" · "+cnt[ITAB])+ic("down")+'</button>'+
       '<button class="b1" id="giveAll"'+(waitN?'':' disabled title="Здесь нечего выдавать"')+'>Выдать всё · '+waitN+'</button>'+
@@ -1140,7 +1156,9 @@ function drawDetBody(p,tickets,list){
   box.innerHTML=head+'<div class="tbl" id="detscroll">'+(vis.length?headRow+body
     :'<div class="empty"><b>Нет аккаунтов по этому фильтру</b><span>Выберите другой статус или измените запрос.</span></div>')+'</div>';
   wireHead();
-  box.querySelector("#itFilter").onclick=ev=>openMenu(ev.currentTarget, ITABS.map(x=>({label:x[1], note:cnt[x[0]], on:ITAB===x[0],
+  const fob=box.querySelector("#fldOddBtn");
+  if(fob){ const go=()=>{ ITAB="folder"; _detScroll=0; redraw(); }; fob.onclick=go; fob.onkeydown=e=>{ if(e.key==="Enter"||e.key===" "){ e.preventDefault(); go(); } }; }
+  box.querySelector("#itFilter").onclick=ev=>openMenu(ev.currentTarget, ITABS.filter(x=>x[0]!=="folder"||cnt.folder).map(x=>({label:x[1], note:cnt[x[0]], on:ITAB===x[0],
     onClick:()=>{ ITAB=x[0]; _detScroll=0; redraw(); }})), {width:230});
   const iqi=box.querySelector("#iq"); iqi.oninput=()=>{ IQ=iqi.value; const s=iqi.selectionStart; redraw(); const ni=document.getElementById("iq"); if(ni){ ni.focus(); ni.setSelectionRange(s,s); } };
   box.querySelector("#giveAll").onclick=()=>{ const sel=selectedNames(box);
@@ -1215,9 +1233,9 @@ function fldPaint(el, text, kind, title){
 }
 const FLD_GUESS="Папка подобрана по соседям из пачки — проверьте";
 function fldInit(a, canAssign){
-  const name=a.cloud_folder||a.folder||"", guess=!a.cloud_folder&&!!a.folder_guess;
-  const text=name||(canAssign?"в папку…":""), kind=name?(guess?"w":""):(a.new_profile?"no":"");
-  const title=name?(guess?FLD_GUESS:(canAssign?"Папка в антике — нажмите, чтобы сменить":""))
+  const name=a.cloud_folder||a.folder||"", guess=!a.cloud_folder&&!!a.folder_guess, odd=fldOdd(a, name);
+  const text=name||(canAssign?"в папку…":""), kind=name?(guess||odd?"w":""):(a.new_profile||odd?"no":"");
+  const title=odd?FLD_ODD(name):name?(guess?FLD_GUESS:(canAssign?"Папка в антике — нажмите, чтобы сменить":""))
     :(a.new_profile?"Профиля в антике нет. Выберите папку — без неё аккаунт не выдать":"Выбрать папку в антике");
   return '<div class="s2" data-fld="'+esc(a.name)+'"'+(text?'':' hidden')+'>'+
     (canAssign?'<a class="fo'+(kind?" "+kind:"")+' fassign" role="button" tabindex="0" data-assign="'+esc(a.name)+'" title="'+esc(title)+'">'
@@ -1737,24 +1755,26 @@ async function loadDetStatus(rows,box,attempt,gen){
   attempt=attempt||0;
   if(gen===undefined) gen=++DETGEN;      // новая цепочка — старые становятся неактуальны
   if(gen!==DETGEN) return;               // нас обогнала свежая перерисовка
-  const names=rows.map(a=>a.name), fmap={}, gmap={}, cmap={}; rows.forEach(a=>{ fmap[a.name]=a.folder||""; gmap[a.name]=!!a.folder_guess; cmap[a.name]=a.cloud_folder||""; });
+  const names=rows.map(a=>a.name), fmap={}, gmap={}, cmap={}, amap={}; rows.forEach(a=>{ amap[a.name]=a; }); rows.forEach(a=>{ fmap[a.name]=a.folder||""; gmap[a.name]=!!a.folder_guess; cmap[a.name]=a.cloud_folder||""; });
   const retry=()=>{ if(attempt<5 && gen===DETGEN && document.body.contains(box)) setTimeout(()=>loadDetStatus(rows,box,attempt+1,gen), 2500); };
   if(!attempt&&names.some(n=>!ANT[n])) await new Promise(r=>setTimeout(r,400));   // допечатают запрос — спросим один раз
   if(gen!==DETGEN) return;
   let items; try{ items=await antStatus(rows); }catch(e){ retry(); return; }  // связь моргнула — повторим
   if(gen!==DETGEN) return;               // пока ждали ответ — таблицу перерисовали
   const unknown=st=>!st||st.exists===null||st.exists===undefined;   // антидетект не смог проверить
-  box.querySelectorAll("[data-fld]").forEach(el=>{ const nm=el.dataset.fld, st=items[nm], tgt=fmap[nm]||"", guess=!!gmap[nm];
+  box.querySelectorAll("[data-fld]").forEach(el=>{ const nm=el.dataset.fld, st=items[nm], tgt=fmap[nm]||"", guess=!!gmap[nm], row=amap[nm];
+    // папка не как у остальных в заявке — отмечаем поверх (f — папка, которую показали)
+    const paint=(text,kind,title,f)=>{ if(row&&fldOdd(row,f)){ kind=f?"w":"no"; title=FLD_ODD(f); } fldPaint(el,text,kind,title); };
     if(unknown(st)) return;                 // пока не знаем — остаётся то, что пришло с основным списком
     if(st.exists===false){
-      if(tgt) fldPaint(el, tgt, guess?"w":"", "Профиля в антике нет — создастся в этой папке"+(guess?". "+FLD_GUESS:""));
-      else fldPaint(el, "в папку…", "no", "Профиля в антике нет. Выберите папку — без неё аккаунт не выдать"); }
+      if(tgt) paint(tgt, guess?"w":"", "Профиля в антике нет — создастся в этой папке"+(guess?". "+FLD_GUESS:""), tgt);
+      else paint("в папку…", "no", "Профиля в антике нет. Выберите папку — без неё аккаунт не выдать", ""); }
     // Главная — папка, где профиль реально лежит в антике: назначение из панели переносит
     // профиль сразу и с проверкой, а в базе могло остаться старое название (профиль
     // переложили / папку переименовали в антике). Фоновая сверка обновит базу.
-    else if(st.folder&&tgt&&tgt!==st.folder) fldPaint(el, st.folder, "", "Профиль лежит в этой папке антика, а в панели записана «"+tgt+"». Если нужна та — назначьте папку ещё раз");
-    else if(st.folder) fldPaint(el, st.folder, "");
-    else fldPaint(el, tgt?("локальный → "+tgt):"локальный профиль", "w", "Профиль есть только на компьютере с антиком, в облачной папке его нет"+(tgt?". Назначена папка «"+tgt+"»":"")); });
+    else if(st.folder&&tgt&&tgt!==st.folder) paint(st.folder, "", "Профиль лежит в этой папке антика, а в панели записана «"+tgt+"». Если нужна та — назначьте папку ещё раз", st.folder);
+    else if(st.folder) paint(st.folder, "", "", st.folder);
+    else paint(tgt?("локальный → "+tgt):"локальный профиль", "w", "Профиль есть только на компьютере с антиком, в облачной папке его нет"+(tgt?". Назначена папка «"+tgt+"»":""), tgt); });
   // прокси профиля: если найден — подставляем его В ПОЛЕ (чтобы видел значение);
   // если нет — поле остаётся пустым и подсвечивается: его надо заполнить.
   box.querySelectorAll(".px[data-pxs]").forEach(inp=>{ const st=items[inp.dataset.name];
@@ -1800,7 +1820,8 @@ async function openFolderPicker(names){
         // работал, он должен об этом узнать.
         const WHY={started:"открыт сейчас — назначьте, когда закроется", locked:"залочен (открыт у кого-то) — закройте профиль или снимите замок в антике",
           antik:"антик не ответил — назначьте ещё раз", error:"антик отклонил перенос — назначьте ещё раз",
-          not_moved:"антик не перенёс — назначьте ещё раз"};
+          not_moved:"антик не перенёс — назначьте ещё раз",
+          dups:"в антике несколько профилей с этим именем — какой переносить, сайт не угадывает: папка записана, при замене удалится профиль из неё"};
         const groups={}; bad.forEach(n=>{ const k=why[n]||"error"; (groups[k]=groups[k]||[]).push(n); });
         const lst=a=>a.slice(0,4).join(", ")+(a.length>4?" и ещё "+(a.length-4):"");
         const parts=Object.keys(groups).map(k=>lst(groups[k])+" — "+(WHY[k]||WHY.error));

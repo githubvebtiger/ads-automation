@@ -423,16 +423,21 @@ def to_cloud(profile_ids: list[str], group: str | None = None) -> dict:
     return _post("/profile/tocloud", body).get("data", {})
 
 
-def profile_finder(profiles):
+def profile_finder(profiles, known_ids=()):
     """Функция поиска профиля по имени в готовом списке /list, терпимая к лишним
-    пробелам и хвостовому дубль-индексу («Имя» ↔ «Имя 2»). Точное совпадение важнее."""
+    пробелам и хвостовому дубль-индексу («Имя» ↔ «Имя 2»). Точное совпадение важнее.
+    known_ids — id/cloud_id профилей, которые панель помнит за аккаунтами: из
+    одноимённых (замена оставляет профиль из чужой папки) берём такой, а не первый."""
     exact, base = {}, {}
+    known = {str(i) for i in known_ids if i}
+    is_known = lambda p: bool(known & {str(p.get("id") or ""), str(p.get("cloud_id") or "")})  # noqa: E731
     for p in profiles or []:
         if not isinstance(p, dict):
             continue
         nm = str(p.get("name"))
-        exact.setdefault(norm_name(nm), p)
-        base.setdefault(base_name(nm), p)
+        for index, key in ((exact, norm_name(nm)), (base, base_name(nm))):
+            if key not in index or (is_known(p) and not is_known(index[key])):
+                index[key] = p
 
     def find(name):
         return exact.get(norm_name(name)) or base.get(base_name(name))
@@ -452,7 +457,12 @@ def move_to_group(names, group: str, reasons: dict | None = None,
     reasons (если передан) заполняется причинами: 'antik' (антик не ответил),
     'started' (профиль открыт на этом сервере и не переехал), 'locked' (залочен, замок
     не сняли), 'error' (антик отклонил перенос), 'not_moved' (ответил «успешно», но
-    профиль остался в старой папке). unlocked — имена, с которых сняли замок.
+    профиль остался в старой папке), 'dups' (профилей с этим именем несколько — какой
+    переносить, не угадываем). unlocked — имена, с которых сняли замок.
+
+    * одноимённых профилей несколько: один уже в этой группе — переносить нечего (замена
+      удалит именно его, см. sync_profiles._old_profiles); иначе не переносим ни один:
+      первый попавшийся мог оказаться профилем другого сотрудника;
 
     * залоченный облачный профиль (status Locked: открыт у кого-то или неправильно
       закрыт) антик не переносит. allow_unlock=True (ТОЛЬКО ручное назначение папки
@@ -477,8 +487,18 @@ def move_to_group(names, group: str, reasons: dict | None = None,
         return names                                 # антик не ответил — не перенесли
     find = profile_finder(profiles)
     exact = {norm_name(p.get("name")) for p in profiles if isinstance(p, dict)}
+    same: dict[str, list] = {}
+    for p in profiles:
+        if isinstance(p, dict):
+            same.setdefault(norm_name(p.get("name")), []).append(p)
     pending, failed, seen = {}, [], set()
     for n in names:
+        twins = same.get(norm_name(n)) or []
+        if len(twins) > 1:
+            if not any(_folder_of(t) == group for t in twins):
+                failed.append(n)
+                why[n] = "dups"
+            continue
         p = find(n)
         if not p or _folder_of(p) == group:
             continue

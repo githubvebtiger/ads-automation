@@ -855,6 +855,81 @@ def test_same_names_in_different_folders_stop(conn, monkeypatch):
               {"id": "B", "name": "4.6.3 Никита", "cloud_group": "Дарси 6"})
     assert a.run(conn)[0]["result"] == "profile_conflict"
     assert not a.deleted and not a.created
+    note = db.account_log(conn, "4.6.3 Никита", 5)[0]["detail"]
+    assert "выберите в заявке папку" in note
+
+
+@pytest.mark.parametrize("action", ["replace", "delete"])
+def test_folder_chosen_in_the_request_decides_which_twin_goes(conn, monkeypatch, action):
+    """Папка выбрана в заявке явно — удаляем одноимённый профиль только из неё, профиль
+    из чужой папки не трогаем и за «наш новый» его не принимаем."""
+    _row(conn, "4.6.3 Никита", action, pid="A")
+    db.set_folder(conn, "4.6.3 Никита", "Дарси 6")
+    a = Antik(monkeypatch, {"id": "A", "name": "4.6.3 Никита", "cloud_group": "Фред 6"},
+              {"id": "B", "name": "4.6.3 Никита", "cloud_group": "Дарси 6"})
+    res = a.run(conn, get_info=lambda pid: {"cloud_group": "Дарси 6"})
+    assert a.deleted == ["B"] and res[0]["result"] != "profile_conflict"
+    if action == "replace":
+        assert a.created[0]["group"] == "Дарси 6"
+    log = " ".join(e["detail"] or "" for e in db.account_log(conn, "4.6.3 Никита", 20))
+    assert "«Фред 6»" in log and "не трогаем" in log
+
+
+def test_cloud_create_failure_never_adopts_the_twin_from_another_folder(conn, monkeypatch):
+    _row(conn, "4.6.3 Никита", pid="B")
+    db.set_folder(conn, "4.6.3 Никита", "Дарси 6")
+    a = Antik(monkeypatch, {"id": "A", "name": "4.6.3 Никита", "cloud_group": "Фред 6"},
+              {"id": "B", "name": "4.6.3 Никита", "cloud_group": "Дарси 6"})
+    made = []
+
+    def create(cfg):
+        if cfg.get("type") == "cloud":
+            raise undetectable.UndetectableTransportError("timeout")
+        made.append(cfg)
+        return "LOCAL"
+    monkeypatch.setattr(undetectable, "MOVE_VERIFY_PAUSE", 0)
+    a.run(conn, create_profile=create, get_info=lambda pid: {"cloud_group": "Дарси 6"})
+    assert db.get_account(conn, "4.6.3 Никита")["profile_id"] != "A"
+    assert a.deleted == ["B"]
+
+
+@pytest.mark.parametrize("action", ["replace", "delete"])
+def test_twin_from_another_folder_survives_a_failed_pass(conn, monkeypatch, action):
+    """Свой профиль удалили, а дальше сорвалось: следующий проход видит только чужой —
+    и раньше удалил бы его как единственный."""
+    _row(conn, "4.6.3 Никита", action, pid="B")
+    db.set_folder(conn, "4.6.3 Никита", "Дарси 6")
+    a = Antik(monkeypatch, {"id": "A", "name": "4.6.3 Никита", "cloud_group": "Фред 6"},
+              {"id": "B", "name": "4.6.3 Никита", "cloud_group": "Дарси 6"})
+
+    def down(cfg):
+        raise RuntimeError("антик упал")
+    if action == "replace":
+        a.run(conn, create_profile=down, get_info=lambda pid: {"cloud_group": "Дарси 6"})
+    else:
+        a.sticky = True                          # удаление не подтвердилось
+        a.run(conn)
+        a.items = [p for p in a.items if p["id"] != "B"]
+        a.sticky = False
+    assert a.deleted == ["B"]
+    a.run(conn)                                  # второй проход: в антике остался только A
+    assert a.deleted == ["B"] and "A" in [p["id"] for p in a.items]
+    if action == "replace":
+        assert a.created[-1]["group"] == "Дарси 6"
+    notes = [e for e in db.account_log(conn, "4.6.3 Никита", 50)
+             if "не трогаем" in (e["detail"] or "")]
+    assert len(notes) == 1                       # не повторяем каждый проход
+
+
+@pytest.mark.parametrize("folder,guess,hint", [("Дарси 6", True, "выберите в заявке папку"),
+                                                ("Рилликс 2", False, "такого профиля нет")])
+def test_guessed_or_wrong_folder_still_stops(conn, monkeypatch, folder, guess, hint):
+    _row(conn, "4.6.3 Никита")
+    db.set_folder(conn, "4.6.3 Никита", folder, guess=guess)
+    a = Antik(monkeypatch, {"id": "A", "name": "4.6.3 Никита", "cloud_group": "Фред 6"},
+              {"id": "B", "name": "4.6.3 Никита", "cloud_group": "Дарси 6"})
+    assert a.run(conn)[0]["result"] == "profile_conflict" and not a.deleted
+    assert hint in db.account_log(conn, "4.6.3 Никита", 5)[0]["detail"]
 
 
 def test_same_names_in_one_folder_are_all_deleted(conn, monkeypatch):

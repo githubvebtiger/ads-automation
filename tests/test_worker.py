@@ -615,6 +615,20 @@ def test_sync_folders_takes_antik_folder(conn):
     assert db.get_account(conn, "1.1.2 Б")["folder"] == "Рилликс 1"
 
 
+def test_sync_folders_takes_the_folder_only_from_its_own_twin(conn):
+    """Одноимённые профили в разных папках: первый попавшийся мог быть чужим, а по
+    папке из панели замена решает, какой из них удалять."""
+    _folder_row(conn, "4.6.3 Н", "Дарси 6", "B")
+    _folder_row(conn, "4.6.4 Н", "Дарси 6", "")
+    profiles = [{"id": "A", "name": "4.6.3 Н", "cloud_group": "Фред 6"},
+                {"id": "B", "name": "4.6.3 Н", "cloud_group": "Дарси 6 пачка"},
+                {"id": "C", "name": "4.6.4 Н", "cloud_group": "Фред 6"},
+                {"id": "D", "name": "4.6.4 Н", "cloud_group": "Фред 7"}]
+    changed = worker.sync_folders(conn, db.list_accounts(conn), profiles,
+                                  now="2026-10-12T15:00:00+00:00")
+    assert changed == [("4.6.3 Н", "Дарси 6", "Дарси 6 пачка")]     # у второго своего нет
+
+
 def test_sync_folders_skips_freshly_assigned_folder(conn):
     """Папку только что назначили в панели — антик мог ещё не отдать её в /list."""
     _folder_row(conn, "3.2.1 А", "Гоблин-Демвос 2 пачка", "P1")

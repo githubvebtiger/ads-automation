@@ -537,6 +537,15 @@ def pause_account(conn, name: str, now: str | None = None) -> bool:
     return True
 
 
+def known_profile_ids(conn) -> set[str]:
+    """id и cloud_id профилей, которые панель помнит за живыми аккаунтами."""
+    out = set()
+    for r in conn.execute("SELECT profile_id, cloud_id FROM accounts "
+                          "WHERE COALESCE(status,'')<>'deleted'"):
+        out.update(str(v) for v in (r[0], r[1]) if v)
+    return out
+
+
 def set_folder(conn, name: str, folder: str, guess: bool = False,
                now: str | None = None) -> None:
     """Желаемая облачная папка аккаунта — куда положить профиль при (пере)создании.
@@ -781,10 +790,22 @@ def remember_old_profile(conn, name: str, pid: str, proxy: str | None, group: st
     сорвись процесс между удалением и созданием, новый профиль вышел бы без прокси (на
     реальном IP сервера) и не в той папке. dups — id его дублей, удаляемых вместе с ним:
     по ним следующий проход отличит их от профиля, который создал человек. Стирает
-    clear_action."""
+    clear_action. Запомненные «чужие» одноимённые профили (remember_spared) сохраняет."""
+    spared = old_profile(get_account(conn, name) or {}).get("spared") or []
     conn.execute("UPDATE accounts SET old_profile=? WHERE name=?",
-                 (json.dumps({"id": pid, "proxy": proxy or "", "group": group or "", "dups": list(dups)},
+                 (json.dumps({"id": pid, "proxy": proxy or "", "group": group or "", "dups": list(dups),
+                              **({"spared": spared} if spared else {})},
                              ensure_ascii=False), name))
+
+
+def remember_spared(conn, name: str, ids) -> None:
+    """id одноимённых профилей из чужих папок, которые замена решила не трогать. Сорвись
+    она после удаления своего профиля, следующий проход увидел бы только чужой — и
+    удалил бы его как единственный. Живёт до clear_action, как и old_profile."""
+    data = old_profile(get_account(conn, name) or {})
+    data["spared"] = sorted({*(str(i) for i in data.get("spared") or []), *(str(i) for i in ids if i)})
+    conn.execute("UPDATE accounts SET old_profile=? WHERE name=?",
+                 (json.dumps(data, ensure_ascii=False), name))
 
 
 def old_profile(row: dict) -> dict:
