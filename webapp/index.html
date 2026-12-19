@@ -338,6 +338,10 @@ a.fo:hover{color:var(--ink)}
 .pgt .fi.bad{border-color:var(--bad-line);background:var(--bad-bg)}
 .pgt .fi.w{border-color:color-mix(in srgb,var(--warn) 40%,var(--line))}
 .pg-w{flex:none;max-height:30vh;overflow-y:auto}
+.vke-top{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px}
+.vke-top .mu{font-size:13px}
+.vke-top [hidden]{display:none}
+.s2 .vke{flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pg-w .l{display:flex;align-items:center;gap:12px;padding:8px 22px;border-top:1px solid var(--line);font-size:14px;line-height:20px}
 .pg-w .l.bad{color:var(--bad-text)}
 .pg-w .l.w{color:var(--warn-text)}
@@ -904,7 +908,9 @@ let POLL_NOW=null;          // «проверить сейчас» — когд�
 function startPoll(){
   stopPoll();
   const sec=SECTION, gen=POLL_GEN; let drawn=accSig();
-  const next=()=>{ POLL=setTimeout(tick, (ACC||[]).some(a=>bucket(a)==="progress")?15000:45000); };
+  // чаще — пока идут входы или правка профилей VK: их итог ждут на экране
+  const next=()=>{ POLL=setTimeout(tick, (ACC||[]).some(a=>bucket(a)==="progress"||
+    (a.vk_edit&&(a.vk_edit.status==="queued"||a.vk_edit.status==="running")))?15000:45000); };
   const live=()=>gen===POLL_GEN&&SECTION===sec;
   const tick=async()=>{ POLL=null;
     if(!live()) return;
@@ -1194,9 +1200,12 @@ function drawDetBody(p,tickets,list){
     const sel=selectedNames(box), only=sel.size?" — отмеченные":"";
     const rows=sel.size?items.filter(a=>sel.has(a.name)):items;
     const prows=(sel.size?items.filter(a=>sel.has(a.name)):vis).filter(a=>a.status==="paused");
+    const vkq=items.filter(a=>a.vk_edit&&a.vk_edit.status==="queued").map(a=>a.name);
     openMenu(mb, [
     {label:"Вставить пачку кредов", icon:"clip", onClick:()=>openPaste(box)},
     {label:"Загрузить куки", icon:"cookie", onClick:openCookiesLoad},
+    ...(ME.role==="admin"?[{label:"Изменить профили VK…", icon:"edit", onClick:()=>openVkEdit(items)}]:[]),
+    ...(ME.role==="admin"&&vkq.length?[{label:"Снять правку профилей с очереди", note:vkq.length, icon:"stop", onClick:()=>vkEditCancel(vkq)}]:[]),
     {sep:true},
     {label:"Скопировать всё"+only, note:rows.length, icon:"copy", onClick:()=>{ const txt=fullLines(rows, box);
        copyText(txt, "Скопировано строк: "+rows.length); }},
@@ -1304,7 +1313,7 @@ function detRow(a){
   return '<div class="tr e row" data-nm="'+nm+'" data-rq="'+esc(rqKey(a))+'">'+selbox+
     '<div class="td n"><div class="nmw"><a class="nm" role="button" tabindex="0" data-log="'+nm+'" title="'+nm+' — открыть лог аккаунта">'+nm+'</a>'+
       '<button class="cp npcopy" data-nm="'+nm+'" title="Скопировать имя + прокси" aria-label="Скопировать имя и прокси, '+nm+'">'+ic("copy")+'</button></div>'+
-      fldInit(a, b!=="ready"&&b!=="cancelled")+'</div>'+
+      fldInit(a, b!=="ready"&&b!=="cancelled")+vkEditLine(a)+'</div>'+
     '<div class="td s">'+statusCell(a,b)+'</div>'+
     '<div class="fl"><div>'+cred+'</div><div>'+px+'</div><div>'+idCell+'</div></div>'+
     '<div class="acts">'+act+'</div></div>';
@@ -1886,8 +1895,127 @@ const PG_COLS={
     uniq:v=>{ const c=parseCred(v); return c?c.login.toLowerCase().replace(/^\+(?=\d+$)/,""):""; }},
   proxy:{label:"Прокси", ph:"host:port:логин:пароль", fr:1.5, mono:true, need:"нужен вид host:port:логин:пароль", tidy:tidyProxy,
     check:v=>validProxy(v)?"":"bad"},
-  vkid:{label:"ID ВК", ph:"123456789", phm:"ID ВК", fr:.7, mono:false, need:"", check:()=>""}
+  vkid:{label:"ID ВК", ph:"123456789", phm:"ID ВК", fr:.7, mono:false, need:"", check:()=>""},
+  // правка профилей VK (openVkEdit): проверки — те же, что на сервере (vk_edit.plan_item)
+  fio:{label:"Имя Фамилия", ph:"Иван Петров", fr:1.15, need:"нужно два слова: Имя Фамилия, только буквы",
+    tidy:v=>String(v||"").trim().split(/\s+/).filter(Boolean).join(" "), check:v=>vkeFio(v)?"":"bad"},
+  sex:{label:"Пол", ph:"м / ж", fr:.7, need:"м или ж", tidy:vkeSex, check:v=>/^[мж]$/.test(v)?"":"bad"},
+  bday:{label:"Дата рождения", ph:"ДД.ММ.ГГГГ", fr:1.15, need:"дата ДД.ММ.ГГГГ, не младше 14 лет", tidy:vkeDate,
+    check:v=>vkeDateOk(v)?"":"bad"},
+  city:{label:"Город", ph:"Москва", fr:.9, need:"буквы, до 60 знаков; одноимённый — с областью через запятую: Киров, Калужская область",
+    tidy:v=>String(v||"").trim().split(/\s+/).filter(Boolean).join(" "), check:v=>VKE_CITY.test(v)?"":"bad"},
+  photo:{label:"Фото", ph:"файл", fr:1, list:"vkePhotos", need:"такого файла нет среди загруженных — выберите из списка",
+    check:v=>VKE_FILES.has(v)?"":"bad"}
 };
+// --- Правка профилей VK -------------------------------------------------------
+const VKE_FILES=new Map();      // загруженные в окно правки фото: имя файла → File
+const VKE_PART=/^[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё'’\-]{0,31}$/;
+const VKE_CITY=/^[A-Za-zА-Яа-яЁё0-9][A-Za-zА-Яа-яЁё0-9 .,'’()\-]{0,59}$/;
+const VKE_T={name:"имя",sex:"пол",bday:"дата рождения",city:"город",photo:"фото"};
+function vkeFio(v){ const p=String(v||"").split(" "); return p.length===2&&p.every(x=>VKE_PART.test(x)); }
+function vkeSex(v){ const s=String(v||"").trim().toLowerCase().replace(/\.$/,"");
+  if(/^(м|муж|мужской|мужчина|m|male|man)$/.test(s)) return "м";
+  if(/^(ж|жен|женский|женщина|f|female|woman)$/.test(s)) return "ж";
+  return String(v||"").trim(); }
+function vkeDate(v){ const s=String(v||"").trim(); let m=s.match(/^(\d{1,2})[.\/-](\d{1,2})[.\/-](\d{4})$/), d, mo, y;
+  if(m){ d=+m[1]; mo=+m[2]; y=+m[3]; }
+  else if((m=s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/))){ y=+m[1]; mo=+m[2]; d=+m[3]; }
+  else return s;
+  return String(d).padStart(2,"0")+"."+String(mo).padStart(2,"0")+"."+y; }
+function vkeDateOk(v){ const m=String(v||"").match(/^(\d{2})\.(\d{2})\.(\d{4})$/); if(!m) return false;
+  const d=+m[1], mo=+m[2], y=+m[3], dt=new Date(y,mo-1,d);
+  if(dt.getFullYear()!==y||dt.getMonth()!==mo-1||dt.getDate()!==d) return false;
+  const now=new Date(); let age=now.getFullYear()-y;
+  if(now.getMonth()<mo-1||(now.getMonth()===mo-1&&now.getDate()<d)) age--;
+  return y>=1910&&age>=14; }
+// ключ для подбора фото по имени: без регистра, ё=е, без расширения, разделители — пробел
+function vkeKey(s){ return String(s||"").toLowerCase().replace(/ё/g,"е").replace(/\.(jpe?g|png)$/i,"").replace(/[\s_\-]+/g," ").trim(); }
+// Окно правки: вошедшие аккаунты заявки, столбцы как во вставке кредов. Фото грузят пачкой —
+// каждое само встаёт к аккаунту с тем же именем («1.1.1.jpg», «1.1.1 Имя.jpg», «Имя.jpg»
+// или имя из столбца «Имя Фамилия»); остальное — выбором в ячейке или «Раздать по порядку».
+function openVkEdit(items){
+  const rows=items.filter(a=>bucket(a)==="ready").sort(reqCmp), left=items.length-rows.length;
+  if(!rows.length) return toast("В этой заявке нет вошедших аккаунтов — править пока некого");
+  VKE_FILES.clear();
+  const noId=new Set(rows.filter(a=>!String(a.vk_id||"").trim()).map(a=>a.name));
+  const usedSet=g=>new Set(g.inputs.photo.map(i=>i.value.trim()).filter(Boolean));
+  pasteGrid({title:"Изменить профили VK", okText:"Поставить в очередь", cols:["fio","sex","bday","city","photo"],
+    names:rows.map(a=>a.name), width:1160, spread:true,
+    hint:"Пустая ячейка — не менять. Список вставляется в верхнюю ячейку и расходится вниз; столбцы из таблицы "+
+      "(имя, пол, дата, город) встают рядом сами."+(left?" Не вошедшие аккаунты заявки ("+left+") здесь не показаны.":""),
+    top:'<div class="vke-top"><button class="b2" id="vkePick">'+ic("image")+'Загрузить фото</button>'+
+      '<span class="mu" id="vkeNote"></span><button class="b2" id="vkeOrder" hidden>Раздать по порядку</button>'+
+      '<input type="file" id="vkeFiles" multiple accept=".jpg,.jpeg,.png" hidden><datalist id="vkePhotos"></datalist></div>',
+    notes(g){ const out=[], nid=rows.filter((a,i)=>g.rowHas(i)&&noId.has(a.name));
+      if(nid.length) out.push({cls:"w",text:"Без ID ВК: "+nid.map(a=>a.name).join(", ")+" — их пропустим: не с чем сверить страницу. Впишите ID в заявке."});
+      const used=usedSet(g), free=[...VKE_FILES.keys()].filter(f=>!used.has(f));
+      if(free.length) out.push({cls:"w",text:"Не раздано фото: "+free.length+" — выберите в столбце «Фото» или «Раздать по порядку»."});
+      return out; },
+    mount(ov, g){
+      const q=s=>ov.querySelector(s), inp=q("#vkeFiles");
+      const note=()=>{ const used=usedSet(g), n=VKE_FILES.size;
+        q("#vkeNote").textContent=n?n+" "+plural(n,"фото","фото","фото")+", раздано "+[...VKE_FILES.keys()].filter(f=>used.has(f)).length:"JPG или PNG, до 10 МБ";
+        q("#vkeOrder").hidden=![...VKE_FILES.keys()].some(f=>!used.has(f));
+        q("#vkePhotos").innerHTML=[...VKE_FILES.keys()].sort(natCmp).map(f=>'<option value="'+esc(f)+'">').join(""); };
+      const auto=()=>{ const used=usedSet(g), byKey=new Map();
+        const add=(k,i)=>{ if(!k) return; if(!byKey.has(k)) byKey.set(k,new Set()); byKey.get(k).add(i); };
+        rows.forEach((a,i)=>{ add(vkeKey(a.name),i); add(vkeKey(a.name.replace(/^\d+(?:\.\d+)*\s*/,"")),i);
+          add((a.name.match(/^\d+(?:\.\d+)+/)||[""])[0],i); add(vkeKey(g.val("fio",i)),i); });
+        let hit=0;
+        [...VKE_FILES.keys()].sort(natCmp).forEach(f=>{ if(used.has(f)) return;
+          const s=byKey.get(vkeKey(f)); if(!s||s.size!==1) return;      // ни к кому или к нескольким — сами не ставим
+          const cell=g.inputs.photo[[...s][0]]; if(cell.value.trim()) return;
+          cell.value=f; used.add(f); hit++; });
+        return hit; };
+      q("#vkePick").onclick=()=>inp.click();
+      inp.onchange=()=>{ const bad=[...inp.files].filter(f=>!/\.(jpe?g|png)$/i.test(f.name)||f.size>10*1024*1024);
+        [...inp.files].filter(f=>!bad.includes(f)).forEach(f=>VKE_FILES.set(f.name,f)); inp.value="";
+        const hit=auto(); g.sync();
+        toast("Фото: "+VKE_FILES.size+(hit?" · подобрано по имени: "+hit:"")+(bad.length?" · не взяты (не JPG/PNG или больше 10 МБ): "+bad.length:""),5000); };
+      q("#vkeOrder").onclick=()=>{ const used=usedSet(g), free=[...VKE_FILES.keys()].filter(f=>!used.has(f)).sort(natCmp); let k=0;
+        g.inputs.photo.forEach(c=>{ if(!c.value.trim()&&k<free.length) c.value=free[k++]; }); g.sync(); };
+      g.onSync=note; },
+    async apply(list, close){
+      const take=list.filter(x=>["fio","sex","bday","city","photo"].some(k=>x[k]));
+      const go=take.filter(x=>!noId.has(x.name)), skipId=take.length-go.length;
+      if(!go.length) return toast("Править некого: у заполненных строк нет ID ВК");
+      const cnt=k=>go.filter(x=>x[k]).length;
+      const what=[["fio","имя"],["sex","пол"],["bday","дата рождения"],["city","город"],["photo","фото"]]
+        .filter(([k])=>cnt(k)).map(([k,t])=>t+" — "+cnt(k)).join(", ");
+      if(!await confirmModal({icon:"edit", title:"Изменить профили VK?", okText:"Поставить · "+go.length,
+        message:"Аккаунтов: <b>"+go.length+"</b>. Меняем: "+esc(what)+"."+(skipId?"<br>Без ID ВК пропустим: "+skipId+".":"")+
+          "<br>По одному, с паузой 1–2,5 мин — около "+Math.max(1,Math.round(go.length*4.5))+" мин. Перед правкой сайт проверит, "+
+          "что аккаунт вошёл и ID страницы совпадает с панелью; занятые входом или заменой пропустит."})) return;
+      const fd=new FormData(), used=new Set(go.map(x=>x.photo).filter(Boolean));
+      fd.append("plan", JSON.stringify({items:go.map(x=>({name:x.name, fio:x.fio, sex:x.sex, bday:x.bday, city:x.city, photo:x.photo}))}));
+      used.forEach(f=>fd.append("photos", VKE_FILES.get(f), f));
+      const h={}; if(tg&&tg.initData) h["X-Telegram-Init-Data"]=tg.initData;
+      try{ const r=await fetch("/api/vk/edit",{method:"POST",headers:h,body:fd});
+        if(!r.ok){ let m="Ошибка "+r.status; try{ m=(await r.json()).detail||m; }catch(e){} throw new Error(m); }
+        const d=await r.json(), sk=d.skipped||[];
+        close(); VKE_FILES.clear();
+        toast("Правка поставлена: "+d.queued+(sk.length?" · пропущено "+sk.length+": "+sk.map(s=>s.name+" — "+s.why).join("; "):""),6000);
+        refresh(); }
+      catch(e){ toast(e.message,6000); } } });
+}
+async function vkEditCancel(names){
+  try{ const r=await api("/api/vk/edit/cancel",{method:"POST",body:JSON.stringify({names})});
+    toast("Снято с очереди: "+(r.cancelled||[]).length); refresh(); }catch(e){ toast(e.message); } }
+// итог правки профиля под статусом аккаунта (только у админа: сервер шлёт vk_edit ему одному)
+function vkEditLine(a){ const e=a.vk_edit; if(!e) return "";
+  const L=k=>(k||[]).map(s=>VKE_T[s]||s).join(", ");
+  const got=[L(e.done), e.pending&&e.pending.length?"на проверке у VK — "+L(e.pending):""].filter(Boolean).join(" · ");
+  let pre, post="", when=true;
+  if(e.status==="queued"){ pre="правка профиля VK в очереди: "+L(e.steps); when=false; }
+  else if(e.status==="running"){ pre="правится профиль VK: "+L(e.steps); when=false; }
+  else if(e.status==="cancelled"){ pre="правка профиля VK снята "; post=e.message?": "+e.message:""; }
+  else if(e.status==="ok"){ pre="профиль VK изменён "; post=got?": "+got:""; }
+  else if(e.status==="partial"){ pre="профиль VK изменён частично "; post=": "+got+" · не вышло — "+e.message; }
+  else if(e.status==="skipped"||e.stage==="preflight"){ pre="профиль VK не изменён "; post=e.message?": "+e.message:""; }
+  else { pre="правка профиля VK не удалась "; post=e.message?": "+e.message:""; }
+  // одной строкой; целиком — в подсказке
+  return '<div class="s2"><span class="vke" title="'+esc(pre+(when?agoFmt(e.at,"text"):"")+post)+'">'+
+    esc(pre)+(when?agoHtml(e.at,"text"):"")+esc(post)+'</span></div>'; }
 const PG_COLON="в конце стоит двоеточие. Обычно это разделитель из файла, а не часть пароля — с ним вход не пройдёт.";
 function pgNotes(box, notes){
   box.innerHTML=notes.map(x=>'<div class="l '+x.cls+'"><span>'+esc(x.text)+'</span>'+
@@ -1908,14 +2036,14 @@ function pasteGrid(o){
   const narrow=window.matchMedia("(max-width:640px)").matches;
   const ov=document.createElement("div"); ov.className="over";
   ov.innerHTML='<div class="modal" style="width:'+(o.width||920)+'px">'+
-    '<div class="pg-h"><div class="t">'+esc(o.title)+'</div><div class="s">'+esc(o.hint)+'</div></div>'+
+    '<div class="pg-h"><div class="t">'+esc(o.title)+'</div><div class="s">'+esc(o.hint)+'</div>'+(o.top||"")+'</div>'+
     '<div class="pg-b"><div class="pgt" style="--pgc:minmax(110px,1fr) '+cols.map(c=>"minmax(0,"+c.fr+"fr)").join(" ")+'">'+
       '<div class="r h"><div>Аккаунт</div>'+cols.map(c=>'<div class="c">'+
         '<button class="hb" data-hc="'+c.key+'" title="К первой пустой ячейке столбца">'+c.label+'</button>'+
         '<span class="n" data-cnt="'+c.key+'"></span>'+
         '<button class="hb x" data-clr="'+c.key+'" title="Очистить столбец" aria-label="Очистить столбец «'+c.label+'»" hidden>'+ic("x")+'</button></div>').join("")+'</div>'+
       names.map((n,i)=>'<div class="r"><div class="nm" title="'+esc(n)+'">'+esc(n)+'</div>'+
-        cols.map(c=>'<input class="fi'+(c.mono?" mono":"")+'" data-c="'+c.key+'" data-i="'+i+'" placeholder="'+esc(narrow?(c.phm||c.ph):(i===0?c.ph:""))+
+        cols.map(c=>'<input class="fi'+(c.mono?" mono":"")+'"'+(c.list?' list="'+c.list+'"':'')+' data-c="'+c.key+'" data-i="'+i+'" placeholder="'+esc(narrow?(c.phm||c.ph):(i===0?c.ph:""))+
           '" aria-label="'+esc(c.label+", "+n)+'" autocomplete="off" spellcheck="false">').join("")+'</div>').join("")+
     '</div></div>'+
     '<div class="pg-w"></div>'+
@@ -1928,6 +2056,8 @@ function pasteGrid(o){
   const tidy=(k,v)=>(PG_COLS[k].tidy||(x=>String(x||"").trim()))(v);
   const val=(k,i)=>tidy(k,inputs[k][i].value);
   const anyValue=()=>cols.some(c=>inputs[c.key].some(i=>i.value.trim()));
+  // для хуков окна (o.notes, o.mount): ячейки, значения строк, пересчёт
+  const pgApi={inputs, val, sync:()=>sync(), rowHas:i=>cols.some(c=>val(c.key,i)), onSync:null};
   function sync(){
     const notes=[]; let badAll=0;
     cols.forEach(c=>{ const col=inputs[c.key], seen={}; let n=0, bad=0, colon=0, dup=0, px=0;
@@ -1957,11 +2087,13 @@ function pasteGrid(o){
       if(over[c.key]) notes.push({cls:"w",text:c.label+": не "+plural(over[c.key],"поместилась","поместились","поместилось")+" "+over[c.key]+" "+
         plural(over[c.key],"строка","строки","строк")+" — в списке больше строк, чем аккаунтов от места вставки и ниже."});
     });
+    if(o.notes) notes.push(...o.notes(pgApi));
     notes.sort((a,b)=>(a.cls==="bad"?0:1)-(b.cls==="bad"?0:1));     // сначала то, что мешает отправить
     pgNotes(warnBox, notes);
     const rowsN=names.filter((_,i)=>cols.some(c=>val(c.key,i))).length;
     okBtn.textContent=o.okText+(rowsN?" "+rowsN:""); okBtn.disabled=busy||!rowsN||!!badAll;
-    okBtn.title=badAll?"Сначала исправьте отмеченные ячейки":""; }
+    okBtn.title=badAll?"Сначала исправьте отмеченные ячейки":"";
+    if(pgApi.onSync) pgApi.onSync(); }
   // Строку «логин:пароль» с прокси раскладываем в два столбца: ячейка прокси той же строки.
   // was/lost — для «Вернуть как было» по каждому столбцу, который вставка затронула.
   const credPx=inputs.cred&&inputs.proxy;
@@ -1976,6 +2108,16 @@ function pasteGrid(o){
   tbl.addEventListener("paste",e=>{ const inp=e.target.closest("input[data-c]"); if(!inp) return;
     const txt=(e.clipboardData||window.clipboardData).getData("text")||"";
     const k=inp.dataset.c, cp=k==="cred"&&credPx;
+    // o.spread: строки из таблицы со столбцами — каждый столбец в свой, вправо от ячейки
+    if(o.spread&&txt.includes("\t")){ e.preventDefault();
+      const rws=String(txt).replace(/\r/g,"").split("\n"); while(rws.length&&!rws[rws.length-1].trim()) rws.pop();
+      const ci=cols.findIndex(c=>c.key===k), from=+inp.dataset.i, fit=inputs[k].length-from, touched={};
+      rws.slice(0,fit).forEach((l,j)=>l.split("\t").forEach((cell,m)=>{ const c=cols[ci+m]; if(!c) return;
+        const v=tidy(c.key,cell); if(!v) return;
+        const t=inputs[c.key][from+j]; if(!touched[c.key]) touched[c.key]={was:inputs[c.key].map(x=>x.value),n:0};
+        if(t.value.trim()&&tidy(c.key,t.value)!==v) touched[c.key].n++; t.value=v; }));
+      Object.keys(touched).forEach(c=>{ undo[c]=touched[c].n?touched[c]:null; over[c]=Math.max(0,rws.length-fit); });
+      sync(); return; }
     // из таблицы «логин:пароль⇥прокси» — оба последних столбца, если это они и есть
     const lines=pgLines(txt, cp?credPxCells:null);
     const split=cp&&lines.some(l=>l&&splitCredProxy(l));
@@ -2022,7 +2164,9 @@ function pasteGrid(o){
     busy=true; sync();
     try{ await o.apply(names.map((name,i)=>{ const r={name}; cols.forEach(c=>{ r[c.key]=val(c.key,i); }); return r; }), close); }
     finally{ busy=false; if(ov.isConnected) sync(); } };
-  document.body.appendChild(ov); sync(); inputs[cols[0].key][0].focus();
+  document.body.appendChild(ov);
+  if(o.mount) o.mount(ov, pgApi);
+  sync(); inputs[cols[0].key][0].focus();
 }
 function openPaste(box){
   // Строки окна — строго в порядке заявки, а не как на экране: там их делят группы по

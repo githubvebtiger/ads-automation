@@ -169,6 +169,23 @@ CREATE TABLE IF NOT EXISTS tg_job_items (
     finished_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_tgjobitem_job ON tg_job_items(job_id);
+-- Правка профилей VK (имя, пол, дата рождения, город, фото): очередь по аккаунту.
+-- Строка — один аккаунт одной отправки из панели (batch). Исполняет vk_edit.runner
+-- в веб-приложении, строго по одному. Последняя строка аккаунта — его итог в списке.
+CREATE TABLE IF NOT EXISTS vk_edits (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    batch       TEXT NOT NULL,   -- одна отправка: её же имя у папки с фото
+    name        TEXT NOT NULL,   -- аккаунт (accounts.name)
+    params      TEXT,            -- JSON: что поменять (first, last, sex, bday, city, photo)
+    status      TEXT NOT NULL,   -- queued | running | ok | partial | failed | skipped | cancelled
+    result      TEXT,            -- JSON: что вышло (done, failed, pending, message, stage)
+    created_by  TEXT,
+    created_at  TEXT,
+    started_at  TEXT,
+    finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_vkedit_name ON vk_edits(name);
+CREATE INDEX IF NOT EXISTS idx_vkedit_status ON vk_edits(status);
 """
 
 # Колонки tg_clients, добавленные позже: итог последней проверки сессии.
@@ -1946,3 +1963,109 @@ def tg_busy_clients(conn, group_id: int | None = None) -> set[int]:
         sql += " AND i.client_id IN (SELECT id FROM tg_clients WHERE group_id=?)"
         args = (int(group_id),)
     return {int(r[0]) for r in conn.execute(sql, args) if r[0] is not None}
+
+
+# --- Правка профилей VK ---------------------------------------------------------
+# Очередь и итоги (таблица vk_edits). Исполняет vk_edit.runner; БД не знает, как
+# именно правят страницу.
+
+VK_EDIT_LIVE = ("queued", "running")
+
+
+def _vk_edit_view(row) -> dict:
+    d = dict(row)
+    for k in ("params", "result"):
+        try:
+            d[k] = json.loads(d.get(k) or "{}")
+        except ValueError:
+            d[k] = {}
+    return d
+
+
+def vk_edit_add(conn, batch: str, items: list[tuple[str, dict]], by: str = "",
+                now: str | None = None) -> list[int]:
+    """Ставит в очередь: items — [(имя аккаунта, что поменять)]."""
+    now = now or _now()
+    ids = []
+    for name, params in items:
+        cur = conn.execute(
+            "INSERT INTO vk_edits(batch, name, params, status, created_by, created_at) "
+            "VALUES(?,?,?,'queued',?,?)",
+            (batch, name, json.dumps(params, ensure_ascii=False), by, now))
+        ids.append(cur.lastrowid)
+    return ids
+
+
+def vk_edit_busy(conn) -> set[str]:
+    """Аккаунты, у которых правка ждёт очереди или идёт."""
+    return {r[0] for r in conn.execute(
+        "SELECT DISTINCT name FROM vk_edits WHERE status IN ('queued','running')")}
+
+
+def vk_edit_next(conn) -> dict | None:
+    row = conn.execute("SELECT * FROM vk_edits WHERE status='queued' ORDER BY id LIMIT 1").fetchone()
+    return _vk_edit_view(row) if row else None
+
+
+def vk_edit_get(conn, edit_id: int) -> dict | None:
+    row = conn.execute("SELECT * FROM vk_edits WHERE id=?", (int(edit_id),)).fetchone()
+    return _vk_edit_view(row) if row else None
+
+
+def vk_edit_start(conn, edit_id: int, now: str | None = None) -> bool:
+    """queued → running. False — строку успели отменить."""
+    cur = conn.execute("UPDATE vk_edits SET status='running', started_at=? "
+                       "WHERE id=? AND status='queued'", (now or _now(), int(edit_id)))
+    return cur.rowcount == 1
+
+
+def vk_edit_finish(conn, edit_id: int, status: str, result: dict,
+                   now: str | None = None) -> None:
+    conn.execute("UPDATE vk_edits SET status=?, result=?, finished_at=? WHERE id=?",
+                 (status, json.dumps(result, ensure_ascii=False), now or _now(), int(edit_id)))
+
+
+def vk_edit_cancel(conn, names=None, batch: str | None = None, message: str = "отменено",
+                   now: str | None = None) -> list[str]:
+    """Снимает с очереди ещё не начатые правки: по именам, по отправке или все.
+    Идущую не рвём — она закончится сама. Вернёт имена снятых."""
+    sql, args = "SELECT id, name FROM vk_edits WHERE status='queued'", []
+    if names is not None:
+        names = list(names)
+        if not names:
+            return []
+        sql += f" AND name IN ({','.join('?' * len(names))})"
+        args += names
+    if batch is not None:
+        sql += " AND batch=?"
+        args.append(batch)
+    rows = conn.execute(sql, args).fetchall()
+    res = json.dumps({"message": message, "stage": "preflight"}, ensure_ascii=False)
+    for r in rows:
+        conn.execute("UPDATE vk_edits SET status='cancelled', result=?, finished_at=? "
+                     "WHERE id=? AND status='queued'", (res, now or _now(), r["id"]))
+    return [r["name"] for r in rows]
+
+
+def vk_edit_latest(conn) -> dict[str, dict]:
+    """Последняя правка каждого аккаунта: {имя: строка}."""
+    rows = conn.execute("SELECT * FROM vk_edits WHERE id IN "
+                        "(SELECT MAX(id) FROM vk_edits GROUP BY name)").fetchall()
+    return {r["name"]: _vk_edit_view(r) for r in rows}
+
+
+def vk_edit_recover(conn, now: str | None = None) -> int:
+    """После перезапуска сайта: правку, оставшуюся «идущей», исполнять уже некому.
+    Исход по ней НЕИЗВЕСТЕН (часть полей могла сохраниться) — так и пишем.
+    Очередь не трогаем: её исполнитель продолжит."""
+    res = json.dumps({"message": "правка оборвалась (перезапуск сайта) — исход неизвестен, "
+                                 "проверьте профиль", "stage": "steps"}, ensure_ascii=False)
+    cur = conn.execute("UPDATE vk_edits SET status='failed', result=?, finished_at=? "
+                       "WHERE status='running'", (res, now or _now()))
+    return cur.rowcount
+
+
+def vk_edit_live_batches(conn) -> set[str]:
+    """Отправки, у которых ещё есть что делать: их фото нужны."""
+    return {r[0] for r in conn.execute(
+        "SELECT DISTINCT batch FROM vk_edits WHERE status IN ('queued','running')")}

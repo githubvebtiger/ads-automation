@@ -200,15 +200,17 @@ def bot_took(pid: str, name: str, cid: str = "") -> bool:
     return False
 
 
-def check(profile: dict) -> tuple[str, str]:
-    """Открывает профиль, смотрит ленту, закрывает. Чужое окно не трогает."""
+def check(profile: dict, inspect=None, hold_min: int = 15) -> tuple[str, str]:
+    """Открывает профиль, смотрит ленту, закрывает. Чужое окно не трогает.
+    inspect(context, page) — что делать в открытом окне вместо look (правка профиля,
+    см. ops/vk_edit.py); hold_min — на сколько минут бронь от метёлки бота."""
     from playwright.sync_api import sync_playwright
     pid, name = str(profile["id"]), profile.get("name") or ""
     if name in manual_hold.held():
         return BUSY, "занят вручную"
     if str(undetectable.get_profile(pid).get("status")).lower() in ("started", "locked"):
         return BUSY, "профиль открыт или залочен"
-    manual_hold.hold(name, 15)              # метёлка бота не закроет профиль посреди проверки
+    manual_hold.hold(name, hold_min)        # метёлка бота не закроет профиль посреди проверки
     ours, sure = True, False                # до запроса: прервут на запуске — закроем
     try:
         try:
@@ -228,7 +230,7 @@ def check(profile: dict) -> tuple[str, str]:
                                                   timeout=CDP_TIMEOUT_MS)
             context = browser.contexts[0] if browser.contexts else browser.new_context()
             page = context.pages[0] if context.pages else context.new_page()
-            return look(context, page)
+            return (inspect or look)(context, page)
     finally:
         stopping = isinstance(sys.exc_info()[1], KeyboardInterrupt)
         # второй Ctrl+C не должен оборвать закрытие

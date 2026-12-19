@@ -1,0 +1,527 @@
+"""Правка профилей VK: разбор таблицы, очередь, исполнитель, API и итог скрипта."""
+
+import json
+import os
+import subprocess
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+import db
+import vk_edit
+
+import importlib.util  # noqa: E402
+
+# скрипт ops/vk_edit.py грузим под своим именем: «vk_edit» занято модулем очереди
+_spec = importlib.util.spec_from_file_location(
+    "ops_vk_edit", Path(__file__).resolve().parent.parent / "ops" / "vk_edit.py")
+script = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(script)
+
+
+@pytest.fixture
+def base(monkeypatch, tmp_path):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db")
+    return tmp_path
+
+
+def _acc(name, vk_id="123456789", status="logged_in"):
+    with db.connect() as c:
+        db.upsert_account(c, {"name": name, "vk_login": "l", "vk_password": "p"})
+        if vk_id:
+            db.set_vk_id(c, name, vk_id)
+        db.set_status(c, name, status)
+
+
+# --- разбор ------------------------------------------------------------------
+
+def test_parse_fio():
+    assert vk_edit.parse_fio("  Иван   Петров ") == ("Иван", "Петров")
+    assert vk_edit.parse_fio("Анна-Мария О'Нил") == ("Анна-Мария", "О'Нил")
+    for bad in ("Иван", "Иван Петрович Сидоров", "Иван 123", ""):
+        with pytest.raises(ValueError):
+            vk_edit.parse_fio(bad)
+
+
+def test_parse_sex():
+    assert vk_edit.parse_sex("М") == "m" and vk_edit.parse_sex("жен.") == "f"
+    assert vk_edit.parse_sex("female") == "f"
+    with pytest.raises(ValueError):
+        vk_edit.parse_sex("?")
+
+
+def test_parse_bday():
+    today = date(2026, 12, 19)
+    assert vk_edit.parse_bday("1.2.1990", today) == "01.02.1990"
+    assert vk_edit.parse_bday("1990-02-01", today) == "01.02.1990"
+    assert vk_edit.parse_bday("19/12/2012", today) == "19.12.2012"      # ровно 14
+    for bad in ("31.02.1990", "20.12.2012", "01.01.1900", "1990"):
+        with pytest.raises(ValueError):
+            vk_edit.parse_bday(bad, today)
+
+
+def test_norm_vk_id():
+    assert vk_edit.norm_vk_id("id123456789") == "123456789"
+    assert vk_edit.norm_vk_id("https://vk.com/id42 ") == "42"
+    assert vk_edit.norm_vk_id("123 | Иван") == "123"
+    assert vk_edit.norm_vk_id("vk.ru/Durov") == "durov"
+    assert vk_edit.norm_vk_id("") == "" and vk_edit.norm_vk_id("а б") == ""
+
+
+def test_plan_item_and_steps():
+    p = vk_edit.plan_item({"fio": "Иван Петров", "sex": "м", "bday": "01.02.1990",
+                           "city": " Санкт-Петербург ", "photo": "a.jpg"}, {"a.jpg"})
+    assert p == {"first": "Иван", "last": "Петров", "sex": "m", "bday": "01.02.1990",
+                 "city": "Санкт-Петербург", "photo": "a.jpg"}
+    assert vk_edit.steps_of(p) == ["name", "sex", "bday", "city", "photo"]
+    assert vk_edit.steps_of({"city": "X"}) == ["city"]
+    with pytest.raises(ValueError, match="не загружено"):
+        vk_edit.plan_item({"photo": "b.jpg"}, {"a.jpg"})
+    with pytest.raises(ValueError, match="нечего"):
+        vk_edit.plan_item({"fio": " "}, set())
+
+
+def test_safe_file_name():
+    assert vk_edit.safe_file_name("..\\..\\x/1.1.1 Денис.JPG") == "1.1.1 Денис.jpg"
+    assert vk_edit.safe_file_name("a<b>.png") == "a_b_.png"
+
+
+# --- очередь -----------------------------------------------------------------
+
+def test_queue_lifecycle(base):
+    with db.connect() as c:
+        a, b = db.vk_edit_add(c, "b1", [("A", {"city": "X"}), ("B", {"city": "Y"})], "me")
+        assert db.vk_edit_busy(c) == {"A", "B"}
+        assert db.vk_edit_next(c)["id"] == a
+        assert db.vk_edit_start(c, a) and not db.vk_edit_start(c, a)
+        assert db.vk_edit_cancel(c, ["B"]) == ["B"]
+        assert not db.vk_edit_start(c, b)                 # снятую не начать
+        db.vk_edit_finish(c, a, "ok", {"done": ["city"]})
+        last = db.vk_edit_latest(c)
+    assert last["A"]["status"] == "ok" and last["A"]["result"]["done"] == ["city"]
+    assert last["B"]["status"] == "cancelled"
+
+
+def test_recover_marks_running_unknown(base):
+    with db.connect() as c:
+        a, b = db.vk_edit_add(c, "b1", [("A", {}), ("B", {})])
+        db.vk_edit_start(c, a)
+        assert db.vk_edit_recover(c) == 1
+        assert db.vk_edit_get(c, a)["status"] == "failed"
+        assert "исход неизвестен" in db.vk_edit_get(c, a)["result"]["message"]
+        assert db.vk_edit_get(c, b)["status"] == "queued"   # очередь доделается
+
+
+# --- исполнитель -------------------------------------------------------------
+
+class FakeRun:
+    def __init__(self, answers):
+        self.answers = list(answers)
+        self.payloads = []
+
+    def __call__(self, cmd, input=None, **kw):
+        self.payloads.append(json.loads(input))
+        ans = self.answers.pop(0)
+        if isinstance(ans, Exception):
+            raise ans
+        return subprocess.CompletedProcess(cmd, 0, stdout="log\n" + json.dumps(ans), stderr="")
+
+
+def _runner(answers):
+    run = FakeRun(answers)
+    rests = []
+    r = vk_edit.Runner(run=run, pause=lambda: rests.append(1) or 0)
+    return r, run, rests
+
+
+def _drain(r):
+    while r.run_next():
+        pass
+
+
+def test_runner_passes_task_and_records(base, monkeypatch):
+    monkeypatch.setattr(vk_edit, "SWEEP_AGE", -1)
+    _acc("1.1.1 Ден", vk_id="id42")
+    folder = vk_edit.files_root() / "b1"
+    folder.mkdir(parents=True)
+    (folder / "a.jpg").write_bytes(b"\xff\xd8\xff")
+    with db.connect() as c:
+        db.vk_edit_add(c, "b1", [("1.1.1 Ден", {"first": "И", "last": "П", "photo": "a.jpg"})])
+    r, run, _ = _runner([{"status": "ok", "stage": "steps", "done": ["name", "photo"]}])
+    _drain(r)
+    p = run.payloads[0]
+    assert p["vk_id"] == "42" and p["steps"] == ["name", "photo"]
+    assert p["photo"] == str(folder / "a.jpg")
+    assert p["budget"] < vk_edit.TIMEOUT and p["run_lock"].endswith("vk-edit-run.lock")
+    with db.connect() as c:
+        assert db.vk_edit_latest(c)["1.1.1 Ден"]["status"] == "ok"
+    assert not folder.exists()                    # отправка закончена — фото убраны
+
+
+def test_runner_skips_without_id_or_account(base):
+    _acc("A", vk_id="")
+    with db.connect() as c:
+        db.vk_edit_add(c, "b1", [("A", {"city": "X"}), ("Нет", {"city": "X"})])
+    r, run, rests = _runner([])
+    _drain(r)
+    assert run.payloads == [] and rests == []     # скрипт не звали, паузы не было
+    with db.connect() as c:
+        last = db.vk_edit_latest(c)
+    assert last["A"]["status"] == "skipped" and "ID" in last["A"]["result"]["message"]
+    assert last["Нет"]["status"] == "skipped"
+
+
+def test_runner_pauses_only_after_touched(base):
+    for n in ("A", "B", "C"):
+        _acc(n)
+    with db.connect() as c:
+        db.vk_edit_add(c, "b1", [(n, {"city": "X"}) for n in ("A", "B", "C")])
+    r, run, rests = _runner([
+        {"status": "skipped", "stage": "preflight", "message": "занят"},
+        {"status": "ok", "stage": "steps", "done": ["city"]},
+        {"status": "ok", "stage": "steps", "done": ["city"]}])
+    _drain(r)
+    assert len(run.payloads) == 3 and len(rests) == 1
+
+
+def test_runner_pause_survives_empty_queue_and_cancel(base):
+    for n in ("A", "B", "C"):
+        _acc(n)
+    with db.connect() as c:
+        db.vk_edit_add(c, "b1", [("A", {"city": "X"})])
+    run = FakeRun([{"status": "ok", "stage": "steps", "done": ["city"]}] * 2)
+    r = vk_edit.Runner(run=run, pause=lambda: 0.4)
+    _drain(r)
+    with db.connect() as c:          # очередь опустела — и тут же новая отправка
+        db.vk_edit_add(c, "b2", [("B", {"city": "X"}), ("C", {"city": "X"})])
+    assert r.run_next() and len(run.payloads) == 1     # сначала ждёт, не правит
+    with db.connect() as c:
+        db.vk_edit_cancel(c, ["B"])  # пока ждали, строку сняли
+    _drain(r)
+    assert [p["name"] for p in run.payloads] == ["A", "C"]
+
+
+def test_runner_waits_for_old_script_after_restart(base):
+    from tg_lock import ProcessLock
+    _acc("A")
+    with db.connect() as c:
+        (a,) = db.vk_edit_add(c, "b1", [("A", {"city": "X"})])
+        db.vk_edit_start(c, a)
+    old = ProcessLock(vk_edit.run_lock_path())
+    assert old.acquire()             # скрипт от прежнего процесса ещё работает
+    r = vk_edit.Runner(run=FakeRun([]), pause=lambda: 0)
+    try:
+        assert not r._own()
+        with db.connect() as c:
+            assert db.vk_edit_get(c, a)["status"] == "running"
+    finally:
+        old.release()
+    assert r._own()
+    with db.connect() as c:
+        assert db.vk_edit_get(c, a)["status"] == "failed"
+    assert r._last_edit is not None  # оборванная правка — пауза и перед следующей
+    r._plock.release()
+
+
+def test_sweep_keeps_fresh_folders(base):
+    d = vk_edit.files_root() / "gone"
+    d.mkdir(parents=True)
+    vk_edit.sweep()
+    assert d.exists()                # только что записали — отправка ещё не в базе
+    os.utime(d, (0, 0))
+    vk_edit.sweep()
+    assert not d.exists()
+
+
+def test_runner_halt_cancels_rest_of_batch(base):
+    for n in ("A", "B", "C"):
+        _acc(n)
+    with db.connect() as c:
+        db.vk_edit_add(c, "b1", [("A", {"city": "X"}), ("B", {"city": "X"})])
+        db.vk_edit_add(c, "b2", [("C", {"city": "X"})])
+    r, run, _ = _runner([
+        {"status": "failed", "stage": "steps", "halt": True, "message": "VK показал капчу"},
+        {"status": "ok", "stage": "steps", "done": ["city"]}])
+    _drain(r)
+    with db.connect() as c:
+        last = db.vk_edit_latest(c)
+    assert last["B"]["status"] == "cancelled" and "капчу" in last["B"]["result"]["message"]
+    assert last["C"]["status"] == "ok"            # другая отправка своё доделала
+
+
+def test_runner_antik_down_three_times_stops_all(base):
+    for n in "ABCD":
+        _acc(n)
+    with db.connect() as c:
+        db.vk_edit_add(c, "b1", [(n, {"city": "X"}) for n in "ABCD"])
+    down = {"status": "skipped", "stage": "preflight", "state": "antik", "message": "антик"}
+    r, run, _ = _runner([down, down, down])
+    _drain(r)
+    with db.connect() as c:
+        assert db.vk_edit_latest(c)["D"]["status"] == "cancelled"
+
+
+def test_runner_bad_answer_and_timeout(base):
+    _acc("A")
+    _acc("B")
+    with db.connect() as c:
+        db.vk_edit_add(c, "b1", [("A", {"city": "X"}), ("B", {"city": "X"})])
+    run_calls = []
+
+    def run(cmd, **kw):
+        run_calls.append(1)
+        if len(run_calls) == 1:
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="Traceback\nBoom")
+        raise subprocess.TimeoutExpired(cmd, 1)
+    r = vk_edit.Runner(run=run, pause=lambda: 0)
+    _drain(r)
+    with db.connect() as c:
+        last = db.vk_edit_latest(c)
+    assert last["A"]["status"] == "failed" and "Boom" in last["A"]["result"]["message"]
+    assert "исход неизвестен" in last["B"]["result"]["message"]
+
+
+# --- API -----------------------------------------------------------------------
+
+fastapi = pytest.importorskip("fastapi")
+
+
+@pytest.fixture
+def client(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    import bot
+    import webapp
+    import webauth
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db")
+    for env in ("TELEGRAM_ADMINS", "TELEGRAM_ISSUERS", "TELEGRAM_USERS"):
+        monkeypatch.delenv(env, raising=False)
+    monkeypatch.setattr(bot, "ADMINS_FILE", tmp_path / "a.txt")
+    monkeypatch.setattr(bot, "ISSUERS_FILE", tmp_path / "i.txt")
+    monkeypatch.setattr(bot, "USERS_FILE", tmp_path / "u.txt")
+    monkeypatch.setattr(webapp, "_bot_token", lambda: "1:T")
+    monkeypatch.setattr(vk_edit.runner, "wake", lambda: None)
+    with db.connect() as c:
+        db.set_role(c, "1", "admin")
+        db.set_role(c, "2", "issuer")
+    cl = TestClient(webapp.app, base_url="https://testserver")
+    cl.hdr = lambda uid: {"X-Telegram-Init-Data": webauth.build_init_data("1:T", {"id": uid})}
+    return cl
+
+
+JPG = b"\xff\xd8\xff" + b"0" * 10
+
+
+def _post(cl, items, files=(), uid=1):
+    return cl.post("/api/vk/edit", headers=cl.hdr(uid),
+                   data={"plan": json.dumps({"items": items})},
+                   files=[("photos", (n, b, "image/jpeg")) for n, b in files])
+
+
+def test_api_queues_and_saves_photos(client):
+    _acc("A")
+    _acc("B", vk_id="")
+    _acc("C")
+    r = _post(client, [{"name": "A", "fio": "Иван Петров", "photo": "x.jpg"},
+                       {"name": "B", "city": "Москва"}, {"name": "C", "city": "Москва"}],
+              files=[("x.jpg", JPG)])
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["queued"] == 2 and [s["name"] for s in d["skipped"]] == ["B"]
+    with db.connect() as c:
+        rows = {e["name"]: e for e in db.vk_edit_latest(c).values()}
+    p = rows["A"]["params"]
+    assert p["photo"] == "001.jpg"
+    assert (vk_edit.files_root() / rows["A"]["batch"] / p["photo"]).read_bytes() == JPG
+    # второй раз — уже в очереди
+    r = _post(client, [{"name": "C", "city": "Москва"}])
+    assert r.status_code == 400 and "уже в очереди" in r.json()["detail"]
+
+
+def test_api_admin_only_and_validates(client):
+    _acc("A")
+    assert _post(client, [{"name": "A", "city": "Москва"}], uid=2).status_code == 403
+    r = _post(client, [{"name": "A", "fio": "Иван"}])
+    assert r.status_code == 400 and "Имя Фамилия" in r.json()["detail"]
+    r = _post(client, [{"name": "A", "photo": "x.jpg"}], files=[("x.jpg", b"not an image")])
+    assert r.status_code == 400 and "не картинка" in r.json()["detail"]
+
+
+def test_api_accounts_shows_edit_to_admin_only(client):
+    _acc("A")
+    with db.connect() as c:
+        (i,) = db.vk_edit_add(c, "b", [("A", {"city": "X"})])
+        db.vk_edit_start(c, i)
+        db.vk_edit_finish(c, i, "partial", {"done": ["city"], "failed": {"photo": "нет"},
+                                            "message": "фото: нет", "stage": "steps"})
+    adm = client.get("/api/accounts", headers=client.hdr(1)).json()["items"]
+    v = next(x for x in adm if x["name"] == "A")["vk_edit"]
+    assert v["status"] == "partial" and v["steps"] == ["city"] and v["failed"] == {"photo": "нет"}
+    iss = client.get("/api/accounts", headers=client.hdr(2)).json()["items"]
+    assert "vk_edit" not in next(x for x in iss if x["name"] == "A")
+
+
+def test_api_cancel(client):
+    _acc("A")
+    _post(client, [{"name": "A", "city": "Москва"}])
+    r = client.post("/api/vk/edit/cancel", headers=client.hdr(1), json={"names": ["A"]})
+    assert r.json()["cancelled"] == ["A"]
+
+
+# --- скрипт: итог ------------------------------------------------------------
+
+def test_finish_statuses():
+    t = {"steps": ["name", "city", "photo"]}
+    ok = script.finish(t, {"done": ["name", "city"], "pending": [], "failed": {},
+                           "stage": "steps"})
+    assert ok["failed"] == {"photo": "не дошли"} and ok["status"] == "partial"
+    full = script.finish(t, {"done": ["city", "photo"], "pending": ["name"], "failed": {},
+                             "stage": "steps"})
+    assert full["status"] == "ok"
+    pre = script.finish(t, {"done": [], "pending": [], "failed": {}, "stage": "preflight",
+                            "message": "занят: идёт замена"})
+    assert pre["status"] == "skipped" and pre["message"] == "занят: идёт замена"
+    bad = script.finish(t, {"done": [], "pending": [], "failed": {"city": "нет"},
+                            "stage": "steps"})
+    assert bad["status"] == "failed" and bad["message"].startswith("город: нет")
+
+
+def test_run_skips_without_opening(monkeypatch):
+    task = {"name": "1.1.1 Ден", "vk_id": "42", "steps": ["city"], "city": "X"}
+    monkeypatch.setattr(script.undetectable, "list_profiles", lambda: [])
+    assert script.run(task)["state"] == "antik"
+    profs = [{"id": "p1", "name": "1.1.1 Ден"}, {"id": "p2", "name": "1.1.1  ден"}]
+    monkeypatch.setattr(script.undetectable, "list_profiles", lambda: profs)
+    res = script.run(task)
+    assert res["status"] == "skipped" and "2 профиля" in res["message"]
+    monkeypatch.setattr(script.undetectable, "list_profiles", lambda: profs[:1])
+    monkeypatch.setattr(script.check_vk, "busy_reason", lambda *a: "идёт замена")
+    opened = []
+    monkeypatch.setattr(script.check_vk, "check", lambda *a, **k: opened.append(1))
+    res = script.run(task)
+    assert res["status"] == "skipped" and "идёт замена" in res["message"] and not opened
+
+
+def test_run_other_account_in_profile_is_untouched(monkeypatch):
+    task = {"name": "A", "vk_id": "42", "steps": ["city"], "city": "X"}
+    monkeypatch.setattr(script.undetectable, "list_profiles", lambda: [{"id": "p", "name": "A"}])
+    monkeypatch.setattr(script.check_vk, "busy_reason", lambda *a: "")
+    monkeypatch.setattr(script.check_vk, "look", lambda c, p: (script.check_vk.ALIVE, ""))
+    monkeypatch.setattr(script, "session_ids", lambda page: {"777"})
+    touched = []
+    monkeypatch.setattr(script, "edit_city", lambda *a: touched.append(1))
+    monkeypatch.setattr(script.check_vk, "check",
+                        lambda prof, inspect=None, hold_min=0: inspect(object(), object()))
+    res = script.run(task)
+    assert res["status"] == "skipped" and "другой аккаунт" in res["message"] and not touched
+    monkeypatch.setattr(script, "session_ids", lambda page: {"42"})
+    monkeypatch.setattr(script, "edit_city",
+                        lambda page, t, r: r["done"].append("city"))
+    res = script.run(task)
+    assert res["status"] == "ok" and res["done"] == ["city"]
+
+
+def test_city_part():
+    assert script.city_part("Москва, Россия") == "москва"
+    assert script.city_part("Киров (Кировская обл.)") == "киров"
+    assert script.city_part(" Орёл\nРоссия") == "орел"
+
+
+class FakeOption:
+    def __init__(self, first, full):
+        self.first, self.full = first, full
+
+    def evaluate(self, js):
+        return self.first
+
+    def inner_text(self, timeout=0):
+        return self.full
+
+
+def test_city_options_exact_name_and_region():
+    kirov = FakeOption("Киров", "Киров\nКировская область")
+    kaluga = FakeOption("Киров", "Киров\nКалужская область")
+    kirovsk = FakeOption("Кировск", "Кировск\nМурманская область")
+    want = script.city_want("Киров")
+    assert want == ("киров", "")
+    assert [script.option_matches(o, *want) for o in (kirovsk, kirov, kaluga)] == \
+        [False, True, True]
+    want = script.city_want("Киров, Калужская область")
+    assert [script.option_matches(o, *want) for o in (kirov, kaluga)] == [False, True]
+
+
+def _open(monkeypatch, close_fails=False):
+    """check_vk.check без антика: inspect зовётся сразу, закрытие можно уронить."""
+    monkeypatch.setattr(script.undetectable, "list_profiles", lambda: [{"id": "p", "name": "A"}])
+    monkeypatch.setattr(script.check_vk, "busy_reason", lambda *a: "")
+    monkeypatch.setattr(script, "pause", lambda *a: None)
+
+    def check(prof, inspect=None, hold_min=0):
+        try:
+            return inspect(object(), object())
+        finally:
+            if close_fails:
+                raise script.check_vk.LeftOpen("A")
+    monkeypatch.setattr(script.check_vk, "check", check)
+
+
+def test_run_captcha_in_preflight_halts(monkeypatch):
+    _open(monkeypatch)
+    monkeypatch.setattr(script.check_vk, "look", lambda c, p: (script.check_vk.UNCLEAR, "капча"))
+    res = script.run({"name": "A", "vk_id": "42", "steps": ["city"], "city": "X"})
+    assert res["halt"] and res["status"] == "skipped"
+
+
+def test_run_keeps_halt_when_profile_left_open(monkeypatch):
+    _open(monkeypatch, close_fails=True)
+    monkeypatch.setattr(script, "preflight", lambda c, p, t: "42")
+
+    def boom(page, t, r):
+        raise script.Halt("VK показал капчу")
+    monkeypatch.setattr(script, "edit_city", boom)
+    res = script.run({"name": "A", "vk_id": "42", "steps": ["city"], "city": "X"})
+    assert res["halt"] and "капчу" in res["message"] and "не закрылся" in res["message"]
+
+
+def test_run_stops_steps_when_time_is_up(monkeypatch):
+    _open(monkeypatch)
+    monkeypatch.setattr(script, "preflight", lambda c, p, t: "42")
+    calls = []
+    monkeypatch.setattr(script, "edit_personal", lambda *a: calls.append("p"))
+    monkeypatch.setattr(script, "edit_city", lambda *a: calls.append("c"))
+    res = script.run({"name": "A", "vk_id": "42", "steps": ["sex", "city"], "sex": "m",
+                      "city": "X", "budget": -1})
+    assert not calls and res["status"] == "failed"
+    assert "не хватило времени" in res["failed"]["city"]
+
+
+def test_run_refuses_while_old_script_runs(monkeypatch, tmp_path):
+    from tg_lock import ProcessLock
+    _open(monkeypatch)
+    old = ProcessLock(tmp_path / "run.lock")
+    assert old.acquire()
+    try:
+        res = script.run({"name": "A", "vk_id": "42", "steps": ["city"], "city": "X",
+                          "run_lock": str(tmp_path / "run.lock")})
+    finally:
+        old.release()
+    assert res["status"] == "skipped" and "прежняя правка" in res["message"]
+
+
+def test_run_halt_reports_and_flags(monkeypatch):
+    task = {"name": "A", "vk_id": "42", "steps": ["name", "city"], "first": "И", "last": "П",
+            "city": "X"}
+    monkeypatch.setattr(script.undetectable, "list_profiles", lambda: [{"id": "p", "name": "A"}])
+    monkeypatch.setattr(script.check_vk, "busy_reason", lambda *a: "")
+    monkeypatch.setattr(script, "preflight", lambda c, p, t: "42")
+
+    def boom(page, t, r):
+        r["done"].append("name")
+        raise script.Halt("VK показал капчу")
+    monkeypatch.setattr(script, "edit_personal", boom)
+    monkeypatch.setattr(script, "pause", lambda *a: None)
+    monkeypatch.setattr(script.check_vk, "check",
+                        lambda prof, inspect=None, hold_min=0: inspect(object(), object()))
+    res = script.run(task)
+    assert res["halt"] and res["status"] == "partial"
+    assert res["failed"] == {"city": "VK показал капчу"}

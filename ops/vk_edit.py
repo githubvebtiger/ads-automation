@@ -1,0 +1,723 @@
+"""Правка одного профиля VK в антике: имя и фамилия, пол, дата рождения, город, фото.
+
+Запускает vk_edit.Runner (сайт). Задание — одна строка JSON в stdin:
+    {"name", "profile_id", "cloud_id", "vk_id", "steps": [...],
+     "first", "last", "sex": "m"|"f", "bday": "ДД.ММ.ГГГГ", "city", "photo": путь}
+Ответ — одна строка JSON в stdout (последняя):
+    {"status": ok|partial|failed|skipped, "stage": preflight|steps, "message",
+     "done": [...], "pending": [...], "failed": {шаг: причина}, "state", "halt"}
+
+Порядок: профиль открывается так же бережно, как в ops/check_vk.py (занятые не
+трогаем, бронь от метёлки бота ставим, окно закрываем сами). Дальше лента — вход
+есть, и ID страницы совпадает с панелью; только потом правки. stage=preflight —
+аккаунт не тронут; steps — что-то уже могли поменять.
+
+Где что лежит (разведка на живом профиле, 2026-12):
+* имя, фамилия, пол, дата рождения — id.vk.ru «Мои данные»: поля «Введите имя» и
+  «Введите фамилию», выпадающие списки «Пол» и три списка даты (день, месяц, год),
+  одна кнопка «Сохранить» (неактивна, пока ничего не поменяли);
+* город — vk.ru/edit/contacts, список data-testid=profile-edit-contacts-city и
+  кнопка data-testid=profile-edit-save-button; подсказка — «Киров» и строкой ниже
+  «Кировская область», одноимённых городов несколько;
+* фото — своя страница vk.ru/id…, меню аватарки (#profile_avatar_<id>) → «Изменить
+  фото». Кнопка «Загрузить фото» на странице — это альбом, её не трогаем.
+Если VK что-то переставит, шаг упадёт с причиной, а снимок и список полей страницы
+лягут в logs/vk_edit/ — по ним шаг и чинят.
+"""
+
+import json
+import random
+import re
+import sys
+import time
+import traceback
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "ops"))
+
+import check_vk       # noqa: E402
+import undetectable   # noqa: E402
+import vk_login       # noqa: E402
+from tg_lock import ProcessLock  # noqa: E402
+
+PERSONAL_URL = "https://id.vk.ru/account/#/personal"
+CONTACTS_URL = "https://vk.ru/edit/contacts"
+PAGE_URL = "https://vk.ru/id{uid}"
+DIAG_DIR = ROOT / "logs" / "vk_edit"
+HOLD_MIN = 20
+WAIT_MS = 20000
+
+STEPS = ("name", "sex", "bday", "city", "photo")
+STEP_TEXT = {"name": "имя", "sex": "пол", "bday": "дата рождения", "city": "город",
+             "photo": "фото"}
+PREFLIGHT_TEXT = {
+    check_vk.LOGGED_OUT: "разлогинен — сначала обычный вход",
+    check_vk.BANNED: "страница в бане",
+    check_vk.PROXY: "прокси не работает",
+    check_vk.UNCLEAR: "не понял, что открылось вместо ленты",
+}
+SAVED = ("сохранен", "изменения сохранены", "данные обновлены")
+MODERATION = ("заявк", "на проверк", "модерац", "рассмотр")
+TOO_OFTEN = ("слишком часто", "слишком много попыток", "too many")
+# где VK пишет о запретах: окна, всплывашки, предупреждения — не текст постов на стене
+NOTICES = ("[role=alert], [role=alertdialog], [role=dialog], [role=status], "
+           "[class*=Snackbar], [class*=snackbar]")
+MONTHS = (r"^янв", r"^фев", r"^мар", r"^апр", r"^ма[йя]", r"^июн", r"^июл", r"^авг",
+          r"^сен", r"^окт", r"^ноя", r"^дек")
+SEX_TEXT = {"m": "мужской", "f": "женский"}
+SAVE = re.compile(r"^\s*Сохранить\s*$")
+PHOTO_OK = re.compile(r"^\s*(сохранить|сохранить и продолжить|сохранить изменения|готово|"
+                      r"продолжить|применить)\s*$", re.I)
+
+
+class Skip(Exception):
+    """До правок дело не дошло: аккаунт не тронут."""
+
+    def __init__(self, message: str, state: str = ""):
+        super().__init__(message)
+        self.state = state
+
+
+class Halt(Exception):
+    """VK просит остановиться (капча, «слишком часто»): дальше не правим никого."""
+
+
+def say(*a):
+    print(*a, file=sys.stderr, flush=True)
+
+
+def norm(s) -> str:
+    return " ".join(str(s or "").split()).lower().replace("ё", "е")
+
+
+# --- страница ----------------------------------------------------------------
+
+def body(page) -> str:
+    try:
+        return norm(page.locator("body").inner_text(timeout=5000))
+    except Exception:
+        return ""
+
+
+def pause(page, a=1200, b=2600):
+    vk_login._pause(page, a, b)
+
+
+def notices(page) -> str:
+    """Текст окон и всплывашек VK. На стене могут быть те же слова — её не читаем."""
+    out = []
+    try:
+        for el in page.locator(NOTICES).all()[:20]:
+            try:
+                if el.is_visible():
+                    out.append(el.inner_text(timeout=1500))
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return norm(" ".join(out))
+
+
+def watch(page, before: str = "") -> None:
+    """После каждого действия: капча или «слишком часто» — стоп для всей отправки.
+    before — текст окон до действия: старое предупреждение не считаем новым."""
+    if vk_login._has_captcha(page):
+        raise Halt("VK показал капчу")
+    text = notices(page)
+    if any(m in text and m not in before for m in TOO_OFTEN):
+        raise Halt("VK пишет «слишком часто» — правки придержаны")
+
+
+def goto(page, url: str) -> None:
+    try:
+        page.goto(url, wait_until="domcontentloaded", timeout=45000)
+    except Exception as exc:
+        code = re.search(r"ERR_[A-Z_]+", str(exc))
+        raise RuntimeError("страница не открылась: " + (code.group(0) if code else
+                                                       exc.__class__.__name__)) from None
+    pause(page, 2000, 3000)
+    watch(page)
+
+
+def appear(loc, ms: int = WAIT_MS) -> bool:
+    try:
+        loc.first.wait_for(state="visible", timeout=ms)
+        return True
+    except Exception:
+        return False
+
+
+def diag(page, task: dict, step: str) -> None:
+    """Снимок и список полей страницы — по нему чинят шаг, если VK что-то поменял."""
+    try:
+        DIAG_DIR.mkdir(parents=True, exist_ok=True)
+        stem = re.sub(r"[^\w\-]+", "_", f"{task.get('name', '')}_{step}")[:80]
+        page.screenshot(path=str(DIAG_DIR / f"{stem}.png"))
+        host, path = vk_login._url_parts(page)
+        try:
+            snap = page.locator("body").aria_snapshot()
+        except Exception as exc:
+            snap = f"aria_snapshot n/a: {exc.__class__.__name__}"
+        (DIAG_DIR / f"{stem}.txt").write_text(f"{host}{path}\n{snap}", encoding="utf-8")
+    except Exception:
+        pass
+
+
+def type_into(page, el, text: str) -> None:
+    el.click()
+    pause(page, 300, 700)
+    el.press("Control+A")
+    el.press("Delete")
+    el.type(text, delay=random.randint(70, 140))
+    pause(page, 400, 900)
+
+
+def value_of(el) -> str:
+    try:
+        return el.input_value(timeout=3000) or ""
+    except Exception:
+        try:
+            return el.inner_text(timeout=3000) or ""
+        except Exception:
+            return ""
+
+
+def choose(page, el, ok) -> bool:
+    """Выбрать пункт выпадающего списка VK (combobox → option) по условию ok(текст)."""
+    el.click()
+    pause(page, 600, 1200)
+    for o in page.get_by_role("option").all():
+        try:
+            if ok(o.inner_text(timeout=2000)):
+                o.scroll_into_view_if_needed(timeout=3000)
+                o.click()
+                pause(page, 500, 1000)
+                return True
+        except Exception:
+            continue
+    page.keyboard.press("Escape")
+    return False
+
+
+def dialog_text(page) -> str:
+    """Текст открытого окна (подтверждение кодом и т.п.), если оно есть."""
+    try:
+        d = page.get_by_role("dialog")
+        if d.count() and d.first.is_visible():
+            return norm(d.first.inner_text(timeout=2000))[:160]
+    except Exception:
+        pass
+    return ""
+
+
+def press_save(page, btn) -> str:
+    """Жмёт «Сохранить» и ждёт ответа VK: saved | moderation | error:<текст> | unknown."""
+    for _ in range(10):
+        if btn.is_enabled():
+            break
+        pause(page, 400, 600)
+    else:
+        return "error:кнопка «Сохранить» не нажимается — VK не принял введённое"
+    before, seen = body(page), notices(page)
+    btn.click()
+    for _ in range(14):
+        pause(page, 500, 700)
+        watch(page, seen)
+        text = body(page)
+        if any(m in text and m not in before for m in MODERATION):
+            return "moderation"
+        if any(m in text and m not in before for m in SAVED):
+            return "saved"
+        dlg = dialog_text(page)
+        if dlg:
+            page.keyboard.press("Escape")
+            return "error:VK открыл окно: " + dlg
+    return "unknown"
+
+
+# --- проверки до правок --------------------------------------------------------
+
+def session_ids(page) -> set[str]:
+    """Кто вошёл на vk.ru: числовой id (window.vk.id) и адрес своей страницы из шапки."""
+    found = set()
+    try:
+        uid = page.evaluate("() => (window.vk && window.vk.id) ? String(window.vk.id) : ''")
+        if re.fullmatch(r"\d{1,20}", uid or ""):
+            found.add(uid)
+    except Exception:
+        pass
+    try:
+        href = page.locator("[data-testid=header-profile-menu-button]").first.get_attribute(
+            "href", timeout=3000) or ""
+        tail = href.rstrip("/").rsplit("/", 1)[-1].lower()
+        m = re.fullmatch(r"id(\d{1,20})", tail)
+        if m:
+            found.add(m.group(1))
+        elif re.fullmatch(r"[a-z0-9_.]{2,64}", tail):
+            found.add(tail)
+    except Exception:
+        pass
+    return found
+
+
+def preflight(context, page, task: dict) -> str:
+    """Вход есть и это тот самый аккаунт. Вернёт числовой id страницы."""
+    verdict, detail = check_vk.look(context, page)
+    if verdict != check_vk.ALIVE and (detail == "капча" or vk_login._has_captcha(page)):
+        raise Halt("VK показал капчу")
+    if verdict != check_vk.ALIVE:
+        raise Skip(PREFLIGHT_TEXT.get(verdict, verdict) + (f" ({detail})" if detail else ""),
+                   state="proxy" if verdict == check_vk.PROXY else "")
+    ids = session_ids(page)
+    if not ids:
+        diag(page, task, "id")
+        raise Skip("не смог прочитать ID страницы — не с чем сверить")
+    if str(task["vk_id"]).lower() not in ids:
+        raise Skip("в профиле другой аккаунт VK: ID не совпадает с панелью")
+    return next((i for i in ids if i.isdigit()), "")
+
+
+# --- правки ------------------------------------------------------------------
+
+def personal_fields(page) -> dict | None:
+    """Поля «Мои данные». Списки даты — три combobox сразу после «Пол».
+    Форма рисуется скриптом через несколько секунд: сначала ждём её, потом читаем
+    списки. None — форма так и не появилась."""
+    boxes = page.get_by_role("combobox")
+    sex = page.get_by_role("combobox", name="Пол", exact=True)
+    out = {"first": page.get_by_role("textbox", name="Введите имя", exact=True),
+           "last": page.get_by_role("textbox", name="Введите фамилию", exact=True),
+           "sex": sex, "save": page.get_by_role("button", name=SAVE)}
+    if not appear(out["last"]):
+        return None
+    appear(sex, 5000)
+    try:
+        labels = [b.get_attribute("aria-label") or "" for b in boxes.all()]
+        i = labels.index("Пол")
+        out["date"] = [boxes.nth(i + k) for k in (1, 2, 3)] if len(labels) >= i + 4 else []
+    except ValueError:
+        out["date"] = []
+    return out
+
+
+def bday_checks(bday: str):
+    d, m, y = (int(x) for x in bday.split("."))
+    return ((lambda t: norm(t) in (str(d), f"{d:02d}")),
+            (lambda t: bool(re.search(MONTHS[m - 1], norm(t))) or norm(t) in (str(m), f"{m:02d}")),
+            (lambda t: norm(t) == str(y)))
+
+
+def edit_personal(page, task: dict, res: dict) -> None:
+    """Имя, фамилия, пол, дата рождения — одна форма «Мои данные», одна кнопка."""
+    steps = [s for s in ("name", "sex", "bday") if s in task["steps"]]
+    if not steps:
+        return
+    goto(page, PERSONAL_URL)
+    f = personal_fields(page)
+    if not f:
+        diag(page, task, "personal")
+        for s in steps:
+            res["failed"][s] = "форма «Мои данные» не открылась"
+        return
+    want_sex = SEX_TEXT.get(task.get("sex"), "")
+    checks = bday_checks(task["bday"]) if "bday" in steps else ()
+    miss, changed = {}, []
+    if "name" in steps:
+        for key in ("first", "last"):
+            el = f[key]
+            if not el.count():
+                miss["name"] = "поле имени не найдено"
+                break
+            if norm(value_of(el.first)) != norm(task[key]):
+                type_into(page, el.first, task[key])
+                changed.append("name")
+    if "sex" in steps:
+        if not f["sex"].count():
+            miss["sex"] = "список «Пол» не найден"
+        elif norm(value_of(f["sex"].first)) != want_sex:
+            if choose(page, f["sex"].first, lambda t: norm(t) == want_sex):
+                changed.append("sex")
+            else:
+                miss["sex"] = "в списке нет нужного пола"
+    if "bday" in steps:
+        if len(f["date"]) != 3:
+            miss["bday"] = "списки даты рождения не найдены"
+        else:
+            for el, ok in zip(f["date"], checks):
+                if ok(value_of(el)):
+                    continue
+                if not choose(page, el, ok):
+                    miss["bday"] = "в списке даты нет нужного значения"
+                    break
+                changed.append("bday")
+    if miss:
+        # часть полей не заполнилась: полуготовую форму не сохраняем
+        diag(page, task, "personal")
+        res["failed"].update(miss)
+        for s in steps:
+            res["failed"].setdefault(s, "не сохраняли: " + "; ".join(miss.values()))
+        return
+    if not changed:
+        res["done"] += steps                      # всё уже так, как просили
+        return
+    outcome = press_save(page, f["save"].first)
+    if outcome.startswith("error:"):
+        diag(page, task, "personal_save")
+        for s in steps:
+            res["failed"][s] = outcome[6:]
+        return
+    # проверяем по самой форме после перезагрузки: ей верим больше, чем всплывашке
+    pause(page, 1500, 2500)
+    goto(page, PERSONAL_URL)
+    f = personal_fields(page)
+    if not f:
+        diag(page, task, "personal_check")
+        for s in steps:
+            res["failed"][s] = "сохранили, но форма после перезагрузки не открылась — " \
+                               "проверьте профиль"
+        return
+    text = body(page)
+    for s in steps:
+        if s == "name":
+            got = norm(value_of(f["first"].first)) == norm(task["first"]) and \
+                norm(value_of(f["last"].first)) == norm(task["last"])
+            if got:
+                res["done"].append(s)
+            elif outcome == "moderation" or any(m in text for m in MODERATION):
+                res["pending"].append(s)
+            else:
+                res["failed"][s] = "VK не сохранил имя"
+        elif s == "sex":
+            if f["sex"].count() and norm(value_of(f["sex"].first)) == want_sex:
+                res["done"].append(s)
+            else:
+                res["failed"][s] = "VK не сохранил пол"
+        elif s == "bday":
+            if len(f["date"]) == 3 and all(ok(value_of(el)) for el, ok in zip(f["date"], checks)):
+                res["done"].append(s)
+            else:
+                res["failed"][s] = "VK не сохранил дату рождения"
+    if any(s in res["failed"] for s in steps):
+        diag(page, task, "personal_check")
+
+
+def city_part(text) -> str:
+    """Название города из поля или подсказки: «Москва, Россия» → «москва»."""
+    return norm(re.split(r"[,\n(]", str(text or ""), maxsplit=1)[0])
+
+
+# первый непустой кусок текста подсказки — само название, дальше область
+FIRST_TEXT = """e => { const w = document.createTreeWalker(e, NodeFilter.SHOW_TEXT);
+  let n; while ((n = w.nextNode())) { const t = n.textContent.trim(); if (t) return t; }
+  return ''; }"""
+
+
+def city_want(text: str) -> tuple[str, str]:
+    """«Киров, Калужская область» → («киров», «калужская область»): одноимённые
+    города VK различает по области, её можно дописать через запятую."""
+    name, _, region = str(text or "").partition(",")
+    return city_part(name), norm(region)
+
+
+def option_matches(o, want: str, region: str) -> bool:
+    """Подсказка VK: «Киров» отдельной строкой, под ней «Кировская область»."""
+    try:
+        name = city_part(o.evaluate(FIRST_TEXT))
+        full = norm(o.inner_text(timeout=2000))
+    except Exception:
+        return False
+    return name == want and (not region or region in full)
+
+
+def city_now(box) -> str:
+    """Какой город сейчас в поле: значение input, иначе строки самого блока
+    (подпись «Город» пропускаем)."""
+    el = box.first.get_by_role("combobox")
+    if not el.count():
+        el = box.first.locator("input")
+    if el.count():
+        got = city_part(value_of(el.first))
+        if got:
+            return got
+    try:
+        lines = [city_part(x) for x in box.first.inner_text(timeout=3000).splitlines()]
+    except Exception:
+        return ""
+    return next((x for x in lines if x and x != "город"), "")
+
+
+def edit_city(page, task: dict, res: dict) -> None:
+    """Город — в редактировании профиля на самом VK (в VK ID его нет)."""
+    if "city" not in task["steps"]:
+        return
+    goto(page, CONTACTS_URL)
+    box = page.locator("[data-testid=profile-edit-contacts-city]")
+    if not appear(box):
+        diag(page, task, "city")
+        res["failed"]["city"] = "поле «Город» не найдено"
+        return
+    el = box.first.get_by_role("combobox")
+    if not el.count():
+        el = box.first.locator("input")
+    want, region = city_want(task["city"])
+    # в поле видно только название: с областью сверить нельзя — тогда выбираем заново
+    if city_now(box) == want and not region:
+        res["done"].append("city")
+        return
+    type_into(page, el.first, task["city"].split(",")[0].strip())
+    pause(page, 1500, 2500)
+    picked = False
+    # точное совпадение названия: «Киров» не должен стать «Кировском»; одноимённых
+    # без области — первый, VK ставит выше самый крупный
+    for o in page.get_by_role("option").all():
+        if option_matches(o, want, region):
+            try:
+                o.click()
+                picked = True
+                break
+            except Exception:
+                continue
+    if not picked:
+        diag(page, task, "city_pick")
+        page.keyboard.press("Escape")
+        res["failed"]["city"] = f"VK не предложил город «{task['city']}»"
+        return
+    pause(page, 600, 1200)
+    outcome = press_save(page, page.locator("[data-testid=profile-edit-save-button]").first)
+    if outcome.startswith("error:"):
+        diag(page, task, "city_save")
+        res["failed"]["city"] = outcome[6:]
+        return
+    pause(page, 1500, 2500)
+    goto(page, CONTACTS_URL)
+    box = page.locator("[data-testid=profile-edit-contacts-city]")
+    if appear(box) and city_now(box) == want:
+        res["done"].append("city")
+    else:
+        diag(page, task, "city_check")
+        res["failed"]["city"] = "VK не сохранил город"
+
+
+def avatar_src(page, uid: str) -> str:
+    try:
+        return page.locator(f"#profile_avatar_{uid} img").first.get_attribute(
+            "src", timeout=3000) or ""
+    except Exception:
+        return ""
+
+
+def edit_photo(page, task: dict, res: dict, uid: str) -> None:
+    """Фото: своя страница → меню аватарки → «Изменить фото» → файл → подтвердить кадр."""
+    if "photo" not in task["steps"]:
+        return
+    goto(page, PAGE_URL.format(uid=uid))
+    av = page.locator(f"#profile_avatar_{uid}")
+    if not appear(av):
+        diag(page, task, "photo")
+        res["failed"]["photo"] = "аватарка на странице не найдена"
+        return
+    before = avatar_src(page, uid)
+    av.first.click()
+    pause(page, 1000, 1800)
+    item = page.get_by_role("dialog").get_by_text("Изменить фото", exact=True)
+    if not item.count():
+        diag(page, task, "photo_menu")
+        page.keyboard.press("Escape")
+        res["failed"]["photo"] = "в меню аватарки нет «Изменить фото»"
+        return
+    # Выбор файла ловим событием: на живом VK он открывается сразу по «Изменить фото»
+    # (разведка 2026-12), запасной путь — кнопка в окне загрузки. Иначе
+    # кнопкой в окне загрузки. Всё ищем ТОЛЬКО внутри окна: «Загрузить фото» на самой
+    # странице — это альбом.
+    choosers, uploaded = [], False
+
+    def on_chooser(fc):          # обычная функция: встроенный метод Playwright не примет
+        choosers.append(fc)
+    page.on("filechooser", on_chooser)
+    try:
+        item.first.click()
+        pause(page, 2000, 3000)
+        dlg = page.get_by_role("dialog")
+        if not choosers and dlg.count():
+            pick = dlg.last.get_by_role("button", name=re.compile(r"выбрать|загрузить", re.I))
+            if pick.count() and pick.first.is_visible():
+                pick.first.click()
+                for _ in range(12):
+                    if choosers:
+                        break
+                    pause(page, 400, 600)
+        if choosers:
+            choosers[0].set_files(task["photo"])
+            uploaded = True
+        elif dlg.count() and dlg.last.locator("input[type=file]").count():
+            dlg.last.locator("input[type=file]").first.set_input_files(task["photo"])
+            uploaded = True
+    finally:
+        page.remove_listener("filechooser", on_chooser)
+    if not uploaded:
+        diag(page, task, "photo_upload")
+        page.keyboard.press("Escape")
+        res["failed"]["photo"] = "не открылся выбор файла"
+        return
+    pause(page, 3000, 5000)
+    watch(page)
+    # кадр и миниатюра: VK просит подтвердить один-два раза
+    for _ in range(4):
+        dlg = page.get_by_role("dialog")
+        btn = (dlg.last if dlg.count() else page).get_by_role("button", name=PHOTO_OK)
+        shown = [b for b in btn.all() if b.is_visible()]
+        if not shown:
+            break
+        shown[-1].click()
+        pause(page, 2500, 4000)
+        watch(page)
+    goto(page, PAGE_URL.format(uid=uid))
+    appear(page.locator(f"#profile_avatar_{uid}"))
+    after = avatar_src(page, uid)
+    if after and after != before:
+        res["done"].append("photo")
+    else:
+        diag(page, task, "photo_check")
+        res["failed"]["photo"] = "фото не сменилось"
+
+
+# --- сборка -----------------------------------------------------------------
+
+def find_profile(task: dict) -> dict:
+    try:
+        profiles = [p for p in undetectable.list_profiles() if isinstance(p, dict)]
+    except undetectable.UndetectableError as exc:
+        raise Skip(f"антик не ответил: {exc}", state="antik") from None
+    if not profiles:
+        raise Skip("антик вернул пустой список профилей", state="antik")
+    pid = str(task.get("profile_id") or "")
+    if pid:
+        for p in profiles:
+            if str(p.get("id")) == pid:
+                return p
+    want = undetectable.norm_name(task["name"])
+    same = [p for p in profiles if undetectable.norm_name(p.get("name")) == want]
+    if not same:
+        raise Skip("профиля нет в антике")
+    if len(same) > 1:
+        raise Skip(f"в антике {len(same)} профиля с этим именем — не знаю, какой править")
+    return same[0]
+
+
+def run(task: dict) -> dict:
+    res = {"done": [], "pending": [], "failed": {}, "stage": "preflight"}
+    deadline = time.monotonic() + float(task.get("budget") or 600)
+    lock = ProcessLock(Path(task["run_lock"])) if task.get("run_lock") else None
+    try:
+        if lock and not lock.acquire():
+            raise Skip("прежняя правка ещё идёт — повторите позже")
+        prof = find_profile(task)
+        why = check_vk.busy_reason(str(prof["id"]), prof.get("name") or "",
+                                   str(prof.get("cloud_id") or ""))
+        if why:
+            raise Skip("занят: " + why)
+
+        def inspect(context, page):
+            uid = preflight(context, page, task)
+            res["stage"] = "steps"
+            jobs = ((edit_personal, ("name", "sex", "bday"), ()),
+                    (edit_city, ("city",), ()),
+                    (edit_photo, ("photo",), (uid,)))
+            first = True
+            for fn, owns, extra in jobs:
+                if not any(s in task["steps"] for s in owns):
+                    continue
+                if time.monotonic() > deadline:
+                    # своё время вышло: дальше не правим, а закрываем профиль сами —
+                    # иначе сайт убьёт скрипт и окно останется открытым
+                    for s in owns:
+                        if s in task["steps"]:
+                            res["failed"][s] = "не хватило времени — шаг не делали"
+                    continue
+                if not first:
+                    pause(page, 6000, 15000)
+                first = False
+                try:
+                    fn(page, task, res, *extra)
+                except (Halt, Skip):
+                    raise
+                except Exception as exc:
+                    say(traceback.format_exc())
+                    diag(page, task, fn.__name__)
+                    for s in owns:
+                        if s in task["steps"] and s not in res["done"] \
+                                and s not in res["pending"] and s not in res["failed"]:
+                            res["failed"][s] = f"сбой: {exc.__class__.__name__}: {str(exc)[:100]}"
+            return check_vk.ALIVE, ""
+
+        verdict, detail = check_vk.check(prof, inspect=inspect, hold_min=HOLD_MIN)
+        if res["stage"] == "preflight":
+            # check сам ответил «занят» — до окна дело не дошло
+            raise Skip(f"занят: {detail}" if verdict == check_vk.BUSY else (detail or verdict))
+    except Skip as exc:
+        res.update(message=str(exc), state=exc.state)
+    except Halt as exc:
+        res.update(message=str(exc), halt=True, state="halt")
+    except check_vk.LeftOpen as exc:
+        res["warn"] = "профиль не закрылся — закройте его в антике"
+        stop = exc.__context__
+        if isinstance(stop, Halt):
+            # остановку VK не теряем, даже если окно потом не закрылось
+            res.update(message=str(stop), halt=True, state="halt")
+    except undetectable.UndetectableTransportError:
+        res.update(message="антик не ответил", state="antik")
+    except Exception as exc:
+        say(traceback.format_exc())
+        res.update(message=f"сбой: {exc.__class__.__name__}: {str(exc)[:150]}")
+    finally:
+        if lock:
+            lock.release()
+    return finish(task, res)
+
+
+def finish(task: dict, res: dict) -> dict:
+    steps = task["steps"]
+    # шаги, до которых не дошли (остановка, сбой окна): «не делали»
+    if res["stage"] == "steps":
+        for s in steps:
+            if s not in res["done"] and s not in res["pending"] and s not in res["failed"]:
+                res["failed"][s] = res.get("message") or "не дошли"
+    ok = len(res["done"]) + len(res["pending"])
+    if res["stage"] == "preflight":
+        res["status"] = "skipped"
+    elif not res["failed"]:
+        res["status"] = "ok"
+    else:
+        res["status"] = "partial" if ok else "failed"
+    if not res.get("message"):
+        res["message"] = "; ".join(f"{STEP_TEXT.get(s, s)}: {why}"
+                                   for s, why in res["failed"].items())
+    if res.get("warn"):
+        res["message"] = "; ".join(x for x in (res["message"], res["warn"]) if x)
+    return res
+
+
+def main() -> None:
+    # ответ и предупреждения check_vk («⚠ …») — в UTF-8: в трубе сайта на Windows
+    # по умолчанию cp1251, и такой символ уронил бы скрипт уже после правок
+    for s in (sys.stdout, sys.stderr):
+        try:
+            s.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+    raw = sys.stdin.read()
+    try:
+        task = json.loads(raw)
+        assert isinstance(task, dict) and task.get("name") and task.get("vk_id")
+        task["steps"] = [s for s in task.get("steps") or [] if s in STEPS]
+    except Exception:
+        print(json.dumps({"status": "skipped", "stage": "preflight",
+                          "message": "задание не по формату"}))
+        return
+    print(json.dumps(run(task), ensure_ascii=True), flush=True)
+
+
+if __name__ == "__main__":
+    main()

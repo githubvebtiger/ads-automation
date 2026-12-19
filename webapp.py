@@ -18,6 +18,7 @@ import re
 import shutil
 import threading
 import time
+import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
 
 from contextlib import asynccontextmanager, contextmanager
@@ -43,6 +44,7 @@ import tg_login
 import tg_settings
 import tg_store
 import undetectable
+import vk_edit
 import webauth
 
 WEBAPP_DIR = Path(__file__).parent / "webapp"
@@ -73,10 +75,14 @@ async def _lifespan(_app):
     отладки на той же базе, не должен разбирать чужую очередь."""
     if os.environ.get("VK_TG_JOBS", "1") != "0":
         tg_jobs.runner.start()
+    # правка профилей VK — по той же причине и с тем же выключателем
+    if os.environ.get("VK_EDIT_JOBS", "1") != "0":
+        vk_edit.runner.start()
     try:
         yield
     finally:
         tg_jobs.runner.stop()
+        vk_edit.runner.stop()
 
 
 app = FastAPI(title="ads-automation webapp", lifespan=_lifespan)
@@ -1123,8 +1129,14 @@ def api_accounts(u: dict = Depends(require("admin", "issuer"))):
         names = db.list_names(conn)
         req = db.latest_requests(conn)
         synced = db.setting_updated_at(conn, worker.ORPHAN_SETTING_KEY)
+        # правка профилей VK — только админу: ему же и запускать её
+        edits = db.vk_edit_latest(conn) if u["role"] == "admin" else {}
+    items = [_acc_view(a, names, req, folders) for a in accs]
+    for it in items:
+        if it["name"] in edits:
+            it["vk_edit"] = _vk_edit_view(edits[it["name"]])
     # antik_at — когда панель последний раз сверялась с антиком (папки, удалённые профили)
-    return {"items": [_acc_view(a, names, req, folders) for a in accs], "antik_at": synced}
+    return {"items": items, "antik_at": synced}
 
 
 # Одна сверка за раз: /list большого облака идёт десятки секунд, а нетерпеливые нажатия
@@ -3233,6 +3245,120 @@ def api_tg_job_cancel(job_id: int, u: dict = Depends(require("admin", "issuer"))
         raise HTTPException(status_code=400, detail="Задача уже завершена")
     tg_jobs.runner.wake()
     return {"ok": True, "status": state}
+
+
+# --- Правка профилей VK -----------------------------------------------------------
+# Имя, пол, дата рождения, город, фото. Только админ. Сайт ставит очередь, исполняет
+# vk_edit.runner — по одному аккаунту, с паузами (см. vk_edit).
+
+VK_EDIT_MAX = 300
+VK_EDIT_BYTES = 200 * 1024 * 1024
+
+
+def _vk_edit_view(e: dict | None) -> dict | None:
+    if not e:
+        return None
+    r = e.get("result") or {}
+    return {"status": e["status"],
+            "at": e.get("finished_at") or e.get("started_at") or e.get("created_at") or "",
+            "steps": vk_edit.steps_of(e.get("params") or {}),
+            "done": r.get("done") or [], "pending": r.get("pending") or [],
+            "failed": r.get("failed") or {}, "message": r.get("message") or "",
+            "stage": r.get("stage") or ""}
+
+
+@app.post("/api/vk/edit")
+async def api_vk_edit(plan: str = Form(...), photos: list[UploadFile] = File(default=[]),
+                      u: dict = Depends(require("admin"))):
+    """Ставит правку профилей в очередь. plan — JSON {items: [{name, fio, sex, bday,
+    city, photo}]}, photo — имя одного из присланных файлов. Пустое поле — не менять."""
+    if len(photos) > vk_edit.PHOTOS_MAX:
+        raise HTTPException(status_code=400,
+                            detail=f"Слишком много фото (больше {vk_edit.PHOTOS_MAX})")
+    blobs: list[tuple[str, bytes]] = []
+    total = 0
+    for f in photos:
+        fname = os.path.basename(f.filename or "")
+        blob = await f.read()
+        total += len(blob)
+        if total > VK_EDIT_BYTES:
+            raise HTTPException(status_code=400, detail="Фото вместе больше 200 МБ")
+        if not tg_config.image_kind(blob) or \
+                os.path.splitext(fname)[1].lower() not in vk_edit.PHOTO_EXT:
+            raise HTTPException(status_code=400, detail=f"{fname}: это не картинка .jpg или .png")
+        if len(blob) > vk_edit.PHOTO_MAX:
+            raise HTTPException(status_code=400, detail=f"{fname}: файл больше 10 МБ")
+        blobs.append((fname, blob))
+    return await run_in_threadpool(_vk_edit_add, plan, blobs, u)
+
+
+def _vk_edit_add(plan: str, blobs: list[tuple[str, bytes]], u: dict) -> dict:
+    try:
+        items = json.loads(plan)["items"]
+        assert isinstance(items, list) and all(isinstance(x, dict) for x in items)
+    except Exception:
+        raise HTTPException(status_code=400, detail="План правки не по формату")
+    fnames = [f for f, _ in blobs]
+    if len(set(fnames)) != len(fnames):
+        raise HTTPException(status_code=400, detail="Два фото с одинаковым именем файла")
+    rows, errors, seen = [], [], set()
+    for raw in items:
+        name = str(raw.get("name") or "").strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        try:
+            rows.append((name, vk_edit.plan_item(raw, set(fnames))))
+        except ValueError as exc:
+            errors.append(f"{name}: {exc}")
+    if errors:
+        raise HTTPException(status_code=400, detail="\n".join(errors[:10]))
+    if len(rows) > VK_EDIT_MAX:
+        raise HTTPException(status_code=400,
+                            detail=f"Слишком много аккаунтов за раз (больше {VK_EDIT_MAX})")
+    skipped, take = [], []
+    with db.connect() as conn:
+        busy = db.vk_edit_busy(conn)
+        for name, params in rows:
+            acc = db.get_account(conn, name)
+            if not acc or (acc.get("status") or "") == "deleted":
+                skipped.append({"name": name, "why": "нет в панели"})
+            elif name in busy:
+                skipped.append({"name": name, "why": "правка уже в очереди"})
+            elif not vk_edit.norm_vk_id(acc.get("vk_id") or ""):
+                skipped.append({"name": name, "why": "нет ID ВК — не с чем сверить страницу"})
+            else:
+                take.append((name, params))
+        if not take:
+            raise HTTPException(status_code=400, detail="Нечего ставить: " + "; ".join(
+                f"{s['name']} — {s['why']}" for s in skipped[:5]))
+        batch = uuid.uuid4().hex[:12]
+        used = {p["photo"] for _, p in take if p.get("photo")}
+        saved: dict[str, str] = {}
+        if used:
+            folder = vk_edit.files_root() / batch
+            folder.mkdir(parents=True, exist_ok=True)
+            for fname, blob in blobs:
+                if fname not in used:
+                    continue
+                # на диске — по номеру: «Anna.jpg» и «anna.jpg» на Windows один файл
+                ext = os.path.splitext(vk_edit.safe_file_name(fname))[1]
+                safe = f"{len(saved) + 1:03d}{ext}"
+                (folder / safe).write_bytes(blob)
+                saved[fname] = safe
+        take = [(n, {**p, "photo": saved[p["photo"]]} if p.get("photo") else p)
+                for n, p in take]
+        db.vk_edit_add(conn, batch, take, by=str(u["chat_id"]))
+    vk_edit.runner.wake()
+    return {"queued": len(take), "skipped": skipped}
+
+
+@app.post("/api/vk/edit/cancel")
+def api_vk_edit_cancel(body: NamesBody, u: dict = Depends(require("admin"))):
+    """Снять с очереди ещё не начатые правки этих аккаунтов. Идущая доделается."""
+    with db.connect() as conn:
+        gone = db.vk_edit_cancel(conn, [n for n in body.names if n])
+    return {"cancelled": gone}
 
 
 # --- статика (фронтенд Mini App) ----------------------------------------------

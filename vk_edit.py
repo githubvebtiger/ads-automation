@@ -1,0 +1,386 @@
+"""Правка профилей VK: имя и фамилия, пол, дата рождения, город, фото.
+
+Панель (только админ) ставит в очередь строки «аккаунт — что поменять»
+(db.vk_edits), исполнитель в веб-приложении проходит их строго по одному:
+запускает ops/vk_edit.py, тот открывает профиль в антике, убеждается, что вход
+есть и это та самая страница (ID из панели), меняет поля и закрывает профиль.
+
+Правила:
+
+* **По одному аккаунту и с паузой** между теми, кого действительно правили: пачка
+  правок подряд с одного сервера — повод для VK присмотреться.
+* **Ничего не трогаем, если не уверены**: аккаунт занят входом/заменой, разлогинен,
+  в профиле другой ID — пропуск с причиной, админ видит её в строке аккаунта.
+* **Капча или «слишком часто»** останавливают остаток отправки: дальше будет то же.
+  Капчу не решаем.
+* **Перезапуск сайта** правку не продолжает: шедшая помечается «исход неизвестен»,
+  очередь доделывается.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import random
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from datetime import date
+from pathlib import Path
+
+import db
+import tg_code
+from tg_lock import ProcessLock
+
+ROOT = Path(__file__).parent
+SCRIPT = ROOT / "ops" / "vk_edit.py"
+
+# Пауза между аккаунтами, которых правили, секунд (от и до).
+PAUSE = (float(os.environ.get("VK_EDIT_PAUSE_MIN", "60")),
+         float(os.environ.get("VK_EDIT_PAUSE_MAX", "150")))
+# Скрипт на один аккаунт: запуск профиля, лента, три страницы с паузами, загрузка
+# фото, закрытие с проверкой. Обычно 2–4 минуты; убитый раньше оставил бы окно.
+TIMEOUT = float(os.environ.get("VK_EDIT_TIMEOUT", "900"))
+POLL = 5.0
+# скрипту — своё время на правки (меньше TIMEOUT): вышло — он сам закрывает профиль,
+# а не ждёт, пока сайт убьёт его вместе с открытым окном
+BUDGET = max(60.0, TIMEOUT - 240)
+# свежую папку фото не трогаем: отправку как раз записывают в базу
+SWEEP_AGE = 600.0
+ANTIK_FAILS_STOP = 3              # подряд антик не ответил — остаток очереди снимаем
+
+STEPS = ("name", "sex", "bday", "city", "photo")
+STEP_TEXT = {"name": "имя", "sex": "пол", "bday": "дата рождения", "city": "город",
+             "photo": "фото"}
+PHOTO_EXT = (".jpg", ".jpeg", ".png")
+PHOTO_MAX = 10 * 1024 * 1024
+PHOTOS_MAX = 200
+MIN_AGE = 14                      # младше VK страницу не даёт
+
+
+def files_root() -> Path:
+    return Path(db.DB_PATH).parent / "vk_edit_files"
+
+
+# --- разбор того, что вписали в таблицу -----------------------------------------
+
+_NAME_PART = re.compile(r"^[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё'’\-]{0,31}$")
+
+
+def parse_fio(s: str) -> tuple[str, str]:
+    """«Имя Фамилия» → (имя, фамилия). Отчество VK в имени не принимает."""
+    parts = (s or "").split()
+    if len(parts) != 2:
+        raise ValueError("нужно два слова: Имя Фамилия")
+    for p in parts:
+        if not _NAME_PART.match(p):
+            raise ValueError(f"«{p[:20]}» — только буквы, дефис и апостроф, до 32 знаков")
+    return parts[0], parts[1]
+
+
+_SEX = {"m": ("м", "муж", "мужской", "мужчина", "m", "male", "man"),
+        "f": ("ж", "жен", "женский", "женщина", "f", "female", "woman")}
+
+
+def parse_sex(s: str) -> str:
+    v = (s or "").strip().lower().rstrip(".")
+    for code, words in _SEX.items():
+        if v in words:
+            return code
+    raise ValueError("пол: м или ж")
+
+
+def parse_bday(s: str, today: date | None = None) -> str:
+    """ДД.ММ.ГГГГ (также через / или -, и ГГГГ-ММ-ДД) → «ДД.ММ.ГГГГ»."""
+    v = (s or "").strip()
+    m = re.fullmatch(r"(\d{1,2})[./-](\d{1,2})[./-](\d{4})", v)
+    if m:
+        d, mo, y = (int(x) for x in m.groups())
+    else:
+        m = re.fullmatch(r"(\d{4})-(\d{1,2})-(\d{1,2})", v)
+        if not m:
+            raise ValueError("дата рождения: ДД.ММ.ГГГГ")
+        y, mo, d = (int(x) for x in m.groups())
+    try:
+        born = date(y, mo, d)
+    except ValueError:
+        raise ValueError("такой даты нет") from None
+    today = today or date.today()
+    age = today.year - born.year - ((today.month, today.day) < (born.month, born.day))
+    if born.year < 1910 or age < MIN_AGE:
+        raise ValueError(f"дата рождения: от 1910 года и не младше {MIN_AGE} лет")
+    return f"{born.day:02d}.{born.month:02d}.{born.year}"
+
+
+_CITY = re.compile(r"^[A-Za-zА-Яа-яЁё0-9][A-Za-zА-Яа-яЁё0-9 .,'’()\-]{0,59}$")
+
+
+def parse_city(s: str) -> str:
+    v = " ".join((s or "").split())
+    if not _CITY.match(v):
+        raise ValueError("город: буквы, до 60 знаков")
+    return v
+
+
+def norm_vk_id(s: str) -> str:
+    """Что вписали в «ID ВК» → цифры id или короткое имя (нижним регистром).
+    «id123», «vk.com/id123», «123 | Имя» → «123»; «vk.ru/durov» → «durov»."""
+    v = (s or "").strip().split("|")[0].strip().lower()
+    v = re.sub(r"^(https?://)?(m\.)?(vk\.(com|ru)|vkontakte\.ru)/", "", v).strip("/ ")
+    m = re.fullmatch(r"(?:id)?(\d{1,20})", v)
+    if m:
+        return m.group(1)
+    return v if re.fullmatch(r"[a-z0-9_.]{2,64}", v) else ""
+
+
+def plan_item(raw: dict, photos: set[str]) -> dict:
+    """Строка таблицы → что поменять. Пустое поле — «не менять».
+    ValueError со словами для админа, если что-то не так."""
+    out: dict = {}
+    if (raw.get("fio") or "").strip():
+        out["first"], out["last"] = parse_fio(raw["fio"])
+    if (raw.get("sex") or "").strip():
+        out["sex"] = parse_sex(raw["sex"])
+    if (raw.get("bday") or "").strip():
+        out["bday"] = parse_bday(raw["bday"])
+    if (raw.get("city") or "").strip():
+        out["city"] = parse_city(raw["city"])
+    ph = (raw.get("photo") or "").strip()
+    if ph:
+        if ph not in photos:
+            raise ValueError(f"фото «{ph[:40]}» не загружено")
+        out["photo"] = ph
+    if not out:
+        raise ValueError("нечего менять")
+    return out
+
+
+def steps_of(params: dict) -> list[str]:
+    """Что именно меняем, в порядке STEPS."""
+    have = {"name": "first" in params, "sex": "sex" in params, "bday": "bday" in params,
+            "city": "city" in params, "photo": "photo" in params}
+    return [s for s in STEPS if have[s]]
+
+
+def safe_file_name(name: str) -> str:
+    """Имя загруженного файла для диска: без пути и странных знаков."""
+    base = Path(name or "").name
+    stem, ext = os.path.splitext(base)
+    stem = re.sub(r"[^\w\- .]", "_", stem).strip(" .")[:80] or "photo"
+    return stem + ext.lower()
+
+
+# --- исполнитель ---------------------------------------------------------------
+
+def _answer_status(data: dict) -> str:
+    st = data.get("status")
+    return st if st in ("ok", "partial", "failed", "skipped") else "failed"
+
+
+def run_lock_path() -> Path:
+    """Замок, который держит скрипт правки всё время работы (ops/vk_edit.py)."""
+    return Path(db.DB_PATH).parent / "vk-edit-run.lock"
+
+
+def script_running() -> bool:
+    """Жив ли скрипт правки — например, оставшийся от прежнего процесса сайта."""
+    lock = ProcessLock(run_lock_path())
+    if not lock.acquire():
+        return True
+    lock.release()
+    return False
+
+
+def sweep() -> None:
+    """Фото отправок, по которым делать уже нечего, больше не нужны."""
+    root = files_root()
+    if not root.is_dir():
+        return
+    with db.connect() as conn:
+        live = db.vk_edit_live_batches(conn)
+    now = time.time()
+    for d in root.iterdir():
+        try:
+            fresh = now - d.stat().st_mtime < SWEEP_AGE
+        except OSError:
+            continue
+        if d.is_dir() and d.name not in live and not fresh:
+            shutil.rmtree(d, ignore_errors=True)
+
+
+class Runner:
+    """Исполнитель очереди правок. Один на процесс; запускается при старте сайта."""
+
+    def __init__(self, run=subprocess.run, pause=None):
+        self._run = run
+        self._pause = pause or (lambda: random.uniform(*PAUSE))
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._plock: ProcessLock | None = None
+        self._antik_fails = 0
+        self._ready = False          # прежний исполнитель разобран
+        self._last_edit = None       # когда закончили правку, в которой трогали VK
+        self._gap = None             # пауза после неё (выбирается один раз)
+
+    def start(self) -> None:
+        if self._thread and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._loop, name="vk-edit", daemon=True)
+        self._thread.start()
+
+    def stop(self, timeout: float = 5.0) -> None:
+        self._stop.set()
+        self._wake.set()
+        if self._thread:
+            self._thread.join(timeout)
+        if self._plock and not (self._thread and self._thread.is_alive()):
+            self._plock.release()
+            self._plock = None
+
+    def wake(self) -> None:
+        self._wake.set()
+
+    def _own(self) -> bool:
+        """Очередь исполняет один процесс на базу. Заняли место — сначала разбираем,
+        что оставил прежний исполнитель."""
+        if not self._plock:
+            plock = ProcessLock(Path(db.DB_PATH).parent / "vk-edit.lock")
+            if not plock.acquire():
+                return False
+            self._plock = plock
+        if self._ready:
+            return True
+        if script_running():
+            return False             # скрипт от прежнего процесса ещё правит — ждём его
+        with db.connect() as conn:
+            if db.vk_edit_recover(conn):
+                # оборванная правка могла трогать VK — пауза и перед следующей
+                self._last_edit, self._gap = time.monotonic(), None
+        self._ready = True
+        try:
+            sweep()
+        except Exception:
+            pass
+        return True
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                worked = self._own() and self.run_next()
+            except Exception as exc:     # поток не должен умереть из-за одной правки
+                print(f"[vk-edit] сбой исполнителя: {type(exc).__name__}: {exc}",
+                      file=sys.stderr, flush=True)
+                worked = False
+            if not worked:
+                self._wake.wait(POLL)
+                self._wake.clear()
+
+    def _sleep(self, left: float) -> bool:
+        """Ждать left секунд. False — сайт останавливают."""
+        while left > 0:
+            if self._stop.is_set():
+                return False
+            step = min(1.0, left)
+            self._stop.wait(step)
+            left -= step
+        return not self._stop.is_set()
+
+    def run_next(self) -> bool:
+        """Одна строка очереди. False — очередь пуста."""
+        with db.connect() as conn:
+            row = db.vk_edit_next(conn)
+        if not row:
+            return False
+        # пауза считается от последней настоящей правки — и когда очередь на миг
+        # опустела, и когда следующую строку сняли, пока ждали
+        if self._last_edit is not None:
+            if self._gap is None:
+                self._gap = float(self._pause())
+            left = self._last_edit + self._gap - time.monotonic()
+            if left > 0:
+                return self._sleep(left)     # потом перечитаем очередь
+        with db.connect() as conn:
+            if not db.vk_edit_start(conn, row["id"]):
+                return True                  # успели отменить
+            acc = db.get_account(conn, row["name"])
+        try:
+            data = self._item(row, acc)
+        except Exception as exc:             # итог обязан быть записан
+            data = {"status": "failed", "stage": "steps",
+                    "message": f"сбой: {type(exc).__name__}: {exc} — исход неизвестен, "
+                               "проверьте профиль"}
+        with db.connect() as conn:
+            db.vk_edit_finish(conn, row["id"], _answer_status(data), data)
+            self._after(conn, row, data)
+        try:
+            sweep()
+        except Exception:
+            pass
+        if data.get("stage") != "preflight":
+            self._last_edit, self._gap = time.monotonic(), None
+        return True
+
+    def _after(self, conn, row: dict, data: dict) -> None:
+        """Что делать с остатком очереди после этого аккаунта."""
+        if data.get("state") == "antik":
+            self._antik_fails += 1
+        else:
+            self._antik_fails = 0
+        if self._antik_fails >= ANTIK_FAILS_STOP:
+            self._antik_fails = 0
+            db.vk_edit_cancel(conn, message="не сделано: антик не отвечает "
+                                            f"{ANTIK_FAILS_STOP} раза подряд — проверьте его")
+        elif data.get("halt"):
+            why = data.get("message") or "VK притормозил правки"
+            db.vk_edit_cancel(conn, batch=row["batch"],
+                              message=f"не сделано: правка остановлена на «{row['name']}» — {why}")
+
+    def _item(self, row: dict, acc: dict | None) -> dict:
+        if not acc or (acc.get("status") or "") == "deleted":
+            return {"status": "skipped", "stage": "preflight", "message": "аккаунта нет в панели"}
+        want = norm_vk_id(acc.get("vk_id") or "")
+        if not want:
+            return {"status": "skipped", "stage": "preflight",
+                    "message": "в панели нет ID ВК — не с чем сверить страницу"}
+        params = dict(row["params"])
+        if params.get("photo"):
+            path = files_root() / row["batch"] / params["photo"]
+            if not path.is_file():
+                return {"status": "skipped", "stage": "preflight",
+                        "message": "файл фото пропал — загрузите заново"}
+            params["photo"] = str(path)
+        payload = {"name": acc["name"], "profile_id": acc.get("profile_id") or "",
+                   "cloud_id": acc.get("cloud_id") or "", "vk_id": want,
+                   "steps": steps_of(row["params"]), "budget": BUDGET,
+                   "run_lock": str(run_lock_path()), **params}
+        return self._call(payload)
+
+    def _call(self, payload: dict) -> dict:
+        cmd = [sys.executable, str(SCRIPT)]
+        try:
+            p = self._run(cmd, input=json.dumps(payload, ensure_ascii=True),
+                          capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", timeout=TIMEOUT, cwd=str(ROOT))
+        except subprocess.TimeoutExpired:
+            return {"status": "failed", "stage": "steps",
+                    "message": "скрипт не ответил вовремя и был остановлен — исход "
+                               "неизвестен; профиль мог остаться открытым — проверьте "
+                               "его в антике"}
+        except OSError as exc:
+            return {"status": "failed", "stage": "preflight",
+                    "message": f"не удалось запустить скрипт: {exc}"}
+        try:
+            return tg_code.parse_answer(p.stdout)
+        except tg_code.CodeError:
+            tail = (p.stderr or "").strip().splitlines()[-1:] or [""]
+            return {"status": "failed", "stage": "steps",
+                    "message": "скрипт ответил не по формату — исход неизвестен, проверьте "
+                               "профиль" + (f" ({tail[0][:150]})" if tail[0] else "")}
+
+
+runner = Runner()
