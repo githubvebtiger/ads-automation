@@ -275,7 +275,9 @@ def preflight(context, page, task: dict) -> str:
         diag(page, task, "id")
         raise Skip("не смог прочитать ID страницы — не с чем сверить")
     if str(task["vk_id"]).lower() not in ids:
-        raise Skip("в профиле другой аккаунт VK: ID не совпадает с панелью")
+        # что именно открылось — в сообщение админу: по нему видно, ошибка в панели или в профиле
+        got = ", ".join(sorted(ids, key=lambda i: not i.isdigit()))
+        raise Skip(f"в профиле другой аккаунт VK: на странице {got}, в панели {task['vk_id']}")
     return next((i for i in ids if i.isdigit()), "")
 
 
