@@ -2254,12 +2254,12 @@ function vkEditLine(a){ const e=a.vk_edit; if(!e) return "";
   // same — на странице уже было как просили: не меняли
   const same=e.same||[], ch=(e.done||[]).filter(s=>!same.includes(s));
   const got=[L(ch), e.pending&&e.pending.length?"на проверке у VK — "+L(e.pending):"",
-    same.length?"уже было — "+L(same):""].filter(Boolean).join(" · ");
+    same.length?"уже было — "+L(same):"", e.lang?"язык VK переключён на русский":""].filter(Boolean).join(" · ");
   let pre, post="", when=true;
   if(e.status==="queued"){ pre="правка профиля VK в очереди: "+L(e.steps); when=false; }
   else if(e.status==="running"){ pre="правится профиль VK: "+L(e.steps); when=false; }
   else if(e.status==="cancelled"){ pre="правка профиля VK снята "; post=e.message?": "+e.message:""; }
-  else if(e.status==="ok"&&!ch.length&&!(e.pending||[]).length&&same.length){ pre="профиль VK уже такой "; post=": "+L(same); }
+  else if(e.status==="ok"&&!ch.length&&!(e.pending||[]).length&&same.length&&!e.lang){ pre="профиль VK уже такой "; post=": "+L(same); }
   else if(e.status==="ok"){ pre="профиль VK изменён "; post=got?": "+got:""; }
   else if(e.status==="partial"){ pre="профиль VK изменён частично "; post=": "+got+" · не вышло — "+e.message; }
   else if(e.status==="skipped"||e.stage==="preflight"){ pre="профиль VK не изменён "; post=e.message?": "+e.message:""; }

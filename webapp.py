@@ -3264,6 +3264,8 @@ def _vk_edit_view(e: dict | None) -> dict | None:
             "steps": vk_edit.steps_of(e.get("params") or {}),
             "done": r.get("done") or [], "pending": r.get("pending") or [],
             "same": r.get("same") or [],
+            # язык VK был не русский и его переключили перед правкой
+            "lang": r.get("lang") is not None,
             "failed": r.get("failed") or {}, "message": r.get("message") or "",
             "stage": r.get("stage") or ""}
 

@@ -740,3 +740,131 @@ def test_random_bday_keeps_date_of_same_year(monkeypatch):
     picked.clear()
     script.edit_personal(None, {"steps": ["bday"], "bday": "05.07.1993"}, res)
     assert picked
+
+
+class _LangPage:
+    """Страница VK для шага «язык»: код языка, строка «Язык» в настройках, окно выбора."""
+
+    def __init__(self, lang, row="", ru=True, after=0):
+        self.lang, self.row, self.ru, self.after = lang, row, ru, after
+        self.urls, self.clicks, self.keys = [], [], []
+        self.keyboard = self
+
+    def press(self, k):
+        self.keys.append(k)
+
+    def evaluate(self, js, arg=None):
+        if "window.vk.lang" in js:
+            return self.lang
+        if "data-vke-lang" in js:
+            return self.row
+        if "data-vke-ru" in js:
+            return self.ru
+        raise AssertionError(js)
+
+    def wait_for_selector(self, *a, **k):
+        pass
+
+    def expect_navigation(self, **k):
+        import contextlib
+        return contextlib.nullcontext()
+
+    def locator(self, sel):
+        page = self
+
+        class L:
+            first = None
+
+            def click(self, timeout=0):
+                page.clicks.append(sel)
+                if sel == "[data-vke-ru]":
+                    page.lang = page.after
+        L.first = L()
+        return L()
+
+
+def _lang(monkeypatch, page):
+    monkeypatch.setattr(script, "goto", lambda p, url: page.urls.append(url))
+    monkeypatch.setattr(script, "pause", lambda *a: None)
+    monkeypatch.setattr(script, "watch", lambda *a: None)
+    monkeypatch.setattr(script, "notices", lambda p: "")
+    monkeypatch.setattr(script, "diag", lambda *a: None)
+
+
+def test_lang_russian_or_unknown_is_not_touched(monkeypatch):
+    for lang in (0, None, "0"):
+        page = _LangPage(lang)
+        _lang(monkeypatch, page)
+        res = {}
+        script.ensure_russian(page, {"name": "A"}, res)
+        assert not page.urls and not page.clicks and "lang" not in res
+
+
+def test_lang_switches_to_russian(monkeypatch):
+    page = _LangPage(75)
+    _lang(monkeypatch, page)
+    res = {}
+    script.ensure_russian(page, {"name": "A"}, res)
+    assert page.urls == [script.SETTINGS_URL, script.vk_login.VK_FEED_URL]
+    assert page.clicks == ["[data-vke-lang]", "[data-vke-ru]"] and res["lang"] == 75
+    assert res["stage"] == "steps"      # язык поменяли — аккаунт уже не «не тронут»
+
+
+def test_lang_switch_problems_skip_before_edits(monkeypatch):
+    for kw, want, stage in (({"row": "нет строки «Язык»"}, "нет строки", None),
+                            ({"ru": False}, "нет «Русского»", None),
+                            ({"after": 75}, "после выбора", "steps")):
+        page = _LangPage(75, **kw)
+        _lang(monkeypatch, page)
+        res = {}
+        with pytest.raises(script.Skip) as e:
+            script.ensure_russian(page, {"name": "A"}, res)
+        assert want in str(e.value) and "код языка 75" in str(e.value)
+        assert res.get("stage") == stage
+    assert page.urls.count(script.vk_login.VK_FEED_URL) == 2   # язык перечитали с повтором
+    assert page.keys == []          # окно закрываем только когда «Русского» в нём нет
+    page = _LangPage(75, ru=False)
+    _lang(monkeypatch, page)
+    with pytest.raises(script.Skip):
+        script.ensure_russian(page, {"name": "A"}, {})
+    assert page.keys == ["Escape"] and "[data-vke-ru]" not in page.clicks
+
+
+def test_run_failed_switch_after_click_is_not_untouched(monkeypatch):
+    _open(monkeypatch)
+    monkeypatch.setattr(script, "preflight", lambda c, p, t: "42")
+    page = _LangPage(75, after=75)
+    _lang(monkeypatch, page)
+    monkeypatch.setattr(script.check_vk, "check",
+                        lambda prof, inspect=None, hold_min=0: inspect(object(), page))
+    res = script.run({"name": "A", "vk_id": "42", "steps": ["city"], "city": "X"})
+    assert res["status"] == "failed" and res["stage"] == "steps"
+    assert "после выбора" in res["failed"]["city"]
+
+
+def test_personal_form_in_other_language_says_so(monkeypatch):
+    _personal(monkeypatch, None)
+
+    class P:
+        def evaluate(self, js):
+            return "vi"
+    res = {"done": [], "pending": [], "failed": {}, "same": []}
+    script.edit_personal(P(), {"steps": ["sex"], "sex": "m"}, res)
+    assert "не на русском (lang vi)" in res["failed"]["sex"]
+
+
+def test_run_switches_language_before_steps(monkeypatch):
+    _open(monkeypatch)
+    monkeypatch.setattr(script, "preflight", lambda c, p, t: "42")
+    order = []
+    monkeypatch.setattr(script, "ensure_russian", lambda p, t, r: order.append("lang"))
+    monkeypatch.setattr(script, "edit_city", lambda p, t, r: order.append("city"))
+    script.run({"name": "A", "vk_id": "42", "steps": ["city"], "city": "X"})
+    assert order == ["lang", "city"]
+
+    def skip(p, t, r):
+        raise script.Skip("VK не на русском")
+    monkeypatch.setattr(script, "ensure_russian", skip)
+    order.clear()
+    res = script.run({"name": "A", "vk_id": "42", "steps": ["city"], "city": "X"})
+    assert res["status"] == "skipped" and "не на русском" in res["message"] and not order

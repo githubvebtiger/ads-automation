@@ -21,6 +21,10 @@
   «Кировская область», одноимённых городов несколько;
 * фото — своя страница vk.ru/id…, меню аватарки (#profile_avatar_<id>) → «Изменить
   фото». Кнопка «Загрузить фото» на странице — это альбом, её не трогаем.
+* язык — vk.ru/settings, строка «Язык» и её кнопка «Изменить» → окно выбора, у
+  «Русского» onclick Language.changeLang(this, 0, …). Язык хранится в настройках
+  аккаунта: кука remixlang его не меняет, VK тут же ставит свой. Шаги ищут поля по
+  русским подписям, поэтому не русский VK сначала переключаем (ensure_russian).
 Если VK что-то переставит, шаг упадёт с причиной, а снимок и список полей страницы
 лягут в logs/vk_edit/ — по ним шаг и чинят.
 """
@@ -45,6 +49,34 @@ from tg_lock import ProcessLock  # noqa: E402
 PERSONAL_URL = "https://id.vk.ru/account/#/personal"
 CONTACTS_URL = "https://vk.ru/edit/contacts"
 PAGE_URL = "https://vk.ru/id{uid}"
+SETTINGS_URL = "https://vk.ru/settings"
+RU_LANG = 0          # window.vk.lang русского
+# подпись строки «Язык» в настройках на разных языках. Строка должна НАЧИНАТЬСЯ с этого
+# слова: «Фильтр нецензурной лексики» (во вьетнамском там тоже «ngôn ngữ») не подходит
+LANG_HEAD = (r"^(язык|language|мова|ngôn ngữ|sprache|langue|idioma|lingua|język|dil|til|тіл)"
+             r"(\s|:|$)")
+# кнопка сразу за подписью «Язык», в той же небольшой строке. Большой блок не берём:
+# рядом в настройках есть и «удалить страницу»
+FIND_LANG_BTN = """(pat) => { const rx = new RegExp(pat, 'i');
+  const own = e => [...e.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join(' ').trim();
+  const el = [...document.querySelectorAll('body *')].find(e => e.offsetParent && rx.test(own(e)));
+  if (!el) return 'нет строки «Язык»';
+  let row = el.parentElement, btn = null;
+  while (row && row !== document.body) {
+    btn = [...row.querySelectorAll('button, [role=button]')]
+      .find(x => x.offsetParent && (el.compareDocumentPosition(x) & Node.DOCUMENT_POSITION_FOLLOWING));
+    if (btn) break;
+    row = row.parentElement; }
+  if (!btn) return 'у строки «Язык» нет кнопки';
+  if ((row.innerText || '').trim().length > 200) return 'строка «Язык» не узнана';
+  btn.setAttribute('data-vke-lang', '1');
+  return ''; }"""
+# «Русский» в окне выбора: по коду языка 0, не по тексту
+FIND_RU = """() => { const a = [...document.querySelectorAll('[onclick*="changeLang"]')]
+  .find(e => e.offsetParent && /changeLang\(\s*this\s*,\s*0\s*[,)]/.test(e.getAttribute('onclick')));
+  if (!a) return false;
+  a.setAttribute('data-vke-ru', '1');
+  return true; }"""
 DIAG_DIR = ROOT / "logs" / "vk_edit"
 HOLD_MIN = 20
 WAIT_MS = 20000
@@ -281,6 +313,65 @@ def preflight(context, page, task: dict) -> str:
     return next((i for i in ids if i.isdigit()), "")
 
 
+def current_lang(page):
+    """Код языка VK (window.vk.lang): 0 — русский. None — не прочитался."""
+    try:
+        v = page.evaluate("() => window.vk && window.vk.lang")
+    except Exception:
+        return None
+    return v if isinstance(v, int) and not isinstance(v, bool) else \
+        (int(v) if isinstance(v, str) and v.isdigit() else None)
+
+
+def ensure_russian(page, task: dict, res: dict) -> None:
+    """VK не на русском — переключаем, как человек: Настройки → Язык → «Изменить» →
+    «Русский». Один раз: дальше аккаунт так и остаётся на русском. Не вышло — правку
+    не начинаем (по русским подписям поля всё равно не найдутся)."""
+    lang = current_lang(page)
+    if lang is None or lang == RU_LANG:
+        return
+    say(f"язык VK {lang} — переключаю на русский")
+    fail = f"VK не на русском (код языка {lang}) и переключить не вышло: "
+    goto(page, SETTINGS_URL)
+    why = page.evaluate(FIND_LANG_BTN, LANG_HEAD)
+    if why:
+        diag(page, task, "lang")
+        raise Skip(fail + why + " — переключите язык вручную")
+    page.locator("[data-vke-lang]").first.click(timeout=5000)
+    try:
+        page.wait_for_selector('[onclick*="changeLang"]', state="visible", timeout=10000)
+    except Exception:
+        pass
+    if not page.evaluate(FIND_RU):
+        diag(page, task, "lang")
+        page.keyboard.press("Escape")
+        raise Skip(fail + "в окне выбора нет «Русского» — переключите язык вручную")
+    before = notices(page)
+    # с этого нажатия аккаунт уже меняем: итог — не «не тронут», и пауза перед
+    # следующим аккаунтом нужна так же, как после правки
+    res["stage"], res["lang"] = "steps", lang
+    try:
+        # VK сохраняет язык запросом и сам перезагружает страницу — ждём эту перезагрузку,
+        # а не угадываем паузой
+        with page.expect_navigation(wait_until="domcontentloaded", timeout=20000):
+            page.locator("[data-vke-ru]").first.click(timeout=5000)
+    except Exception as exc:
+        say(f"после выбора языка перезагрузки не дождался: {exc.__class__.__name__}")
+    pause(page)
+    watch(page, before)
+    now = None
+    for _ in range(2):            # медленный прокси: сохранение могло не успеть
+        goto(page, vk_login.VK_FEED_URL)
+        now = current_lang(page)
+        if now == RU_LANG:
+            break
+        pause(page, 4000, 6000)
+    if now != RU_LANG:
+        diag(page, task, "lang")
+        raise Skip(fail + f"после выбора «Русского» код языка {now}")
+    say("язык VK переключён на русский")
+
+
 # --- правки ------------------------------------------------------------------
 
 def personal_fields(page) -> dict | None:
@@ -320,8 +411,15 @@ def edit_personal(page, task: dict, res: dict) -> None:
     f = personal_fields(page)
     if not f:
         diag(page, task, "personal")
+        try:
+            lang = norm(page.evaluate("() => document.documentElement.lang"))
+        except Exception:
+            lang = ""
+        # поля ищем по русским подписям: на другом языке формы «не будет»
+        why = "форма «Мои данные» не открылась" + \
+            (f" — страница не на русском (lang {lang})" if lang and not lang.startswith("ru") else "")
         for s in steps:
-            res["failed"][s] = "форма «Мои данные» не открылась"
+            res["failed"][s] = why
         return
     want_sex = SEX_TEXT.get(task.get("sex"), "")
     checks = bday_checks(task["bday"]) if "bday" in steps else ()
@@ -637,6 +735,7 @@ def run(task: dict) -> dict:
 
         def inspect(context, page):
             uid = preflight(context, page, task)
+            ensure_russian(page, task, res)
             res["stage"] = "steps"
             jobs = ((edit_personal, ("name", "sex", "bday"), ()),
                     (edit_city, ("city",), ()),
