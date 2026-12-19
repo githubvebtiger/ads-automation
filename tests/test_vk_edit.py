@@ -733,7 +733,8 @@ def test_random_bday_keeps_date_of_same_year(monkeypatch):
     monkeypatch.setattr(script, "choose", lambda page, el, ok: picked.append(1) or True)
     res = {"done": [], "pending": [], "failed": {}, "same": []}
     script.edit_personal(None, task, res)
-    assert picked and saved == [1]
+    # поддельный список значение не меняет — после проверки будет и второй заход
+    assert picked and saved
     # без флага дата 1993 года, но другая — меняем
     form["date"][2].value = "1993"
     res = {"done": [], "pending": [], "failed": {}, "same": []}
@@ -868,3 +869,163 @@ def test_run_switches_language_before_steps(monkeypatch):
     order.clear()
     res = script.run({"name": "A", "vk_id": "42", "steps": ["city"], "city": "X"})
     assert res["status"] == "skipped" and "не на русском" in res["message"] and not order
+
+
+class _SavePage:
+    """Страница для press_save: что появится после нажатия «Сохранить»."""
+
+    def __init__(self, after="", alert=""):
+        self.after, self.alert, self.clicked = after, alert, False
+        self.alert_type, self.answer = "alert", None
+        self.handler, self.keys, self.ok_clicks = None, [], 0
+        self.keyboard = self
+
+    def on(self, ev, fn):
+        self.handler = fn
+
+    def remove_listener(self, ev, fn):
+        assert fn is self.handler
+        self.handler = None
+
+    def press(self, k):
+        self.keys.append(k)
+
+    def get_by_role(self, role, name=None):
+        page = self
+
+        class Ok:
+            def is_visible(self):
+                return True
+
+            def click(self, timeout=0):
+                page.ok_clicks += 1
+
+        class L:
+            def all(self):
+                return [Ok()] if page.clicked and page.after else []
+        return L()
+
+
+class _Btn:
+    def __init__(self, page):
+        self.page = page
+
+    def is_enabled(self):
+        return True
+
+    def click(self):
+        self.page.clicked = True
+        if self.page.alert and self.page.handler:
+            page = self.page
+
+            class D:
+                message = page.alert
+                type = page.alert_type
+
+                def accept(self):
+                    page.answer = "accept"
+
+                def dismiss(self):
+                    page.answer = "dismiss"
+            self.page.handler(D())
+
+
+def _save(monkeypatch, page):
+    monkeypatch.setattr(script, "pause", lambda *a: None)
+    monkeypatch.setattr(script, "watch", lambda *a: None)
+    monkeypatch.setattr(script, "notices", lambda p: "")
+    monkeypatch.setattr(script, "dialog_text", lambda p: "")
+    monkeypatch.setattr(script, "body", lambda p: p.after if p.clicked else "")
+
+
+def test_save_glitch_window_is_closed_with_ok(monkeypatch):
+    page = _SavePage(after="мои данные что-то пошло не так ок")
+    _save(monkeypatch, page)
+    assert script.press_save(page, _Btn(page)) == "error:" + script.GLITCH_TEXT
+    assert page.ok_clicks == 1 and page.handler is None
+
+
+def test_save_glitch_as_browser_alert(monkeypatch):
+    page = _SavePage(alert="Что-то пошло не так")
+    _save(monkeypatch, page)
+    assert script.press_save(page, _Btn(page)) == "error:" + script.GLITCH_TEXT
+    assert page.answer == "accept"
+    page = _SavePage(alert="Другое окно")
+    page.alert_type = "confirm"
+    _save(monkeypatch, page)
+    assert script.press_save(page, _Btn(page)) == "error:VK открыл окно: другое окно"
+    assert page.answer == "dismiss"          # вопрос VK не подтверждаем
+
+
+def test_save_glitch_wins_over_not_saved_word(monkeypatch):
+    page = _SavePage(after="что-то пошло не так. изменения не сохранены")
+    _save(monkeypatch, page)
+    assert script.press_save(page, _Btn(page)) == "error:" + script.GLITCH_TEXT
+
+
+def test_personal_second_try_only_for_unsaved(monkeypatch):
+    calls = []
+
+    def once(page, task, res):
+        calls.append(list(task["steps"]))
+        if len(calls) == 1:
+            res["done"].append("name")
+            res["failed"].update(sex="VK не сохранил пол", bday=script.GLITCH_TEXT)
+        else:
+            res["done"] += task["steps"]
+            res["same"] += task["steps"]     # VK успел сохранить в первый заход
+    monkeypatch.setattr(script, "_personal_once", once)
+    monkeypatch.setattr(script, "pause", lambda *a: None)
+    res = {"done": [], "pending": [], "failed": {}, "same": []}
+    script.edit_personal(None, {"steps": ["name", "sex", "bday", "city"]}, res)
+    assert calls == [["name", "sex", "bday", "city"], ["sex", "bday"]]
+    assert res["done"] == ["name", "sex", "bday"] and not res["failed"] and res["same"] == []
+    calls.clear()
+    res = {"done": [], "pending": [], "failed": {"sex": "список «Пол» не найден"}, "same": []}
+    monkeypatch.setattr(script, "_personal_once", lambda p, t, r: calls.append(1))
+    script.edit_personal(None, {"steps": ["sex"]}, res)
+    assert calls == [1]                     # не «не сохранил» — второй заход не нужен
+    # имя без явного сбоя не повторяем (могло уйти на проверку), и без времени — тоже
+    calls.clear()
+    res = {"done": [], "pending": [], "failed": {"name": "VK не сохранил имя"}, "same": []}
+    script.edit_personal(None, {"steps": ["name"]}, res)
+    assert calls == [1]
+    calls.clear()
+    res = {"done": [], "pending": [], "failed": {"sex": "VK не сохранил пол"}, "same": []}
+    script.edit_personal(None, {"steps": ["sex"], "deadline_at": 0}, res)
+    assert calls == [1] and res["failed"]["sex"] == "VK не сохранил пол"
+
+
+def test_photo_menu_item_in_dropdown_not_only_dialog():
+    class El:
+        def __init__(self, vis=True):
+            self.vis = vis
+
+        def is_visible(self):
+            return self.vis
+
+    class Loc:
+        def __init__(self, els):
+            self.els = els
+
+        def get_by_text(self, t, exact=False):
+            return self
+
+        def all(self):
+            return self.els
+
+    class Page:
+        def __init__(self, dialog, menu, anywhere):
+            self.d, self.m, self.a = dialog, menu, anywhere
+
+        def locator(self, sel):
+            return Loc(self.d if sel == "[role=dialog]" else self.m)
+
+        def get_by_text(self, t, exact=False):
+            return Loc(self.a)
+    d, m, a = El(), El(), El()
+    assert script.photo_menu_item(Page([d], [m], [a])) is d
+    assert script.photo_menu_item(Page([El(False)], [m], [a])) is m
+    assert script.photo_menu_item(Page([], [], [El(False), a])) is a      # выпадающий список
+    assert script.photo_menu_item(Page([], [], [a, El()])) is None       # два таких — не гадаем
+    assert script.photo_menu_item(Page([], [], [])) is None

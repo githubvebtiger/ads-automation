@@ -93,6 +93,9 @@ PREFLIGHT_TEXT = {
 SAVED = ("сохранен", "изменения сохранены", "данные обновлены")
 MODERATION = ("заявк", "на проверк", "модерац", "рассмотр")
 TOO_OFTEN = ("слишком часто", "слишком много попыток", "too many")
+# разовый сбой VK при сохранении: окно с крестиком и «ОК». Со второго раза проходит
+GLITCH = ("что-то пошло не так", "что то пошло не так", "произошла ошибка")
+GLITCH_TEXT = "VK ответил «Что-то пошло не так»"
 # где VK пишет о запретах: окна, всплывашки, предупреждения — не текст постов на стене
 NOTICES = ("[role=alert], [role=alertdialog], [role=dialog], [role=status], "
            "[class*=Snackbar], [class*=snackbar]")
@@ -244,6 +247,21 @@ def dialog_text(page) -> str:
     return ""
 
 
+def close_glitch(page) -> None:
+    """Закрывает окно «Что-то пошло не так» его же кнопкой «ОК», иначе — Escape."""
+    try:
+        ok = page.get_by_role("button", name=re.compile(r"^\s*(ок|ok|закрыть)\s*$", re.I))
+        for el in ok.all()[:5]:
+            if el.is_visible():
+                el.click(timeout=3000)
+                pause(page, 600, 1000)
+                return
+    except Exception:
+        pass
+    page.keyboard.press("Escape")
+    pause(page, 600, 1000)
+
+
 def press_save(page, btn) -> str:
     """Жмёт «Сохранить» и ждёт ответа VK: saved | moderation | error:<текст> | unknown."""
     for _ in range(10):
@@ -253,20 +271,40 @@ def press_save(page, btn) -> str:
     else:
         return "error:кнопка «Сохранить» не нажимается — VK не принял введённое"
     before, seen = body(page), notices(page)
-    btn.click()
-    for _ in range(14):
-        pause(page, 500, 700)
-        watch(page, seen)
-        text = body(page)
-        if any(m in text and m not in before for m in MODERATION):
-            return "moderation"
-        if any(m in text and m not in before for m in SAVED):
-            return "saved"
-        dlg = dialog_text(page)
-        if dlg:
-            page.keyboard.press("Escape")
-            return "error:VK открыл окно: " + dlg
-    return "unknown"
+    native = []                   # системное окно браузера (alert): его в странице не видно
+
+    def on_dialog(d):
+        native.append(norm(d.message))
+        try:
+            # «ОК» только у сообщения; вопрос (confirm) отклоняем — как Playwright без нас
+            d.accept() if d.type == "alert" else d.dismiss()
+        except Exception:
+            pass
+    page.on("dialog", on_dialog)
+    try:
+        btn.click()
+        for _ in range(14):
+            pause(page, 500, 700)
+            if native:
+                return "error:" + (GLITCH_TEXT if any(m in native[0] for m in GLITCH)
+                                   else "VK открыл окно: " + native[0][:160])
+            watch(page, seen)
+            text = body(page)
+            if any(m in text and m not in before for m in MODERATION):
+                return "moderation"
+            # сбой — раньше «сохранено»: «изменения не сохранены» тоже содержит «сохранен»
+            if any(m in text and m not in before for m in GLITCH):
+                close_glitch(page)
+                return "error:" + GLITCH_TEXT
+            if any(m in text and m not in before for m in SAVED):
+                return "saved"
+            dlg = dialog_text(page)
+            if dlg:
+                page.keyboard.press("Escape")
+                return "error:VK открыл окно: " + dlg
+        return "unknown"
+    finally:
+        page.remove_listener("dialog", on_dialog)
 
 
 # --- проверки до правок --------------------------------------------------------
@@ -403,7 +441,31 @@ def bday_checks(bday: str):
 
 
 def edit_personal(page, task: dict, res: dict) -> None:
-    """Имя, фамилия, пол, дата рождения — одна форма «Мои данные», одна кнопка."""
+    """Имя, фамилия, пол, дата рождения — одна форма «Мои данные», одна кнопка.
+    VK иногда отвечает на сохранение «Что-то пошло не так» или молча не сохраняет часть
+    полей — тогда ещё один заход, только по тому, что не сохранилось (как сделал бы человек)."""
+    _personal_once(page, task, res)
+    # имя VK может молча отправить на проверку — повторная заявка на смену имени ни к чему,
+    # поэтому его повторяем только после явного сбоя
+    again = [s for s in ("name", "sex", "bday") if s in task["steps"]
+             and (res["failed"].get(s) or "").startswith(
+                 (GLITCH_TEXT,) if s == "name" else ("VK не сохранил", GLITCH_TEXT))]
+    if not again:
+        return
+    if time.monotonic() > task.get("deadline_at", float("inf")) - 150:
+        say("«Мои данные»: на второй заход времени нет")
+        return
+    say("«Мои данные»: VK сохранил не всё — ещё один заход: " + ", ".join(again))
+    for s in again:
+        res["failed"].pop(s)
+    pause(page, 4000, 7000)
+    n = len(res["same"])
+    _personal_once(page, dict(task, steps=again), res)
+    # в первый заход эти поля уже меняли: «уже было» про них было бы неправдой
+    res["same"][n:] = [s for s in res["same"][n:] if s not in again]
+
+
+def _personal_once(page, task: dict, res: dict) -> None:
     steps = [s for s in ("name", "sex", "bday") if s in task["steps"]]
     if not steps:
         return
@@ -621,6 +683,23 @@ def avatar_src(page, uid: str) -> str:
         return ""
 
 
+def photo_menu_item(page):
+    """«Изменить фото» в меню аватарки. VK рисует меню то окном, то выпадающим списком
+    под аватаркой (1.1.1, 2026-12) — ищем в окне, в меню, а иначе единственный видимый
+    пункт с этим текстом на странице."""
+    def shown(loc):
+        try:
+            return [el for el in loc.all()[:5] if el.is_visible()]
+        except Exception:
+            return []
+    for scope in ("[role=dialog]", "[role=menu]"):
+        found = shown(page.locator(scope).get_by_text("Изменить фото", exact=True))
+        if found:
+            return found[0]
+    found = shown(page.get_by_text("Изменить фото", exact=True))
+    return found[0] if len(found) == 1 else None
+
+
 def edit_photo(page, task: dict, res: dict, uid: str) -> None:
     """Фото: своя страница → меню аватарки → «Изменить фото» → файл → подтвердить кадр."""
     if "photo" not in task["steps"]:
@@ -634,8 +713,8 @@ def edit_photo(page, task: dict, res: dict, uid: str) -> None:
     before = avatar_src(page, uid)
     av.first.click()
     pause(page, 1000, 1800)
-    item = page.get_by_role("dialog").get_by_text("Изменить фото", exact=True)
-    if not item.count():
+    item = photo_menu_item(page)
+    if item is None:
         diag(page, task, "photo_menu")
         page.keyboard.press("Escape")
         res["failed"]["photo"] = "в меню аватарки нет «Изменить фото»"
@@ -650,7 +729,7 @@ def edit_photo(page, task: dict, res: dict, uid: str) -> None:
         choosers.append(fc)
     page.on("filechooser", on_chooser)
     try:
-        item.first.click()
+        item.click()
         pause(page, 2000, 3000)
         dlg = page.get_by_role("dialog")
         if not choosers and dlg.count():
@@ -723,6 +802,7 @@ def run(task: dict) -> dict:
     # same — шаги, где на странице уже было то, что просили: их не трогали
     res = {"done": [], "pending": [], "failed": {}, "same": [], "stage": "preflight"}
     deadline = time.monotonic() + float(task.get("budget") or 600)
+    task["deadline_at"] = deadline     # шагам с повтором: не выйти за своё время
     lock = ProcessLock(Path(task["run_lock"])) if task.get("run_lock") else None
     try:
         if lock and not lock.acquire():
