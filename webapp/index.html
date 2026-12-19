@@ -334,6 +334,9 @@ a.fo:hover{color:var(--ink)}
 .pgt .n{margin-left:auto;font-weight:400;white-space:nowrap}
 .pgt .nm,.pgt .v{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pgt .nm{font-weight:500}
+.pgt .pk{display:flex;align-items:center;gap:8px;min-width:0;cursor:pointer}
+.pgt .pk span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pgt .r.off .fi{opacity:.4}
 .pgt .sp{grid-column:2/-1}
 .pgt .bad{color:var(--bad-text)}
 .pgt .w{color:var(--warn-text)}
@@ -2134,11 +2137,17 @@ function openVkEdit(items){
   if(!rows.length) return toast("В этой заявке нет вошедших аккаунтов — править пока некого");
   VKE_FILES.clear(); VKE_MISS.clear(); VKE_NOCITY.clear(); VKE_SLOT.clear(); VKE_REF.clear(); VKE_BDAY.clear(); VKE_SEXAUTO.clear();
   const noId=new Set(rows.filter(a=>!String(a.vk_id||"").trim()).map(a=>a.name));
+  // фото снятой строки тоже занято: отметят снова — двум аккаунтам одно фото не раздаём
   const usedSet=g=>new Set(g.inputs.photo.map(i=>i.value.trim()).filter(Boolean));
+  // уже изменённых и стоящих в очереди по умолчанию не отмечаем: повторно — только по галочке
+  const prev=a=>{ const s=(a.vk_edit||{}).status; return s==="ok"?"уже изменён":s==="queued"||s==="running"?"правка в очереди":""; };
+  const done=rows.filter(prev).length;
   pasteGrid({title:"Изменить профили VK", okText:"Поставить в очередь", cols:["fio","sex","bday","city","photo"],
-    names:rows.map(a=>a.name), width:1160, spread:true,
+    names:rows.map(a=>a.name), width:1160, spread:true, pick:i=>!prev(rows[i]), nameNote:i=>prev(rows[i]),
     hint:"Имя, пол, дата (случайный день 1993 года), город и фото подставлены из заявки и настроек — проверьте. Пустая ячейка — не менять. "+
-      "Список вставляется в верхнюю ячейку и расходится вниз; столбцы из таблицы (имя, пол, дата, город) встают рядом сами."+(left?" Не вошедшие аккаунты заявки ("+left+") здесь не показаны.":""),
+      "Список вставляется в верхнюю ячейку и расходится вниз по отмеченным строкам; столбцы из таблицы (имя, пол, дата, город) встают рядом сами."+
+      (done?" Уже изменённые и стоящие в очереди ("+done+") не отмечены — отметьте, чтобы править повторно.":"")+
+      (left?" Не вошедшие аккаунты заявки ("+left+") здесь не показаны.":""),
     top:'<div class="vke-top"><button class="b2" id="vkeFill" title="Заполнить пустые ячейки ещё раз: имя — из имени аккаунта, пол — мужской, дата — случайный день 1993 года, город и фото — по папке аккаунта в антике">'+
       ic("folder")+'Имя и фото из заявки</button><button class="b2" id="vkePick">'+ic("image")+'Загрузить фото</button>'+
       '<span class="mu" id="vkeNote"></span><button class="b2" id="vkeOrder" hidden>Раздать по порядку</button>'+
@@ -2147,10 +2156,10 @@ function openVkEdit(items){
       if(nid.length) out.push({cls:"w",text:"Без ID ВК: "+nid.length+" — "+vkeMore(nid.map(a=>a.name),5)+" — их пропустим: не с чем сверить страницу. Впишите ID в заявке."});
       const used=usedSet(g), free=[...VKE_FILES.keys()].filter(f=>!used.has(f));
       if(free.length) out.push({cls:"w",text:"Не раздано фото: "+free.length+" — выберите в столбце «Фото» или «Раздать по порядку»."});
-      const miss=rows.filter((a,i)=>VKE_MISS.has(a.name)&&!g.inputs.photo[i].value.trim());
+      const miss=rows.filter((a,i)=>g.on(i)&&VKE_MISS.has(a.name)&&!g.inputs.photo[i].value.trim());
       if(miss.length) out.push({cls:"w",text:"Нет фото в папках: "+miss.length+" — "+
         vkeMore(miss.map(a=>a.name+": "+VKE_MISS.get(a.name)),3)+". Их можно загрузить вручную."});
-      const nc=rows.filter((a,i)=>VKE_NOCITY.has(a.name)&&!g.inputs.city[i].value.trim());
+      const nc=rows.filter((a,i)=>g.on(i)&&VKE_NOCITY.has(a.name)&&!g.inputs.city[i].value.trim());
       if(nc.length) out.push({cls:"w",text:"Город не подобран: "+nc.length+" — "+
         vkeMore(nc.map(a=>a.name+": "+VKE_NOCITY.get(a.name)),3)+"."});
       vkeWarns(rows.map((a,i)=>({name:a.name, fio:g.val("fio",i), photo:g.val("photo",i)})))
@@ -2164,7 +2173,7 @@ function openVkEdit(items){
         q("#vkePhotos").innerHTML=[...VKE_FILES.keys()].sort(natCmp).map(f=>'<option value="'+esc(f)+'">').join(""); };
       const auto=()=>{ const used=usedSet(g), byKey=new Map();
         const add=(k,i)=>{ if(!k) return; if(!byKey.has(k)) byKey.set(k,new Set()); byKey.get(k).add(i); };
-        rows.forEach((a,i)=>{ add(vkeKey(a.name),i); add(vkeKey(a.name.replace(/^\d+(?:\.\d+)*\s*/,"")),i);
+        rows.forEach((a,i)=>{ if(!g.on(i)) return; add(vkeKey(a.name),i); add(vkeKey(a.name.replace(/^\d+(?:\.\d+)*\s*/,"")),i);
           add((a.name.match(/^\d+(?:\.\d+)+/)||[""])[0],i); add(vkeKey(g.val("fio",i)),i); });
         let hit=0;
         [...VKE_FILES.keys()].sort(natCmp).forEach(f=>{ if(used.has(f)) return;
@@ -2176,19 +2185,27 @@ function openVkEdit(items){
       // пустые ячейки: имя и фамилия — из имени аккаунта без номера, пол — мужской, город — из
       // настройки, фото — из папки сотрудника. Что на странице уже так, скрипт не трогает.
       // Само при открытии окна (quiet: настройки не спрашиваем) и снова — по кнопке.
-      const fill=async quiet=>{ const btn=q("#vkeFill"); if(btn.disabled) return; btn.disabled=true;
+      // only — номера строк (отметили галочкой): дозаполняем только их, не трогая очищенное в других.
+      // Строки берём один раз в начале: отмеченные во время заполнения дозаполнятся следом.
+      const pend=new Set();
+      const fill=async (quiet, only)=>{ const btn=q("#vkeFill");
+        if(btn.disabled){ if(only) only.forEach(i=>pend.add(i)); return; }
+        btn.disabled=true;
+        const S=new Set(rows.map((_,i)=>i).filter(i=>g.on(i)&&(!only||only.has(i))));
         try{
+          if(!S.size) return;
           let st=await api("/api/vk/edit/settings");
           if(!st.saved&&!quiet){ if(!await vkeSettings()) return; st=await api("/api/vk/edit/settings"); }
           let fio=0, fioBad=0;
-          rows.forEach((a,i)=>{ const c=g.inputs.fio[i]; if(c.value.trim()) return;
+          rows.forEach((a,i)=>{ const c=g.inputs.fio[i]; if(!S.has(i)||c.value.trim()) return;
             const v=a.name.replace(/^\d+(?:\.\d+)*\s*/,"").trim().split(/\s+/).join(" ");
             if(vkeFio(v)){ c.value=v; fio++; } else fioBad++; });
           g.sync();
-          const ask=()=>api("/api/vk/photos/match",{method:"POST",body:JSON.stringify({names:rows.map(a=>a.name)})});
+          const ask=()=>api("/api/vk/photos/match",{method:"POST",body:JSON.stringify({names:[...S].map(i=>rows[i].name)})});
           const d=await ask();
-          let ph=0, ct=0; VKE_MISS.clear(); VKE_NOCITY.clear();
-          for(const [i,a] of rows.entries()){ const it=d.items[a.name]||{}, c=g.inputs.photo[i], cc=g.inputs.city[i];
+          let ph=0, ct=0; S.forEach(i=>{ VKE_MISS.delete(rows[i].name); VKE_NOCITY.delete(rows[i].name); });
+          for(const [i,a] of rows.entries()){ if(!S.has(i)) continue;
+            const it=d.items[a.name]||{}, c=g.inputs.photo[i], cc=g.inputs.city[i];
             if(d.cities&&!cc.value.trim()){ if(it.city){ cc.value=it.city; ct++; } else VKE_NOCITY.set(a.name, it.city_why||"город не подобран"); }
             if(!d.dir||c.value.trim()) continue;
             if(!it.ref){ VKE_MISS.set(a.name, it.why||"фото не найдено"); continue; }
@@ -2199,7 +2216,7 @@ function openVkEdit(items){
             c.value=it.label; ph++; }
           // пол — мужской, дата — случайный день 1993 года; только тем, кого и так правим: ради них
           // одних профиль не открываем. Если на странице уже 1993 год, скрипт дату не трогает.
-          rows.forEach((a,i)=>{ if(!["fio","city","photo"].some(k=>g.inputs[k][i].value.trim())) return;
+          rows.forEach((a,i)=>{ if(!S.has(i)||!["fio","city","photo"].some(k=>g.inputs[k][i].value.trim())) return;
             const s=g.inputs.sex[i], b=g.inputs.bday[i];
             if(!s.value.trim()){ s.value="м"; VKE_SEXAUTO.add(a.name); }
             if(!b.value.trim()){ b.value=vkeRandBday(); VKE_BDAY.set(a.name, b.value); } });
@@ -2208,15 +2225,17 @@ function openVkEdit(items){
             (d.cities?ct:"не задана таблица")+" · фото: "+(d.dir?ph:"не задана папка")+
             (VKE_MISS.size?" · без фото: "+VKE_MISS.size:""),7000); }
         catch(e){ toast(e.message,6000); }
-        finally{ btn.disabled=false; } };
+        finally{ btn.disabled=false;
+          if(pend.size){ const p=new Set(pend); pend.clear(); fill(true, p); } } };
       q("#vkeFill").onclick=()=>fill(false);
       inp.onchange=()=>{ const bad=[...inp.files].filter(f=>!/\.(jpe?g|png)$/i.test(f.name)||f.size>10*1024*1024);
         [...inp.files].filter(f=>!bad.includes(f)).forEach(f=>VKE_FILES.set(f.name,f)); inp.value="";
         const hit=auto(); g.sync();
         toast("Фото: "+VKE_FILES.size+(hit?" · подобрано по имени: "+hit:"")+(bad.length?" · не взяты (не JPG/PNG или больше 10 МБ): "+bad.length:""),5000); };
       q("#vkeOrder").onclick=()=>{ const used=usedSet(g), free=[...VKE_FILES.keys()].filter(f=>!used.has(f)).sort(natCmp); let k=0;
-        g.inputs.photo.forEach(c=>{ if(!c.value.trim()&&k<free.length) c.value=free[k++]; }); g.sync(); };
+        g.inputs.photo.forEach((c,i)=>{ if(g.on(i)&&!c.value.trim()&&k<free.length) c.value=free[k++]; }); g.sync(); };
       g.onSync=note;
+      g.onPick=ids=>fill(true, new Set(ids));   // отметили строки — дозаполняем только их
       fill(true); },
     async apply(list, close){
       // пол и дату окно ставило только к имени, городу или фото; если их стёрли — строку не правим
@@ -2283,18 +2302,25 @@ function pgLines(txt, pick){ let a=String(txt||"").split(/\r?\n/).map(l=>(pick||
 // o: {title, hint, names, cols:[ключи PG_COLS], okText, width, apply(rows, close, btn)}
 function pasteGrid(o){
   const names=o.names, cols=o.cols.map(k=>Object.assign({key:k},PG_COLS[k]));
+  // o.pick(i) — галочки у строк: снятая строка не отправляется, вставка списка её обходит
+  const pick=o.pick?names.map((_,i)=>!!o.pick(i)):null, on=i=>!pick||pick[i];
+  const onFrom=i=>names.map((_,j)=>j).filter(j=>j>=i&&on(j));
+  const ph0=Math.max(0,pick?pick.indexOf(true):0);        // подсказки — в первой строке, которую правят
   // на телефоне шапки столбцов над ячейкой нет — подпись несёт каждое поле
   const narrow=window.matchMedia("(max-width:640px)").matches;
   const ov=document.createElement("div"); ov.className="over";
   ov.innerHTML='<div class="modal" style="width:'+(o.width||920)+'px">'+
     '<div class="pg-h"><div class="t">'+esc(o.title)+'</div><div class="s">'+esc(o.hint)+'</div>'+(o.top||"")+'</div>'+
-    '<div class="pg-b"><div class="pgt" style="--pgc:minmax(110px,1fr) '+cols.map(c=>"minmax("+(c.min||0)+"px,"+c.fr+"fr)").join(" ")+'">'+
-      '<div class="r h"><div>Аккаунт</div>'+cols.map(c=>'<div class="c">'+
+    '<div class="pg-b"><div class="pgt" style="--pgc:minmax('+(pick?140:110)+'px,1fr) '+cols.map(c=>"minmax("+(c.min||0)+"px,"+c.fr+"fr)").join(" ")+'">'+
+      '<div class="r h">'+(pick?'<label class="pk"><input type="checkbox" id="pgPkAll" aria-label="Отметить все">Аккаунт</label>':'<div>Аккаунт</div>')+cols.map(c=>'<div class="c">'+
         '<button class="hb" data-hc="'+c.key+'" title="К первой пустой ячейке столбца">'+c.label+'</button>'+
         '<span class="n" data-cnt="'+c.key+'"></span>'+
         '<button class="hb x" data-clr="'+c.key+'" title="Очистить столбец" aria-label="Очистить столбец «'+c.label+'»" hidden>'+ic("x")+'</button></div>').join("")+'</div>'+
-      names.map((n,i)=>'<div class="r"><div class="nm" title="'+esc(n)+'">'+esc(n)+'</div>'+
-        cols.map(c=>'<input class="fi'+(c.mono?" mono":"")+'"'+(c.list?' list="'+c.list+'"':'')+' data-c="'+c.key+'" data-i="'+i+'" placeholder="'+esc(narrow?(c.phm||c.ph):(i===0?c.ph:""))+
+      names.map((n,i)=>'<div class="r'+(pick&&!pick[i]?" off":"")+'">'+(pick
+        ? '<label class="nm pk" title="'+esc(n+(o.nameNote&&o.nameNote(i)?" — "+o.nameNote(i):""))+'"><input type="checkbox" class="pgpk" data-pk="'+i+'"'+(pick[i]?" checked":"")+' aria-label="Править '+esc(n)+'">'+
+          '<span>'+esc(n)+'</span></label>'
+        : '<div class="nm" title="'+esc(n)+'">'+esc(n)+'</div>')+
+        cols.map(c=>'<input class="fi'+(c.mono?" mono":"")+'"'+(c.list?' list="'+c.list+'"':'')+' data-c="'+c.key+'" data-i="'+i+'" placeholder="'+esc(narrow?(c.phm||c.ph):(i===ph0?c.ph:""))+
           '" aria-label="'+esc(c.label+", "+n)+'" autocomplete="off" spellcheck="false">').join("")+'</div>').join("")+
     '</div></div>'+
     '<div class="pg-w"></div>'+
@@ -2305,15 +2331,18 @@ function pasteGrid(o){
   const undo={};                     // столбец до вставки, если она затёрла заполненные ячейки
   let busy=false;                    // идёт отправка: кнопку не включаем, что бы ни печатали
   const tidy=(k,v)=>(PG_COLS[k].tidy||(x=>String(x||"").trim()))(v);
-  const val=(k,i)=>tidy(k,inputs[k][i].value);
+  const val=(k,i)=>on(i)?tidy(k,inputs[k][i].value):"";
   const anyValue=()=>cols.some(c=>inputs[c.key].some(i=>i.value.trim()));
   // для хуков окна (o.notes, o.mount): ячейки, значения строк, пересчёт
-  const pgApi={inputs, val, sync:()=>sync(), rowHas:i=>cols.some(c=>val(c.key,i)), onSync:null};
+  const pgApi={inputs, val, on, sync:()=>sync(), rowHas:i=>cols.some(c=>val(c.key,i)), onSync:null, onPick:null};
+  const setRow=(i,v)=>{ if(!pick) return; pick[i]=v; cols.forEach(c=>{ inputs[c.key][i].disabled=!v; });
+    inputs[cols[0].key][i].closest(".r").classList.toggle("off",!v); };
+  if(pick) pick.forEach((v,i)=>setRow(i,v));
   function sync(){
     const notes=[]; let badAll=0;
     cols.forEach(c=>{ const col=inputs[c.key], seen={}; let n=0, bad=0, colon=0, dup=0, px=0;
-      if(c.uniq) col.forEach(inp=>{ const v=tidy(c.key,inp.value), k=v&&c.uniq(v); if(k) seen[k]=(seen[k]||0)+1; });
-      col.forEach(inp=>{ const v=tidy(c.key,inp.value); let st=v?c.check(v):"";
+      if(c.uniq) col.forEach((inp,i)=>{ const v=val(c.key,i), k=v&&c.uniq(v); if(k) seen[k]=(seen[k]||0)+1; });
+      col.forEach((inp,i)=>{ const v=val(c.key,i); let st=v?c.check(v):"";
         if(v) n++;
         if(v&&st!=="bad"&&c.uniq&&seen[c.uniq(v)]>1){ dup++; if(!st) st="dup"; }
         if(st==="bad") bad++;
@@ -2324,7 +2353,7 @@ function pasteGrid(o){
           :st==="px"?"В ячейке и логин:пароль, и прокси":v; });
       if(!n){ over[c.key]=0; undo[c.key]=null; }
       badAll+=bad;
-      ov.querySelector('[data-cnt="'+c.key+'"]').textContent=n+" из "+names.length;
+      ov.querySelector('[data-cnt="'+c.key+'"]').textContent=n+" из "+(pick?pick.filter(Boolean).length:names.length);
       ov.querySelector('[data-clr="'+c.key+'"]').hidden=!n;
       if(bad) notes.push({cls:"bad",text:c.label+": "+bad+" "+plural(bad,"ячейку","ячейки","ячеек")+" не разобрать — "+c.need+"."});
       if(colon) notes.push({cls:"w",text:"У "+colon+" "+plural(colon,"пароля","паролей","паролей")+" "+PG_COLON,act:"Убрать двоеточия",fix:"colon:"+c.key});
@@ -2344,6 +2373,8 @@ function pasteGrid(o){
     const rowsN=names.filter((_,i)=>cols.some(c=>val(c.key,i))).length;
     okBtn.textContent=o.okText+(rowsN?" "+rowsN:""); okBtn.disabled=busy||!rowsN||!!badAll;
     okBtn.title=badAll?"Сначала исправьте отмеченные ячейки":"";
+    if(pick){ const all=ov.querySelector("#pgPkAll"), n=pick.filter(Boolean).length;
+      all.checked=n===names.length; all.indeterminate=n>0&&n<names.length; }
     if(pgApi.onSync) pgApi.onSync(); }
   // Строку «логин:пароль» с прокси раскладываем в два столбца: ячейка прокси той же строки.
   // was/lost — для «Вернуть как было» по каждому столбцу, который вставка затронула.
@@ -2362,10 +2393,10 @@ function pasteGrid(o){
     // o.spread: строки из таблицы со столбцами — каждый столбец в свой, вправо от ячейки
     if(o.spread&&txt.includes("\t")){ e.preventDefault();
       const rws=String(txt).replace(/\r/g,"").split("\n"); while(rws.length&&!rws[rws.length-1].trim()) rws.pop();
-      const ci=cols.findIndex(c=>c.key===k), from=+inp.dataset.i, fit=inputs[k].length-from, touched={};
+      const ci=cols.findIndex(c=>c.key===k), idx=onFrom(+inp.dataset.i), fit=idx.length, touched={};
       rws.slice(0,fit).forEach((l,j)=>l.split("\t").forEach((cell,m)=>{ const c=cols[ci+m]; if(!c) return;
         const v=tidy(c.key,cell); if(!v) return;
-        const t=inputs[c.key][from+j]; if(!touched[c.key]) touched[c.key]={was:inputs[c.key].map(x=>x.value),n:0};
+        const t=inputs[c.key][idx[j]]; if(!touched[c.key]) touched[c.key]={was:inputs[c.key].map(x=>x.value),n:0};
         if(t.value.trim()&&tidy(c.key,t.value)!==v) touched[c.key].n++; t.value=v; }));
       Object.keys(touched).forEach(c=>{ undo[c]=touched[c].n?touched[c]:null; over[c]=Math.max(0,rws.length-fit); });
       sync(); return; }
@@ -2374,13 +2405,13 @@ function pasteGrid(o){
     const split=cp&&lines.some(l=>l&&splitCredProxy(l));
     if(!lines.length||(lines.length===1&&!txt.includes("\t")&&!split)) return;    // одна строка — обычная вставка в ячейку
     e.preventDefault();
-    const col=inputs[k], from=+inp.dataset.i, fit=col.length-from, touched={};
+    const col=inputs[k], from=+inp.dataset.i, idx=onFrom(from), fit=idx.length, touched={};
     if(lines.length===1&&!split){ inp.value=tidy(k,lines[0]); sync(); return; }
-    if(cp){ lines.slice(0,fit).forEach((l,j)=>{ if(l) putRow(from+j, l, touched); });
+    if(cp){ lines.slice(0,fit).forEach((l,j)=>{ if(l) putRow(idx[j], l, touched); });
       pairUndo(touched); }
     else{ touched[k]={was:col.map(i=>i.value),n:0};
       lines.slice(0,fit).forEach((l,j)=>{ if(!l) return;               // пустая строка списка — ячейку не трогаем
-        l=tidy(k,l); const t=col[from+j]; if(t.value.trim()&&tidy(k,t.value)!==l) touched[k].n++; t.value=l; });
+        l=tidy(k,l); const t=col[idx[j]]; if(t.value.trim()&&tidy(k,t.value)!==l) touched[k].n++; t.value=l; });
       undo[k]=touched[k].n?touched[k]:null; }
     Object.keys(touched).forEach(c=>{ over[c]=Math.max(0,lines.length-fit); });
     sync();
@@ -2393,10 +2424,15 @@ function pasteGrid(o){
     const v=tidy(inp.dataset.c, inp.value); if(v!==inp.value){ inp.value=v; sync(); } });
   tbl.addEventListener("keydown",e=>{ const inp=e.target.closest("input[data-c]"); if(!inp) return;
     const d=(e.key==="Enter"||e.key==="ArrowDown")?1:e.key==="ArrowUp"?-1:0; if(!d) return;
-    const t=inputs[inp.dataset.c][+inp.dataset.i+d]; if(t){ e.preventDefault(); t.focus(); t.select(); } });
+    let j=+inp.dataset.i+d; while(j>=0&&j<names.length&&!on(j)) j+=d;      // снятые строки пропускаем
+    const t=inputs[inp.dataset.c][j]; if(t){ e.preventDefault(); t.focus(); t.select(); } });
   tbl.addEventListener("click",e=>{ const x=e.target.closest("[data-clr]"), h=e.target.closest("[data-hc]");
-    if(x){ const col=inputs[x.dataset.clr]; col.forEach(i=>{ i.value=""; }); sync(); col[0].focus(); }
-    else if(h){ const col=inputs[h.dataset.hc]; (col.find(i=>!i.value.trim())||col[0]).focus(); } });
+    if(x){ const col=inputs[x.dataset.clr]; col.forEach(i=>{ i.value=""; }); sync(); (col.find((y,i)=>on(i))||col[0]).focus(); }
+    else if(h){ const col=inputs[h.dataset.hc]; (col.find((x,i)=>on(i)&&!x.value.trim())||col.find((x,i)=>on(i))||col[0]).focus(); } });
+  tbl.addEventListener("change",e=>{ const b=e.target.closest(".pgpk, #pgPkAll"); if(!b) return;
+    const ids=b.id==="pgPkAll"?names.map((_,i)=>i):[+b.dataset.pk];
+    ids.forEach(i=>{ setRow(i,b.checked); const x=tbl.querySelector('.pgpk[data-pk="'+i+'"]'); if(x) x.checked=b.checked; });
+    sync(); if(b.checked&&pgApi.onPick) pgApi.onPick(ids); });
   warnBox.addEventListener("click",e=>{ const b=e.target.closest("[data-fix]"); if(!b) return;
     const p=b.dataset.fix.split(":"), k=p[1], col=inputs[k];
     if(p[0]==="undo"&&undo[k]){ undo[k].was.forEach((v,i)=>{ col[i].value=v; });
@@ -2417,7 +2453,7 @@ function pasteGrid(o){
     finally{ busy=false; if(ov.isConnected) sync(); } };
   document.body.appendChild(ov);
   if(o.mount) o.mount(ov, pgApi);
-  sync(); inputs[cols[0].key][0].focus();
+  sync(); (inputs[cols[0].key].find((x,i)=>on(i))||inputs[cols[0].key][0]).focus();
 }
 function openPaste(box){
   // Строки окна — строго в порядке заявки, а не как на экране: там их делят группы по
