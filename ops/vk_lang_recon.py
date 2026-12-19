@@ -22,12 +22,13 @@ OUT = ROOT / "data" / "vk_lang_recon.txt"
 LINES = []
 # "language" in the languages a VK account may be set to
 LANG = re.compile("\u044f\u0437\u044b\u043a|language|\u043c\u043e\u0432\u0430|\u0442\u0456\u043b|"
-                  "dil\\b|sprache|langue|idioma|lingua|j\u0119zyk|\u0442\u0456\u043b\u0456", re.I)
+                  "dil\\b|sprache|langue|idioma|lingua|j\u0119zyk|\u0442\u0456\u043b\u0456|ng\u00f4n ng\u1eef", re.I)
 PERSONAL_URL = "https://id.vk.ru/account/#/personal"
 # "change" in the same languages; only such a control is ever clicked
 CHANGE = re.compile("\u0438\u0437\u043c\u0435\u043d\u0438\u0442\u044c|change|"
                     "\u0437\u043c\u0456\u043d\u0438\u0442\u0438|\u00e4ndern|modifier|cambiar|"
-                    "modifica|zmie\u0144|de\u011fi\u015ftir|\u04e9\u0437\u0433\u0435\u0440\u0442\u0443", re.I)
+                    "modifica|zmie\u0144|de\u011fi\u015ftir|\u04e9\u0437\u0433\u0435\u0440\u0442\u0443|"
+                    "thay \u0111\u1ed5i", re.I)
 
 
 def say(s=""):
@@ -148,7 +149,9 @@ def settings_language(page):
         say("      | ...")
     row = page.get_by_text(LANG).first
     if not page.get_by_text(LANG).count():
-        say("  no language text on the page")
+        say("  no language text on the page; headings, buttons and links of the page:")
+        for l in [l for l in lines if re.match(r"\s*- (heading|button|link|tab)", l)][:70]:
+            say("      | " + l[:110])
         return
     box = row.locator("xpath=ancestor::*[.//button or .//a[@href]][1]")
     if not box.count():
@@ -179,6 +182,36 @@ def settings_language(page):
     say("  closed with Escape, nothing chosen")
 
 
+def cookie_test(context, page):
+    """Does the remixlang cookie alone switch the interface to Russian (0)?
+    The browser cookie is put back afterwards; the account setting is not touched."""
+    say("")
+    say("=" * 70)
+    say("cookie test: remixlang=0 for vk.ru, then back")
+    old = [c for c in context.cookies("https://vk.ru") if c["name"] == "remixlang"]
+    try:
+        context.add_cookies([{"name": "remixlang", "value": "0", "domain": ".vk.ru", "path": "/"}])
+        go(page, "https://vk.ru/feed")
+        lang_state(page)
+        go(page, PERSONAL_URL)
+        page.wait_for_timeout(4000)
+        lang_state(page)
+        say(f"  textboxes: {labels(page.get_by_role('textbox'))}")
+    except Exception as exc:
+        say(f"  cookie test: error {exc.__class__.__name__}: {cut(exc, 80)}")
+    finally:
+        try:
+            if old:
+                c = old[0]
+                context.add_cookies([{k: c[k] for k in ("name", "value", "domain", "path")
+                                      if k in c}])
+            else:
+                context.clear_cookies(name="remixlang")
+            say(f"  cookie put back: {old[0]['value'] if old else 'removed'}")
+        except Exception as exc:
+            say(f"  cookie put back: error {exc.__class__.__name__}")
+
+
 def recon(context, page):
     verdict, detail = ORIG_LOOK(context, page)
     say(f"feed check: {verdict} {detail}")
@@ -187,12 +220,17 @@ def recon(context, page):
     if verdict != check_vk.ALIVE:
         return verdict, detail
     go(page, PERSONAL_URL)
-    page.wait_for_timeout(3000)
+    try:
+        page.get_by_role("textbox").first.wait_for(state="visible", timeout=20000)
+    except Exception:
+        say("  no textbox in 20s")
+    say(f"  url: {cut(page.url, 70)}")
     lang_state(page)
     say(f"  textboxes: {labels(page.get_by_role('textbox'))}")
     say(f"  comboboxes: {labels(page.get_by_role('combobox'))}")
     say(f"  buttons: {visible_texts(page.get_by_role('button'))}")
     settings_language(page)
+    cookie_test(context, page)
     return verdict, "lang recon done"
 
 
