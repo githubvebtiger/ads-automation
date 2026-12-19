@@ -3292,12 +3292,39 @@ async def api_vk_edit(plan: str = Form(...), photos: list[UploadFile] = File(def
     return await run_in_threadpool(_vk_edit_add, plan, blobs, u)
 
 
+def _vk_folder_photos(items: list[dict], have: set[str]) -> list[tuple[str, bytes]]:
+    """Фото из папки на сервере (photo_ref в плане): берём с диска сами, браузер
+    их не пересылает — так и сотни фото уходят одним запросом без предела загрузки."""
+    refs: dict[str, str] = {}
+    for raw in items:
+        ref = str(raw.get("photo_ref") or "").strip()
+        label = os.path.basename(str(raw.get("photo") or "").strip())
+        if ref and label and label not in have:
+            refs[label] = ref
+    if not refs:
+        return []
+    root = _vk_photos_root()
+    out = []
+    for label, ref in refs.items():
+        path = vk_edit.photo_by_ref(root, ref) if root else None
+        if not path or os.path.splitext(label)[1].lower() not in vk_edit.PHOTO_EXT:
+            raise HTTPException(status_code=400, detail=f"Фото из папки не найдено: {label}")
+        if path.stat().st_size > vk_edit.PHOTO_MAX:
+            raise HTTPException(status_code=400, detail=f"{label}: файл больше 10 МБ")
+        blob = path.read_bytes()
+        if not tg_config.image_kind(blob):
+            raise HTTPException(status_code=400, detail=f"{label}: это не картинка .jpg или .png")
+        out.append((label, blob))
+    return out
+
+
 def _vk_edit_add(plan: str, blobs: list[tuple[str, bytes]], u: dict) -> dict:
     try:
         items = json.loads(plan)["items"]
         assert isinstance(items, list) and all(isinstance(x, dict) for x in items)
     except Exception:
         raise HTTPException(status_code=400, detail="План правки не по формату")
+    blobs = blobs + _vk_folder_photos(items, {f for f, _ in blobs})
     fnames = [f for f, _ in blobs]
     if len(set(fnames)) != len(fnames):
         raise HTTPException(status_code=400, detail="Два фото с одинаковым именем файла")
@@ -3359,6 +3386,80 @@ def api_vk_edit_cancel(body: NamesBody, u: dict = Depends(require("admin"))):
     with db.connect() as conn:
         gone = db.vk_edit_cancel(conn, [n for n in body.names if n])
     return {"cancelled": gone}
+
+
+class VkPhotosDirBody(BaseModel):
+    dir: str = ""
+
+
+def _vk_photos_root() -> Path | None:
+    with db.connect() as conn:
+        raw = (db.get_setting(conn, vk_edit.PHOTOS_SETTING, "") or "").strip()
+    return Path(raw) if raw else None
+
+
+@app.get("/api/vk/photos/dir")
+def api_vk_photos_dir(u: dict = Depends(require("admin"))):
+    root = _vk_photos_root()
+    return {"dir": str(root) if root else "", "ok": bool(root and root.is_dir())}
+
+
+@app.post("/api/vk/photos/dir")
+def api_vk_photos_dir_set(body: VkPhotosDirBody, u: dict = Depends(require("admin"))):
+    """Папка на сервере, где лежат фото сотрудников (см. vk_edit.photo_people)."""
+    raw = body.dir.strip().strip('"').strip()
+    if raw.startswith(("\\\\", "//")):
+        raise HTTPException(status_code=400, detail="Нужна папка на самом сервере, не сетевой адрес")
+    if raw and not Path(raw).is_dir():
+        raise HTTPException(status_code=400, detail=f"На сервере нет такой папки: {raw}")
+    with db.connect() as conn:
+        db.set_setting(conn, vk_edit.PHOTOS_SETTING, raw, by=str(u["chat_id"]))
+    return {"dir": raw, "ok": bool(raw)}
+
+
+@app.post("/api/vk/photos/match")
+def api_vk_photos_match(body: NamesBody, u: dict = Depends(require("admin"))):
+    """Какое фото из папки взять каждому аккаунту: {name: {ref, label} | {why}}.
+    Папка сотрудника — по папке аккаунта в антике, место — по имени."""
+    root = _vk_photos_root()
+    if not root:
+        return {"dir": "", "items": {}}
+    if not root.is_dir():
+        raise HTTPException(status_code=400, detail=f"Папка с фото не найдена: {root}")
+    people = vk_edit.photo_people(root)
+    items = {}
+    with db.connect() as conn:
+        for name in body.names[:VK_EDIT_MAX]:
+            acc = db.get_account(conn, name)
+            if not acc:
+                items[name] = {"why": "аккаунта нет в панели"}
+                continue
+            if acc.get("folder_guess"):
+                # папку угадали по пачке: по догадке чужое фото на страницу не берём
+                items[name] = {"why": "папка аккаунта угадана по пачке — проверьте её в заявке"}
+                continue
+            got = vk_edit.match_photo(people, name, acc.get("folder") or "")
+            if got.get("photo"):
+                items[name] = {"ref": vk_edit.photo_ref(root, got["photo"]), "slot": got["slot"],
+                               "label": f"{got['person']} — {got['slot']}{got['photo'].suffix.lower()}"}
+            else:
+                items[name] = {"why": got["why"]}
+    return {"dir": str(root), "items": items}
+
+
+@app.get("/api/vk/photos/file")
+def api_vk_photos_file(ref: str, u: dict = Depends(require("admin"))):
+    root = _vk_photos_root()
+    path = vk_edit.photo_by_ref(root, ref) if root else None
+    if not path:
+        raise HTTPException(status_code=404, detail="Фото не найдено")
+    if path.stat().st_size > vk_edit.PHOTO_MAX:
+        raise HTTPException(status_code=400, detail=f"{path.name}: файл больше 10 МБ")
+    with open(path, "rb") as fh:
+        kind = tg_config.image_kind(fh.read(16))
+    if not kind:
+        raise HTTPException(status_code=400, detail=f"{path.name}: это не картинка .jpg или .png")
+    return FileResponse(str(path), media_type="image/jpeg" if kind == ".jpg" else "image/png")
 
 
 # --- статика (фронтенд Mini App) ----------------------------------------------

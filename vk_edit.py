@@ -173,6 +173,117 @@ def safe_file_name(name: str) -> str:
     return stem + ext.lower()
 
 
+# --- фото из папок -----------------------------------------------------------
+# Папка с фото (путь — настройка сайта PHOTOS_SETTING):
+#     <папка>\...\Дарси (Мисти)\9. Руслан Леонов\фото.jpg
+# Папка сотрудника — та, в которой есть подпапки с фото («места»). Она подходит
+# аккаунту, если все её слова есть в его папке антика: «Дарси (Мисти)» ↔
+# «[Мисти] Дарси 1» (порядок не важен; «… — старые до 15.12» так не подойдёт).
+# Место ищем по имени аккаунта (без номера); одинаковых имён несколько — решает
+# номер. Фото остаются на месте: место переходит к аккаунту-замене вместе с ним.
+
+PHOTOS_SETTING = "vk_photos_dir"
+PHOTO_DEPTH = 3                   # на сколько уровней вниз искать папки сотрудников
+
+
+def words(s) -> set[str]:
+    """Слова названия: буквы, без регистра, ё = е; цифры и знаки не в счёт."""
+    return set(re.findall(r"[a-zа-я]+", str(s or "").lower().replace("ё", "е")))
+
+
+def lead_number(s) -> int | None:
+    """Номер в начале: «9.1.5 Руслан» → 9, «11. Никита» → 11, «1 - Денис» → 1."""
+    m = re.match(r"\s*(\d+)", str(s or ""))
+    return int(m.group(1)) if m else None
+
+
+def _images(d: Path) -> list[Path]:
+    try:
+        return sorted((f for f in d.iterdir()
+                       if f.is_file() and f.suffix.lower() in PHOTO_EXT),
+                      key=lambda f: f.name.lower())
+    except OSError:
+        return []
+
+
+def _subdirs(d: Path) -> list[Path]:
+    try:
+        return sorted((x for x in d.iterdir() if x.is_dir()), key=lambda x: x.name.lower())
+    except OSError:
+        return []
+
+
+def photo_people(root: Path) -> list[dict]:
+    """Папки сотрудников: [{dir, words, slots: [{dir, num, words, photo}]}]."""
+    out = []
+
+    def walk(d: Path, depth: int):
+        slots = []
+        for s in _subdirs(d):
+            imgs = _images(s)
+            if imgs:
+                slots.append({"dir": s, "num": lead_number(s.name), "words": words(s.name),
+                              "photo": imgs[0]})
+        if slots:
+            out.append({"dir": d, "words": words(d.name), "slots": slots})
+        if depth < PHOTO_DEPTH:
+            for s in _subdirs(d):
+                walk(s, depth + 1)
+    walk(root, 0)
+    return [p for p in out if p["words"]]
+
+
+def match_photo(people: list[dict], name: str, folder: str) -> dict:
+    """Фото для аккаунта: {photo, person, slot} или {why} — почему не нашли."""
+    if not (folder or "").strip():
+        return {"why": "у аккаунта не указана папка в антике"}
+    fw = words(folder)
+    fit = [p for p in people if p["words"] <= fw]
+    if not fit:
+        return {"why": f"нет папки фото для «{folder}»"}
+    best = max(len(p["words"]) for p in fit)
+    fit = [p for p in fit if len(p["words"]) == best]
+    if len(fit) > 1:
+        return {"why": "подходят несколько папок фото: " +
+                       ", ".join(p["dir"].name for p in fit[:3])}
+    person = fit[0]
+    nw = words(re.sub(r"^\s*\d+(?:\.\d+)*", "", name))
+    score = {id(s): len(s["words"] & nw) for s in person["slots"]}
+    top = max(score.values(), default=0)
+    if not top:
+        return {"why": f"в «{person['dir'].name}» нет места с этим именем"}
+    same = [s for s in person["slots"] if score[id(s)] == top]
+    if len(same) > 1:
+        num = lead_number(name)
+        by_num = [s for s in same if s["num"] is not None and s["num"] == num]
+        if len(by_num) != 1:
+            return {"why": f"в «{person['dir'].name}» мест с этим именем {len(same)}: " +
+                           ", ".join(s["dir"].name for s in same[:3]) + " — номер не помог"}
+        same = by_num
+    return {"photo": same[0]["photo"], "person": person["dir"].name, "slot": same[0]["dir"].name}
+
+
+def photo_ref(root: Path, path: Path) -> str:
+    return path.relative_to(root).as_posix()
+
+
+def photo_by_ref(root: Path, ref: str) -> Path | None:
+    """Файл фото по ссылке из match — только внутри папки фото и только картинка.
+    Ссылку проверяем по частям, не открывая путь: «..», диск и сетевой адрес
+    (\\\\host\\share) отказ сразу. Папки-ярлыки внутри папки фото работают."""
+    ref = str(ref or "").replace("\\", "/")
+    parts = ref.split("/")
+    if not ref or ":" in ref or any(x in ("", ".", "..") for x in parts):
+        return None
+    p = Path(root).joinpath(*parts)
+    try:
+        if p.suffix.lower() not in PHOTO_EXT or not p.is_file():
+            return None
+    except OSError:
+        return None
+    return p
+
+
 # --- исполнитель ---------------------------------------------------------------
 
 def _answer_status(data: dict) -> str:

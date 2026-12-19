@@ -525,3 +525,91 @@ def test_run_halt_reports_and_flags(monkeypatch):
     res = script.run(task)
     assert res["halt"] and res["status"] == "partial"
     assert res["failed"] == {"city": "VK показал капчу"}
+
+
+# --- фото из папок -------------------------------------------------------------
+
+def _photos(root):
+    """Как на сервере: Фото\\Работа фото\\<сотрудник>\\<место>\\фото."""
+    base = root / "Фото" / "Работа фото"
+    tree = {"Нокс (Альва)": ["1. Илья", "4. Илья", "2. Никита"],
+            "Дарси (Мисти)": ["9. Руслан Леонов", "1. Егор Шальков", "15. Егор Алдошин"],
+            "Дарси Личные": ["1 - Денис"],
+            "Фред (Эго)": ["11.  Антон Пименов"],
+            "Фред (Эго) — старые до 15.12": ["11.  Антон Пименов"]}
+    for person, slots in tree.items():
+        for s in slots:
+            (base / person / s).mkdir(parents=True)
+            (base / person / s / f"{s}.jpg").write_bytes(JPG)
+    (base / "Нокс (Альва)" / "Даты.txt").write_text("x", encoding="utf-8")
+    return root / "Фото"
+
+
+def test_photo_match_by_folder_and_name(tmp_path):
+    people = vk_edit.photo_people(_photos(tmp_path))
+    m = lambda n, f: vk_edit.match_photo(people, n, f)
+    got = m("1.1.2 Илья Васильев", "[Нокс] Альва 1")       # два «Ильи» — решает номер
+    assert (got["person"], got["slot"]) == ("Нокс (Альва)", "1. Илья")
+    got = m("9.1.5 Руслан Павлович", "[Мисти] Дарси 2")     # имя, номер не нужен
+    assert got["slot"] == "9. Руслан Леонов"
+    got = m("3.1.1 Руслан Петров", "[Мисти] Дарси 1")       # номер другой — всё равно по имени
+    assert got["slot"] == "9. Руслан Леонов"
+    got = m("11.2.1 Антон Пименов", "[Эго] Фред 1")         # «старые до 15.12» не подходят
+    assert got["person"] == "Фред (Эго)"
+    assert m("1.1.1 Денис Иванов", "Дарси Личные")["person"] == "Дарси Личные"
+    assert "номер не помог" in m("7.1.1 Егор Новый", "[Мисти] Дарси 1")["why"]
+    assert "нет места" in m("2.1.1 Пётр Пётров", "[Нокс] Альва 1")["why"]
+    assert "нет папки фото" in m("1.1.1 Илья", "[Зевс] Вегас 1")["why"]
+    assert "не указана папка" in m("1.1.1 Илья", "")["why"]
+
+
+def test_photo_by_ref_stays_inside(tmp_path):
+    root = _photos(tmp_path)
+    (tmp_path / "secret.jpg").write_bytes(JPG)
+    ok = vk_edit.photo_by_ref(root, "Работа фото/Нокс (Альва)/1. Илья/1. Илья.jpg")
+    assert ok and ok.is_file()
+    assert vk_edit.photo_by_ref(root, "../secret.jpg") is None
+    for bad in ("//host/share/a.jpg", "\\\\host\\share\\a.jpg", "C:/x.jpg", "Работа фото/./x.jpg"):
+        assert vk_edit.photo_by_ref(root, bad) is None
+    assert vk_edit.photo_by_ref(root, "Работа фото/Нокс (Альва)/Даты.txt") is None
+
+
+def test_api_photos_flow(client, tmp_path):
+    root = _photos(tmp_path)
+    _acc("1.1.2 Илья Васильев")
+    _acc("2.1.1 Пётр Пётров")
+    with db.connect() as c:
+        db.set_folder(c, "1.1.2 Илья Васильев", "[Нокс] Альва 1")
+        db.set_folder(c, "2.1.1 Пётр Пётров", "[Нокс] Альва 1")
+    names = {"names": ["1.1.2 Илья Васильев", "2.1.1 Пётр Пётров"]}
+    r = client.post("/api/vk/photos/match", headers=client.hdr(1), json=names)
+    assert r.json() == {"dir": "", "items": {}}                 # папка не задана
+    assert client.post("/api/vk/photos/dir", headers=client.hdr(2),
+                       json={"dir": str(root)}).status_code == 403
+    r = client.post("/api/vk/photos/dir", headers=client.hdr(1), json={"dir": str(tmp_path / "нет")})
+    assert r.status_code == 400
+    assert client.post("/api/vk/photos/dir", headers=client.hdr(1),
+                       json={"dir": f'"{root}"'}).json()["ok"]   # кавычки из «Копировать путь»
+    items = client.post("/api/vk/photos/match", headers=client.hdr(1), json=names).json()["items"]
+    it = items["1.1.2 Илья Васильев"]
+    assert it["label"] == "Нокс (Альва) — 1. Илья.jpg" and "нет места" in items["2.1.1 Пётр Пётров"]["why"]
+    f = client.get("/api/vk/photos/file", params={"ref": it["ref"]}, headers=client.hdr(1))
+    assert f.status_code == 200 and f.content == JPG
+    bad = client.get("/api/vk/photos/file", params={"ref": "../../x.jpg"}, headers=client.hdr(1))
+    assert bad.status_code == 404
+    # фото из папки браузер не пересылает: сервер берёт его по ссылке сам
+    r = _post(client, [{"name": "1.1.2 Илья Васильев", "fio": "Илья Васильев", "photo": it["label"],
+                        "photo_ref": it["ref"]}])
+    assert r.status_code == 200 and r.json()["queued"] == 1
+    with db.connect() as c:
+        row = db.vk_edit_latest(c)["1.1.2 Илья Васильев"]
+    assert (vk_edit.files_root() / row["batch"] / row["params"]["photo"]).read_bytes() == JPG
+    r = _post(client, [{"name": "2.1.1 Пётр Пётров", "photo": "x.jpg", "photo_ref": "../../x.jpg"}])
+    assert r.status_code == 400 and "не найдено" in r.json()["detail"]
+    assert client.post("/api/vk/photos/dir", headers=client.hdr(1),
+                       json={"dir": "\\\\host\\share"}).status_code == 400
+    # папку угадали по пачке — фото по догадке не берём
+    with db.connect() as c:
+        db.set_folder(c, "1.1.2 Илья Васильев", "[Нокс] Альва 1", guess=True)
+    items = client.post("/api/vk/photos/match", headers=client.hdr(1), json=names).json()["items"]
+    assert "угадана" in items["1.1.2 Илья Васильев"]["why"]

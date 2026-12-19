@@ -341,6 +341,12 @@ a.fo:hover{color:var(--ink)}
 .vke-top{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px}
 .vke-top .mu{font-size:13px}
 .vke-top [hidden]{display:none}
+.vkr .r{display:grid;grid-template-columns:40px minmax(120px,1fr) minmax(0,2.4fr);gap:12px;align-items:center;padding:6px 22px;border-top:1px solid var(--line);font-size:14px;line-height:20px}
+.vkr .r:first-child{border-top:0}
+.vkr img,.vkr .ph{width:40px;height:40px;border-radius:8px;object-fit:cover;background:var(--wash);display:block}
+.vkr .nm{font-weight:500}
+.vkr .nm,.vkr .vd{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vkr .vd{color:var(--sub)}
 .s2 .vke{flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pg-w .l{display:flex;align-items:center;gap:12px;padding:8px 22px;border-top:1px solid var(--line);font-size:14px;line-height:20px}
 .pg-w .l.bad{color:var(--bad-text)}
@@ -1204,7 +1210,8 @@ function drawDetBody(p,tickets,list){
     openMenu(mb, [
     {label:"Вставить пачку кредов", icon:"clip", onClick:()=>openPaste(box)},
     {label:"Загрузить куки", icon:"cookie", onClick:openCookiesLoad},
-    ...(ME.role==="admin"?[{label:"Изменить профили VK…", icon:"edit", onClick:()=>openVkEdit(items)}]:[]),
+    ...(ME.role==="admin"?[{label:"Изменить профили VK…", icon:"edit", onClick:()=>openVkEdit(items)},
+      {label:"Папка с фото для VK…", icon:"folder", onClick:vkeSetDir}]:[]),
     ...(ME.role==="admin"&&vkq.length?[{label:"Снять правку профилей с очереди", note:vkq.length, icon:"stop", onClick:()=>vkEditCancel(vkq)}]:[]),
     {sep:true},
     {label:"Скопировать всё"+only, note:rows.length, icon:"copy", onClick:()=>{ const txt=fullLines(rows, box);
@@ -1909,10 +1916,63 @@ const PG_COLS={
 };
 // --- Правка профилей VK -------------------------------------------------------
 const VKE_FILES=new Map();      // загруженные в окно правки фото: имя файла → File
+const VKE_MISS=new Map();       // кому не нашлось фото в папках: имя аккаунта → почему
+const VKE_SLOT=new Map();       // фото из папки → название места («9. Руслан Леонов»)
+const VKE_REF=new Map();        // фото из папки → ссылка на файл: сервер возьмёт его с диска сам
 const VKE_PART=/^[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё'’\-]{0,31}$/;
 const VKE_CITY=/^[A-Za-zА-Яа-яЁё0-9][A-Za-zА-Яа-яЁё0-9 .,'’()\-]{0,59}$/;
 const VKE_T={name:"имя",sex:"пол",bday:"дата рождения",city:"город",photo:"фото"};
 function vkeFio(v){ const p=String(v||"").split(" "); return p.length===2&&p.every(x=>VKE_PART.test(x)); }
+function vkeWords(s){ return String(s||"").toLowerCase().replace(/ё/g,"е").match(/[a-zа-я]+/g)||[]; }
+const vkeMore=(a,n)=>a.slice(0,n).join("; ")+(a.length>n?" и ещё "+(a.length-n):"");
+// Что выглядит ошибкой в том, что уйдёт в VK. list: [{name, fio, photo}]
+function vkeWarns(list){ const out=[], by=new Map();
+  list.forEach(x=>{ if(!x.photo) return; if(!by.has(x.photo)) by.set(x.photo,[]); by.get(x.photo).push(x.name); });
+  by.forEach((ns,f)=>{ if(ns.length>1) out.push("Одно фото у "+ns.length+" аккаунтов («"+f+"»): "+vkeMore(ns,3)); });
+  const odd=list.filter(x=>x.fio&&VKE_SLOT.has(x.photo)&&
+    !vkeWords(VKE_SLOT.get(x.photo)).every(w=>vkeWords(x.fio).includes(w)));
+  if(odd.length) out.push("Фото из места с другим именем: "+
+    vkeMore(odd.map(x=>x.name+" — место «"+VKE_SLOT.get(x.photo)+"», имя «"+x.fio+"»"),3));
+  return out; }
+// Последняя проверка перед очередью: что именно уйдёт в VK по каждому аккаунту
+function vkeReview(go, head, warns){ return new Promise(resolve=>{
+  const urls=[], ov=document.createElement("div"); ov.className="over";
+  const thumb=x=>{ const f=x.photo&&VKE_FILES.get(x.photo); if(!f) return '<span class="ph"></span>';
+    const u=URL.createObjectURL(f); urls.push(u); return '<img src="'+u+'" alt="">'; };
+  const sx={"м":"мужской","ж":"женский"};
+  const line=x=>[x.fio, sx[x.sex]||"", x.bday, x.city].filter(Boolean).join(" · ")||"только фото";
+  ov.innerHTML='<div class="modal" style="width:760px"><div class="pg-h"><div class="t">Проверьте перед очередью</div>'+
+    '<div class="s">'+head+'</div></div>'+
+    (warns.length?'<div class="pg-w">'+warns.map(w=>'<div class="l w"><span>'+esc(w)+'</span></div>').join("")+'</div>':"")+
+    '<div class="pg-b vkr">'+go.map(x=>'<div class="r">'+thumb(x)+'<div class="nm" title="'+esc(x.name)+'">'+esc(x.name)+'</div>'+
+      '<div class="vd" title="'+esc(line(x))+'">'+esc(line(x))+'</div></div>').join("")+'</div>'+
+    '<div class="pg-f"><button class="btn" id="vkrNo">Назад</button><button class="btn pri" id="vkrYes">Поставить · '+go.length+'</button></div></div>';
+  const done=v=>{ document.removeEventListener("keydown",onKey); urls.forEach(u=>URL.revokeObjectURL(u)); ov.remove(); resolve(v); };
+  const onKey=e=>{ if(e.key==="Escape") done(false); };
+  ov.onclick=e=>{ if(e.target===ov) done(false); };
+  ov.querySelector("#vkrNo").onclick=()=>done(false);
+  ov.querySelector("#vkrYes").onclick=()=>done(true);
+  document.addEventListener("keydown",onKey);
+  document.body.appendChild(ov); ov.querySelector("#vkrYes").focus(); }); }
+// Папка на сервере, где лежат папки сотрудников с фото (одна на сайт)
+async function vkeAskDir(cur){
+  const p=confirmModal({icon:"folder", title:"Папка с фото на сервере", okText:"Сохранить",
+    message:"Путь к папке на сервере, в которой лежат папки сотрудников с фото, например C:\\ads-automation\\Фото. "+
+      "Папку сотрудника сайт подберёт по папке аккаунта в антике, фото — по имени аккаунта."+
+      '<input class="fi" id="vkeDir" style="width:100%;margin-top:10px" spellcheck="false" autocomplete="off" aria-label="Путь к папке с фото">'});
+  const inp=document.getElementById("vkeDir"); inp.value=cur||""; setTimeout(()=>inp.focus(),0);
+  return (await p)?inp.value.trim():null; }
+async function vkeSetDir(){
+  try{ const cur=await api("/api/vk/photos/dir"), dir=await vkeAskDir(cur.dir);
+    if(dir===null) return false;
+    await api("/api/vk/photos/dir",{method:"POST",body:JSON.stringify({dir})});
+    toast(dir?"Папка с фото сохранена":"Папка с фото убрана"); return !!dir; }
+  catch(e){ toast(e.message,6000); return false; } }
+async function vkePhotoFile(ref, label){
+  const h={}; if(tg&&tg.initData) h["X-Telegram-Init-Data"]=tg.initData;
+  const r=await fetch("/api/vk/photos/file?ref="+encodeURIComponent(ref),{headers:h});
+  if(!r.ok){ let m="ошибка "+r.status; try{ m=(await r.json()).detail||m; }catch(e){} throw new Error(m); }
+  const b=await r.blob(); return new File([b], label, {type:b.type}); }
 function vkeSex(v){ const s=String(v||"").trim().toLowerCase().replace(/\.$/,"");
   if(/^(м|муж|мужской|мужчина|m|male|man)$/.test(s)) return "м";
   if(/^(ж|жен|женский|женщина|f|female|woman)$/.test(s)) return "ж";
@@ -1936,20 +1996,26 @@ function vkeKey(s){ return String(s||"").toLowerCase().replace(/ё/g,"е").repla
 function openVkEdit(items){
   const rows=items.filter(a=>bucket(a)==="ready").sort(reqCmp), left=items.length-rows.length;
   if(!rows.length) return toast("В этой заявке нет вошедших аккаунтов — править пока некого");
-  VKE_FILES.clear();
+  VKE_FILES.clear(); VKE_MISS.clear(); VKE_SLOT.clear(); VKE_REF.clear();
   const noId=new Set(rows.filter(a=>!String(a.vk_id||"").trim()).map(a=>a.name));
   const usedSet=g=>new Set(g.inputs.photo.map(i=>i.value.trim()).filter(Boolean));
   pasteGrid({title:"Изменить профили VK", okText:"Поставить в очередь", cols:["fio","sex","bday","city","photo"],
     names:rows.map(a=>a.name), width:1160, spread:true,
     hint:"Пустая ячейка — не менять. Список вставляется в верхнюю ячейку и расходится вниз; столбцы из таблицы "+
       "(имя, пол, дата, город) встают рядом сами."+(left?" Не вошедшие аккаунты заявки ("+left+") здесь не показаны.":""),
-    top:'<div class="vke-top"><button class="b2" id="vkePick">'+ic("image")+'Загрузить фото</button>'+
+    top:'<div class="vke-top"><button class="b2" id="vkeFill" title="Имя и фамилия — из имени аккаунта, фото — из папки сотрудника на сервере">'+
+      ic("folder")+'Имя и фото из заявки</button><button class="b2" id="vkePick">'+ic("image")+'Загрузить фото</button>'+
       '<span class="mu" id="vkeNote"></span><button class="b2" id="vkeOrder" hidden>Раздать по порядку</button>'+
       '<input type="file" id="vkeFiles" multiple accept=".jpg,.jpeg,.png" hidden><datalist id="vkePhotos"></datalist></div>',
     notes(g){ const out=[], nid=rows.filter((a,i)=>g.rowHas(i)&&noId.has(a.name));
       if(nid.length) out.push({cls:"w",text:"Без ID ВК: "+nid.map(a=>a.name).join(", ")+" — их пропустим: не с чем сверить страницу. Впишите ID в заявке."});
       const used=usedSet(g), free=[...VKE_FILES.keys()].filter(f=>!used.has(f));
       if(free.length) out.push({cls:"w",text:"Не раздано фото: "+free.length+" — выберите в столбце «Фото» или «Раздать по порядку»."});
+      const miss=rows.filter((a,i)=>VKE_MISS.has(a.name)&&!g.inputs.photo[i].value.trim());
+      if(miss.length) out.push({cls:"w",text:"Нет фото в папках: "+miss.length+" — "+
+        vkeMore(miss.map(a=>a.name+": "+VKE_MISS.get(a.name)),3)+". Их можно загрузить вручную."});
+      vkeWarns(rows.map((a,i)=>({name:a.name, fio:g.val("fio",i), photo:g.val("photo",i)})))
+        .forEach(text=>out.push({cls:"w",text}));
       return out; },
     mount(ov, g){
       const q=s=>ov.querySelector(s), inp=q("#vkeFiles");
@@ -1968,6 +2034,31 @@ function openVkEdit(items){
           cell.value=f; used.add(f); hit++; });
         return hit; };
       q("#vkePick").onclick=()=>inp.click();
+      // пустые ячейки: имя и фамилия — из имени аккаунта без номера, фото — из папки сотрудника
+      q("#vkeFill").onclick=async()=>{ const btn=q("#vkeFill"); if(btn.disabled) return; btn.disabled=true;
+        try{
+          let fio=0, fioBad=0;
+          rows.forEach((a,i)=>{ const c=g.inputs.fio[i]; if(c.value.trim()) return;
+            const v=a.name.replace(/^\d+(?:\.\d+)*\s*/,"").trim().split(/\s+/).join(" ");
+            if(vkeFio(v)){ c.value=v; fio++; } else fioBad++; });
+          g.sync();
+          const ask=()=>api("/api/vk/photos/match",{method:"POST",body:JSON.stringify({names:rows.map(a=>a.name)})});
+          let d=await ask();
+          if(!d.dir){ if(!await vkeSetDir()) return toast("Имя и фамилия: "+fio+" · фото не брали — не задана папка с фото",6000); d=await ask(); }
+          let ph=0; VKE_MISS.clear();
+          for(const [i,a] of rows.entries()){ const it=d.items[a.name]||{}, c=g.inputs.photo[i];
+            if(c.value.trim()) continue;
+            if(!it.ref){ VKE_MISS.set(a.name, it.why||"фото не найдено"); continue; }
+            VKE_SLOT.set(it.label, it.slot||""); VKE_REF.set(it.label, it.ref);
+            if(!VKE_FILES.has(it.label)){
+              try{ VKE_FILES.set(it.label, await vkePhotoFile(it.ref, it.label)); }
+              catch(e){ VKE_MISS.set(a.name, "фото не открылось: "+e.message); continue; } }
+            c.value=it.label; ph++; }
+          g.sync();
+          toast("Имя и фамилия: "+fio+(fioBad?" (не разобрать: "+fioBad+")":"")+" · фото из папок: "+ph+
+            (VKE_MISS.size?" · без фото: "+VKE_MISS.size:""),6000); }
+        catch(e){ toast(e.message,6000); }
+        finally{ btn.disabled=false; } };
       inp.onchange=()=>{ const bad=[...inp.files].filter(f=>!/\.(jpe?g|png)$/i.test(f.name)||f.size>10*1024*1024);
         [...inp.files].filter(f=>!bad.includes(f)).forEach(f=>VKE_FILES.set(f.name,f)); inp.value="";
         const hit=auto(); g.sync();
@@ -1982,13 +2073,13 @@ function openVkEdit(items){
       const cnt=k=>go.filter(x=>x[k]).length;
       const what=[["fio","имя"],["sex","пол"],["bday","дата рождения"],["city","город"],["photo","фото"]]
         .filter(([k])=>cnt(k)).map(([k,t])=>t+" — "+cnt(k)).join(", ");
-      if(!await confirmModal({icon:"edit", title:"Изменить профили VK?", okText:"Поставить · "+go.length,
-        message:"Аккаунтов: <b>"+go.length+"</b>. Меняем: "+esc(what)+"."+(skipId?"<br>Без ID ВК пропустим: "+skipId+".":"")+
-          "<br>По одному, с паузой 1–2,5 мин — около "+Math.max(1,Math.round(go.length*4.5))+" мин. Перед правкой сайт проверит, "+
-          "что аккаунт вошёл и ID страницы совпадает с панелью; занятые входом или заменой пропустит."})) return;
+      if(!await vkeReview(go, "Аккаунтов: <b>"+go.length+"</b>. Меняем: "+esc(what)+"."+(skipId?" Без ID ВК пропустим: "+skipId+".":"")+
+          " По одному, с паузой 1–2,5 мин — около "+Math.max(1,Math.round(go.length*4.5))+" мин. Перед правкой сайт проверит, "+
+          "что аккаунт вошёл и ID страницы совпадает с панелью; занятые входом или заменой пропустит.", vkeWarns(go))) return;
       const fd=new FormData(), used=new Set(go.map(x=>x.photo).filter(Boolean));
-      fd.append("plan", JSON.stringify({items:go.map(x=>({name:x.name, fio:x.fio, sex:x.sex, bday:x.bday, city:x.city, photo:x.photo}))}));
-      used.forEach(f=>fd.append("photos", VKE_FILES.get(f), f));
+      fd.append("plan", JSON.stringify({items:go.map(x=>({name:x.name, fio:x.fio, sex:x.sex, bday:x.bday, city:x.city, photo:x.photo,
+        photo_ref:VKE_REF.get(x.photo)||""}))}));
+      used.forEach(f=>{ if(!VKE_REF.has(f)) fd.append("photos", VKE_FILES.get(f), f); });   // из папки сервер берёт сам
       const h={}; if(tg&&tg.initData) h["X-Telegram-Init-Data"]=tg.initData;
       try{ const r=await fetch("/api/vk/edit",{method:"POST",headers:h,body:fd});
         if(!r.ok){ let m="Ошибка "+r.status; try{ m=(await r.json()).detail||m; }catch(e){} throw new Error(m); }
