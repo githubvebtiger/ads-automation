@@ -200,6 +200,8 @@ input[type=checkbox]:disabled{opacity:.4;cursor:default}
 .fi.need{border-color:var(--warn)}
 .fv{display:block;padding:0 10px;line-height:30px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--sub);font-size:13px}
 .fv.w{color:var(--warn-text)}
+.fvb{width:100%;border:0;background:none;font-family:inherit;text-align:left;cursor:pointer;border-radius:7px}
+.fvb:hover{background:var(--soft);color:var(--text)}
 /* поле выглядит текстом, рамка появляется при наведении и вводе */
 .tr.e .fi{border-color:transparent;background:transparent}
 .tr.e.row:hover .fi{border-color:var(--line)}
@@ -1279,6 +1281,23 @@ function empRowMenu(a, btn){
   it.push({sep:true},{label:"Удалить из заявки", icon:"trash", danger:true, onClick:()=>ROWACT.del(nm)});
   openMenu(btn, it);
 }
+// ID ВК у выданного аккаунта: поля в строке нет — меняют по нажатию на значение
+// (сменили страницу, в профиле вошли в другой VK). Правка профиля сверяет страницу с этим ID.
+async function editVkId(a){
+  const p=confirmModal({icon:"edit", title:"ID ВК", okText:"Сохранить",
+    message:esc(a.name)+": числовой ID страницы — можно вставить и адрес вида vk.ru/id123. Пусто — убрать ID."+
+      '<input class="fi" id="vkidEd" style="width:100%;margin-top:10px" spellcheck="false" autocomplete="off" aria-label="ID ВК, '+esc(a.name)+'">'});
+  const inp=document.getElementById("vkidEd"); inp.value=a.vk_id||""; setTimeout(()=>{ inp.focus(); inp.select(); },0);
+  if(!await p) return;
+  // сохраняем только цифры: по ним правка профиля сверяет страницу, их же копируют заявителю
+  const raw=inp.value.trim().split("|")[0].trim().replace(/^(https?:\/\/)?(m\.)?(vk\.(com|ru)|vkontakte\.ru)\//i,"").replace(/[/?#].*$/,"");
+  const m=raw.match(/^(?:id)?(\d{1,20})$/i);
+  if(raw&&!m) return toast("Нужен числовой ID страницы: короткое имя (vk.ru/имя) не подойдёт",6000);
+  const v=m?m[1]:"";
+  if(v===(a.vk_id||"")) return;
+  try{ await api("/api/vkid",{method:"POST",body:JSON.stringify({items:[{name:a.name,vk_id:v}]})});
+    accPut(a.name,{vk_id:v}); toast(v?"ID ВК сохранён":"ID ВК убран"); refresh(); }
+  catch(e){ toast(e.message,6000); } }
 function detRow(a){
   const b=bucket(a), editable=(b==="waiting"||b==="problem"||b==="progress");
   const paused=a.status==="paused", nm=esc(a.name);
@@ -1309,6 +1328,8 @@ function detRow(a){
   const vkid=(a.vk_id||"");
   const idCell=editable
     ? '<input class="fi vkid" data-name="'+nm+'" value="'+esc(vkid)+'" placeholder="—" aria-label="ID ВК, '+nm+'" autocomplete="off" spellcheck="false">'
+    : b==="ready"&&(ME.role==="admin"||ME.role==="issuer")
+    ? '<button class="fv fvb" data-vkidedit="'+nm+'" title="'+esc((vkid?vkid+" — ":"")+"нажмите, чтобы изменить ID ВК")+'" aria-label="Изменить ID ВК, '+nm+'">'+esc(vkid||"—")+'</button>'
     : fv(vkid);
   // Отмечать можно и остановленные: массовая ВЫДАЧА их всё равно не тронет
   // (у поля кредов стоит data-nobulk), зато для них есть массовое «Продолжить».
@@ -1662,6 +1683,7 @@ function wireDetRows(box){
   box.querySelectorAll("[data-copy]").forEach(b=>b.onclick=()=>copyText(b.dataset.copy));
   // «Копировать ▾» у выданного — явно выбираем, ЧТО копируем (раньше кнопка «Копир.»
   // молча брала логин:пароль, а ⧉ у имени — имя+прокси; было не угадать)
+  box.querySelectorAll("[data-vkidedit]").forEach(b=>b.onclick=()=>{ const a=(ACC||[]).find(x=>x.name===b.dataset.vkidedit); if(a) editVkId(a); });
   box.querySelectorAll("[data-copymenu]").forEach(btn=>btn.onclick=()=>{
     const nm=btn.dataset.copymenu, a=(ACC||[]).find(x=>x.name===nm)||{name:nm};
     const px=((box.querySelector('.px[data-name="'+cssq(nm)+'"]')||{}).value||a.proxy||PXCACHE[nm]||"").trim();
