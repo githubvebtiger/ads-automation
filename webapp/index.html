@@ -1912,8 +1912,9 @@ const PG_COLS={
   // правка профилей VK (openVkEdit): проверки — те же, что на сервере (vk_edit.plan_item)
   fio:{label:"Имя Фамилия", ph:"Иван Петров", fr:1.15, need:"нужно два слова: Имя Фамилия, только буквы",
     tidy:v=>String(v||"").trim().split(/\s+/).filter(Boolean).join(" "), check:v=>vkeFio(v)?"":"bad"},
-  sex:{label:"Пол", ph:"м / ж", fr:.7, need:"м или ж", tidy:vkeSex, check:v=>/^[мж]$/.test(v)?"":"bad"},
-  bday:{label:"Дата рождения", ph:"ДД.ММ.ГГГГ", fr:1.15, need:"дата ДД.ММ.ГГГГ, не младше 14 лет", tidy:vkeDate,
+  // min (px) — чтобы узкому столбцу в шапку влезло «Пол 12 из 130 ×»
+  sex:{label:"Пол", ph:"м / ж", fr:.3, min:112, need:"м или ж", tidy:vkeSex, check:v=>/^[мж]$/.test(v)?"":"bad"},
+  bday:{label:"Дата рождения", ph:"ДД.ММ.ГГГГ", fr:1.3, need:"дата ДД.ММ.ГГГГ, не младше 14 лет", tidy:vkeDate,
     check:v=>vkeDateOk(v)?"":"bad"},
   city:{label:"Город", ph:"Москва", fr:.9, need:"буквы, до 60 знаков; одноимённый — с областью через запятую: Киров, Калужская область",
     tidy:v=>String(v||"").trim().split(/\s+/).filter(Boolean).join(" "), check:v=>VKE_CITY.test(v)?"":"bad"},
@@ -1924,6 +1925,11 @@ const PG_COLS={
 const VKE_FILES=new Map();      // загруженные в окно правки фото: имя файла → File
 const VKE_MISS=new Map();       // кому не нашлось фото в папках: имя аккаунта → почему
 const VKE_NOCITY=new Map();     // кому не подобрали город: имя аккаунта → почему
+const VKE_BDAY=new Map();       // случайная дата 1993 года, которую поставило окно: имя аккаунта → дата
+const VKE_SEXAUTO=new Set();    // кому пол «м» поставило окно (а не админ)
+// случайный день 1993 года, ДД.ММ.ГГГГ
+function vkeRandBday(){ const d=new Date(Date.UTC(1993,0,1)+Math.floor(Math.random()*365)*864e5);
+  return String(d.getUTCDate()).padStart(2,"0")+"."+String(d.getUTCMonth()+1).padStart(2,"0")+".1993"; }
 const VKE_SLOT=new Map();       // фото из папки → название места («9. Руслан Леонов»)
 const VKE_REF=new Map();        // фото из папки → ссылка на файл: сервер возьмёт его с диска сам
 const VKE_PART=/^[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё'’\-]{0,31}$/;
@@ -2104,14 +2110,14 @@ function vkeKey(s){ return String(s||"").toLowerCase().replace(/ё/g,"е").repla
 function openVkEdit(items){
   const rows=items.filter(a=>bucket(a)==="ready").sort(reqCmp), left=items.length-rows.length;
   if(!rows.length) return toast("В этой заявке нет вошедших аккаунтов — править пока некого");
-  VKE_FILES.clear(); VKE_MISS.clear(); VKE_NOCITY.clear(); VKE_SLOT.clear(); VKE_REF.clear();
+  VKE_FILES.clear(); VKE_MISS.clear(); VKE_NOCITY.clear(); VKE_SLOT.clear(); VKE_REF.clear(); VKE_BDAY.clear(); VKE_SEXAUTO.clear();
   const noId=new Set(rows.filter(a=>!String(a.vk_id||"").trim()).map(a=>a.name));
   const usedSet=g=>new Set(g.inputs.photo.map(i=>i.value.trim()).filter(Boolean));
   pasteGrid({title:"Изменить профили VK", okText:"Поставить в очередь", cols:["fio","sex","bday","city","photo"],
     names:rows.map(a=>a.name), width:1160, spread:true,
-    hint:"Имя, пол, город и фото подставлены из заявки и настроек — проверьте. Пустая ячейка — не менять. "+
+    hint:"Имя, пол, дата (случайный день 1993 года), город и фото подставлены из заявки и настроек — проверьте. Пустая ячейка — не менять. "+
       "Список вставляется в верхнюю ячейку и расходится вниз; столбцы из таблицы (имя, пол, дата, город) встают рядом сами."+(left?" Не вошедшие аккаунты заявки ("+left+") здесь не показаны.":""),
-    top:'<div class="vke-top"><button class="b2" id="vkeFill" title="Заполнить пустые ячейки ещё раз: имя — из имени аккаунта, пол — мужской, город и фото — по папке аккаунта в антике">'+
+    top:'<div class="vke-top"><button class="b2" id="vkeFill" title="Заполнить пустые ячейки ещё раз: имя — из имени аккаунта, пол — мужской, дата — случайный день 1993 года, город и фото — по папке аккаунта в антике">'+
       ic("folder")+'Имя и фото из заявки</button><button class="b2" id="vkePick">'+ic("image")+'Загрузить фото</button>'+
       '<span class="mu" id="vkeNote"></span><button class="b2" id="vkeOrder" hidden>Раздать по порядку</button>'+
       '<input type="file" id="vkeFiles" multiple accept=".jpg,.jpeg,.png" hidden><datalist id="vkePhotos"></datalist></div>',
@@ -2169,11 +2175,14 @@ function openVkEdit(items){
               try{ VKE_FILES.set(it.label, await vkePhotoFile(it.ref, it.label)); }
               catch(e){ VKE_MISS.set(a.name, "фото не открылось: "+e.message); continue; } }
             c.value=it.label; ph++; }
-          // пол — мужской, но только тем, кого и так правим: ради одного пола профиль не открываем
-          rows.forEach((a,i)=>{ const s=g.inputs.sex[i];
-            if(!s.value.trim()&&["fio","city","photo","bday"].some(k=>g.inputs[k][i].value.trim())) s.value="м"; });
+          // пол — мужской, дата — случайный день 1993 года; только тем, кого и так правим: ради них
+          // одних профиль не открываем. Если на странице уже 1993 год, скрипт дату не трогает.
+          rows.forEach((a,i)=>{ if(!["fio","city","photo"].some(k=>g.inputs[k][i].value.trim())) return;
+            const s=g.inputs.sex[i], b=g.inputs.bday[i];
+            if(!s.value.trim()){ s.value="м"; VKE_SEXAUTO.add(a.name); }
+            if(!b.value.trim()){ b.value=vkeRandBday(); VKE_BDAY.set(a.name, b.value); } });
           g.sync();
-          toast("Имя и фамилия: "+fio+(fioBad?" (не разобрать: "+fioBad+")":"")+" · пол: м · город: "+
+          toast("Имя и фамилия: "+fio+(fioBad?" (не разобрать: "+fioBad+")":"")+" · пол: м · дата: 1993 · город: "+
             (d.cities?ct:"не задана таблица")+" · фото: "+(d.dir?ph:"не задана папка")+
             (VKE_MISS.size?" · без фото: "+VKE_MISS.size:""),7000); }
         catch(e){ toast(e.message,6000); }
@@ -2188,6 +2197,10 @@ function openVkEdit(items){
       g.onSync=note;
       fill(true); },
     async apply(list, close){
+      // пол и дату окно ставило только к имени, городу или фото; если их стёрли — строку не правим
+      list.forEach(x=>{ if(["fio","city","photo"].some(k=>x[k])) return;
+        if(x.bday&&VKE_BDAY.get(x.name)===x.bday) x.bday="";
+        if(x.sex==="м"&&VKE_SEXAUTO.has(x.name)) x.sex=""; });
       const take=list.filter(x=>["fio","sex","bday","city","photo"].some(k=>x[k]));
       const go=take.filter(x=>!noId.has(x.name)), skipId=take.length-go.length;
       if(!go.length) return toast("Править некого: у заполненных строк нет ID ВК");
@@ -2199,7 +2212,7 @@ function openVkEdit(items){
           "что аккаунт вошёл и ID страницы совпадает с панелью; занятые входом или заменой пропустит.", vkeWarns(go))) return;
       const fd=new FormData(), used=new Set(go.map(x=>x.photo).filter(Boolean));
       fd.append("plan", JSON.stringify({items:go.map(x=>({name:x.name, fio:x.fio, sex:x.sex, bday:x.bday, city:x.city, photo:x.photo,
-        photo_ref:VKE_REF.get(x.photo)||""}))}));
+        photo_ref:VKE_REF.get(x.photo)||"", bday_auto:!!x.bday&&VKE_BDAY.get(x.name)===x.bday}))}));
       used.forEach(f=>{ if(!VKE_REF.has(f)) fd.append("photos", VKE_FILES.get(f), f); });   // из папки сервер берёт сам
       const h={}; if(tg&&tg.initData) h["X-Telegram-Init-Data"]=tg.initData;
       try{ const r=await fetch("/api/vk/edit",{method:"POST",headers:h,body:fd});
@@ -2253,7 +2266,7 @@ function pasteGrid(o){
   const ov=document.createElement("div"); ov.className="over";
   ov.innerHTML='<div class="modal" style="width:'+(o.width||920)+'px">'+
     '<div class="pg-h"><div class="t">'+esc(o.title)+'</div><div class="s">'+esc(o.hint)+'</div>'+(o.top||"")+'</div>'+
-    '<div class="pg-b"><div class="pgt" style="--pgc:minmax(110px,1fr) '+cols.map(c=>"minmax(0,"+c.fr+"fr)").join(" ")+'">'+
+    '<div class="pg-b"><div class="pgt" style="--pgc:minmax(110px,1fr) '+cols.map(c=>"minmax("+(c.min||0)+"px,"+c.fr+"fr)").join(" ")+'">'+
       '<div class="r h"><div>Аккаунт</div>'+cols.map(c=>'<div class="c">'+
         '<button class="hb" data-hc="'+c.key+'" title="К первой пустой ячейке столбца">'+c.label+'</button>'+
         '<span class="n" data-cnt="'+c.key+'"></span>'+

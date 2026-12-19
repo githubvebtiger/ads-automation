@@ -146,6 +146,8 @@ def plan_item(raw: dict, photos: set[str]) -> dict:
         out["sex"] = parse_sex(raw["sex"])
     if (raw.get("bday") or "").strip():
         out["bday"] = parse_bday(raw["bday"])
+        if raw.get("bday_auto"):
+            out["bday_keep_year"] = True     # случайная дата: если год на странице тот же — не трогаем
     if (raw.get("city") or "").strip():
         out["city"] = parse_city(raw["city"])
     ph = (raw.get("photo") or "").strip()

@@ -714,3 +714,29 @@ def test_personal_missing_sex_list_does_not_block_name(monkeypatch):
     script.edit_personal(None, {"steps": ["name", "sex"], "first": "Илья", "last": "Васильев",
                                 "sex": "m"}, res)
     assert saved == [1] and res["done"] == ["name"] and "не найден" in res["failed"]["sex"]
+
+
+def test_random_bday_keeps_date_of_same_year(monkeypatch):
+    assert vk_edit.plan_item({"bday": "05.07.1993", "bday_auto": True}, set())["bday_keep_year"]
+    assert "bday_keep_year" not in vk_edit.plan_item({"bday": "05.07.1993"}, set())
+    form = {"first": _El("Илья"), "last": _El("Васильев"), "sex": _El("Мужской"),
+            "date": [_El("12"), _El("марта"), _El("1993")], "save": _El("")}
+    monkeypatch.setattr(script, "choose", lambda *a: pytest.fail("год уже 1993 — дату не трогаем"))
+    saved = _personal(monkeypatch, form)
+    res = {"done": [], "pending": [], "failed": {}, "same": []}
+    task = {"steps": ["bday"], "bday": "05.07.1993", "bday_keep_year": True}
+    script.edit_personal(None, task, res)
+    assert not saved and res["same"] == ["bday"]
+    # год другой — ставим выбранную дату
+    form["date"][2].value = "2001"
+    picked = []
+    monkeypatch.setattr(script, "choose", lambda page, el, ok: picked.append(1) or True)
+    res = {"done": [], "pending": [], "failed": {}, "same": []}
+    script.edit_personal(None, task, res)
+    assert picked and saved == [1]
+    # без флага дата 1993 года, но другая — меняем
+    form["date"][2].value = "1993"
+    res = {"done": [], "pending": [], "failed": {}, "same": []}
+    picked.clear()
+    script.edit_personal(None, {"steps": ["bday"], "bday": "05.07.1993"}, res)
+    assert picked

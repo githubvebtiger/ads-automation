@@ -323,6 +323,11 @@ def edit_personal(page, task: dict, res: dict) -> None:
         return
     want_sex = SEX_TEXT.get(task.get("sex"), "")
     checks = bday_checks(task["bday"]) if "bday" in steps else ()
+    if checks and task.get("bday_keep_year") and len(f["date"]) == 3:
+        # дату выбрали наугад: если на странице уже полная дата этого года — оставляем её
+        d0, m0, y0 = (norm(value_of(el)) for el in f["date"])
+        if checks[2](y0) and re.fullmatch(r"\d{1,2}", d0) and any(re.search(p, m0) for p in MONTHS):
+            checks = ((lambda t: True), (lambda t: True), checks[2])
     miss, changed = {}, []
     if "name" in steps:
         # оба поля — до первого ввода: иначе осталась бы новая фамилия со старым именем
