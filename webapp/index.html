@@ -2109,9 +2109,9 @@ function openVkEdit(items){
   const usedSet=g=>new Set(g.inputs.photo.map(i=>i.value.trim()).filter(Boolean));
   pasteGrid({title:"Изменить профили VK", okText:"Поставить в очередь", cols:["fio","sex","bday","city","photo"],
     names:rows.map(a=>a.name), width:1160, spread:true,
-    hint:"Пустая ячейка — не менять. Список вставляется в верхнюю ячейку и расходится вниз; столбцы из таблицы "+
-      "(имя, пол, дата, город) встают рядом сами."+(left?" Не вошедшие аккаунты заявки ("+left+") здесь не показаны.":""),
-    top:'<div class="vke-top"><button class="b2" id="vkeFill" title="Имя и фамилия — из имени аккаунта, фото — из папки сотрудника на сервере">'+
+    hint:"Имя, пол, город и фото подставлены из заявки и настроек — проверьте. Пустая ячейка — не менять. "+
+      "Список вставляется в верхнюю ячейку и расходится вниз; столбцы из таблицы (имя, пол, дата, город) встают рядом сами."+(left?" Не вошедшие аккаунты заявки ("+left+") здесь не показаны.":""),
+    top:'<div class="vke-top"><button class="b2" id="vkeFill" title="Заполнить пустые ячейки ещё раз: имя — из имени аккаунта, пол — мужской, город и фото — по папке аккаунта в антике">'+
       ic("folder")+'Имя и фото из заявки</button><button class="b2" id="vkePick">'+ic("image")+'Загрузить фото</button>'+
       '<span class="mu" id="vkeNote"></span><button class="b2" id="vkeOrder" hidden>Раздать по порядку</button>'+
       '<input type="file" id="vkeFiles" multiple accept=".jpg,.jpeg,.png" hidden><datalist id="vkePhotos"></datalist></div>',
@@ -2147,10 +2147,11 @@ function openVkEdit(items){
       q("#vkePick").onclick=()=>inp.click();
       // пустые ячейки: имя и фамилия — из имени аккаунта без номера, пол — мужской, город — из
       // настройки, фото — из папки сотрудника. Что на странице уже так, скрипт не трогает.
-      q("#vkeFill").onclick=async()=>{ const btn=q("#vkeFill"); if(btn.disabled) return; btn.disabled=true;
+      // Само при открытии окна (quiet: настройки не спрашиваем) и снова — по кнопке.
+      const fill=async quiet=>{ const btn=q("#vkeFill"); if(btn.disabled) return; btn.disabled=true;
         try{
           let st=await api("/api/vk/edit/settings");
-          if(!st.saved){ if(!await vkeSettings()) return; st=await api("/api/vk/edit/settings"); }
+          if(!st.saved&&!quiet){ if(!await vkeSettings()) return; st=await api("/api/vk/edit/settings"); }
           let fio=0, fioBad=0;
           rows.forEach((a,i)=>{ const c=g.inputs.fio[i]; if(c.value.trim()) return;
             const v=a.name.replace(/^\d+(?:\.\d+)*\s*/,"").trim().split(/\s+/).join(" ");
@@ -2177,13 +2178,15 @@ function openVkEdit(items){
             (VKE_MISS.size?" · без фото: "+VKE_MISS.size:""),7000); }
         catch(e){ toast(e.message,6000); }
         finally{ btn.disabled=false; } };
+      q("#vkeFill").onclick=()=>fill(false);
       inp.onchange=()=>{ const bad=[...inp.files].filter(f=>!/\.(jpe?g|png)$/i.test(f.name)||f.size>10*1024*1024);
         [...inp.files].filter(f=>!bad.includes(f)).forEach(f=>VKE_FILES.set(f.name,f)); inp.value="";
         const hit=auto(); g.sync();
         toast("Фото: "+VKE_FILES.size+(hit?" · подобрано по имени: "+hit:"")+(bad.length?" · не взяты (не JPG/PNG или больше 10 МБ): "+bad.length:""),5000); };
       q("#vkeOrder").onclick=()=>{ const used=usedSet(g), free=[...VKE_FILES.keys()].filter(f=>!used.has(f)).sort(natCmp); let k=0;
         g.inputs.photo.forEach(c=>{ if(!c.value.trim()&&k<free.length) c.value=free[k++]; }); g.sync(); };
-      g.onSync=note; },
+      g.onSync=note;
+      fill(true); },
     async apply(list, close){
       const take=list.filter(x=>["fio","sex","bday","city","photo"].some(k=>x[k]));
       const go=take.filter(x=>!noId.has(x.name)), skipId=take.length-go.length;
