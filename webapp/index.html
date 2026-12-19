@@ -967,6 +967,7 @@ function shell(inner){
     secs.map(s=>'<a class="nav'+(SECTION===s[0]?" on":"")+'" role="button" tabindex="0" data-sec="'+s[0]+'" title="'+s[1]+'">'+ic(s[2])+'<span class="t">'+s[1]+'</span>'+
       (s[0]==="employees"&&window._openTotal?'<span class="t pill" title="открытых замен">'+window._openTotal+'</span>':"")+'</a>').join("")+
     '<div class="grow"></div>'+
+    (ME.role==="admin"?'<a class="nav" role="button" tabindex="0" id="setNav" title="Настройки сайта">'+ic("sliders")+'<span class="t">Настройки</span></a>':"")+
     '<a class="nav" role="button" tabindex="0" id="schedNav" hidden></a>'+
     '<a class="nav" role="button" tabindex="0" id="themeNav"></a>'+
     '<div class="me" role="button" tabindex="0" id="meAvatar" title="'+esc(meLabel())+' · '+ROLE_NAME[ME.role]+'"><span class="av">'+esc((meLabel()[0]||"?").toUpperCase())+'</span>'+
@@ -975,6 +976,7 @@ function shell(inner){
   document.getElementById("root").innerHTML='<div class="app">'+side+'<main class="mid">'+inner+'</main></div>';
   document.querySelectorAll("[data-sec]").forEach(e=>e.onclick=()=>{ SECTION=e.dataset.sec; go(); });
   paintTheme(); document.getElementById("themeNav").onclick=toggleTheme;
+  const sn=document.getElementById("setNav"); if(sn) sn.onclick=vkeSettings;
   paintSched();
   const av=document.getElementById("meAvatar");
   if(av) av.onclick=()=>openMenu(av, [
@@ -1210,8 +1212,7 @@ function drawDetBody(p,tickets,list){
     openMenu(mb, [
     {label:"Вставить пачку кредов", icon:"clip", onClick:()=>openPaste(box)},
     {label:"Загрузить куки", icon:"cookie", onClick:openCookiesLoad},
-    ...(ME.role==="admin"?[{label:"Изменить профили VK…", icon:"edit", onClick:()=>openVkEdit(items)},
-      {label:"Папка с фото для VK…", icon:"folder", onClick:vkeSetDir}]:[]),
+    ...(ME.role==="admin"?[{label:"Изменить профили VK…", icon:"edit", onClick:()=>openVkEdit(items)}]:[]),
     ...(ME.role==="admin"&&vkq.length?[{label:"Снять правку профилей с очереди", note:vkq.length, icon:"stop", onClick:()=>vkEditCancel(vkq)}]:[]),
     {sep:true},
     {label:"Скопировать всё"+only, note:rows.length, icon:"copy", onClick:()=>{ const txt=fullLines(rows, box);
@@ -1917,6 +1918,7 @@ const PG_COLS={
 // --- Правка профилей VK -------------------------------------------------------
 const VKE_FILES=new Map();      // загруженные в окно правки фото: имя файла → File
 const VKE_MISS=new Map();       // кому не нашлось фото в папках: имя аккаунта → почему
+const VKE_NOCITY=new Map();     // кому не подобрали город: имя аккаунта → почему
 const VKE_SLOT=new Map();       // фото из папки → название места («9. Руслан Леонов»)
 const VKE_REF=new Map();        // фото из папки → ссылка на файл: сервер возьмёт его с диска сам
 const VKE_PART=/^[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё'’\-]{0,31}$/;
@@ -1955,18 +1957,25 @@ function vkeReview(go, head, warns){ return new Promise(resolve=>{
   document.addEventListener("keydown",onKey);
   document.body.appendChild(ov); ov.querySelector("#vkrYes").focus(); }); }
 // Папка на сервере, где лежат папки сотрудников с фото (одна на сайт)
-async function vkeAskDir(cur){
-  const p=confirmModal({icon:"folder", title:"Папка с фото на сервере", okText:"Сохранить",
-    message:"Путь к папке на сервере, в которой лежат папки сотрудников с фото, например C:\\ads-automation\\Фото. "+
-      "Папку сотрудника сайт подберёт по папке аккаунта в антике, фото — по имени аккаунта."+
-      '<input class="fi" id="vkeDir" style="width:100%;margin-top:10px" spellcheck="false" autocomplete="off" aria-label="Путь к папке с фото">'});
-  const inp=document.getElementById("vkeDir"); inp.value=cur||""; setTimeout(()=>inp.focus(),0);
-  return (await p)?inp.value.trim():null; }
-async function vkeSetDir(){
-  try{ const cur=await api("/api/vk/photos/dir"), dir=await vkeAskDir(cur.dir);
-    if(dir===null) return false;
-    await api("/api/vk/photos/dir",{method:"POST",body:JSON.stringify({dir})});
-    toast(dir?"Папка с фото сохранена":"Папка с фото убрана"); return !!dir; }
+// Что ставит «Имя и фото из заявки»: папка с фото на сервере и город (общие на сайт).
+// true — сохранили.
+async function vkeSettings(){
+  let cur; try{ cur=await api("/api/vk/edit/settings"); }catch(e){ toast(e.message,6000); return false; }
+  const fld=(id,label,hint,area)=>'<div style="margin-top:12px"><b>'+label+'</b>'+(hint?'<div>'+hint+'</div>':'')+
+    (area?'<textarea class="fi" id="'+id+'" rows="6" style="width:100%;height:auto;margin-top:6px;padding-top:8px;resize:vertical" ':
+      '<input class="fi" id="'+id+'" style="width:100%;margin-top:6px" ')+'spellcheck="false" autocomplete="off" aria-label="'+label+'">'+
+    (area?'</textarea>':'')+'</div>';
+  const p=confirmModal({icon:"sliders", title:"Настройки сайта", okText:"Сохранить",
+    message:"<b>Правка профилей VK.</b> Общие для всех заявок. Кнопка «Имя и фото из заявки» заполняет пустые ячейки: имя и фамилию — из имени аккаунта, пол — мужской, "+
+      "город и фото — по папке аккаунта в антике. Если на странице уже так, VK не трогаем."+
+      fld("vkeDir","Папка с фото на сервере","например C:\\ads-automation\\Фото")+
+      fld("vkeCities","Города","таблица из Google как есть: кто, город, второе имя — строка на сотрудника",true)});
+  const dir=document.getElementById("vkeDir"), cities=document.getElementById("vkeCities");
+  dir.value=cur.dir||""; cities.value=cur.cities||""; setTimeout(()=>dir.focus(),0);
+  cities.addEventListener("keydown",e=>{ if(e.key==="Enter") e.stopPropagation(); });   // Enter — новая строка, а не «Сохранить»
+  if(!await p) return false;
+  try{ const r=await api("/api/vk/edit/settings",{method:"POST",body:JSON.stringify({dir:dir.value.trim(), cities:cities.value})});
+    toast("Сохранено · городов: "+r.rules); return true; }
   catch(e){ toast(e.message,6000); return false; } }
 async function vkePhotoFile(ref, label){
   const h={}; if(tg&&tg.initData) h["X-Telegram-Init-Data"]=tg.initData;
@@ -1996,7 +2005,7 @@ function vkeKey(s){ return String(s||"").toLowerCase().replace(/ё/g,"е").repla
 function openVkEdit(items){
   const rows=items.filter(a=>bucket(a)==="ready").sort(reqCmp), left=items.length-rows.length;
   if(!rows.length) return toast("В этой заявке нет вошедших аккаунтов — править пока некого");
-  VKE_FILES.clear(); VKE_MISS.clear(); VKE_SLOT.clear(); VKE_REF.clear();
+  VKE_FILES.clear(); VKE_MISS.clear(); VKE_NOCITY.clear(); VKE_SLOT.clear(); VKE_REF.clear();
   const noId=new Set(rows.filter(a=>!String(a.vk_id||"").trim()).map(a=>a.name));
   const usedSet=g=>new Set(g.inputs.photo.map(i=>i.value.trim()).filter(Boolean));
   pasteGrid({title:"Изменить профили VK", okText:"Поставить в очередь", cols:["fio","sex","bday","city","photo"],
@@ -2008,12 +2017,15 @@ function openVkEdit(items){
       '<span class="mu" id="vkeNote"></span><button class="b2" id="vkeOrder" hidden>Раздать по порядку</button>'+
       '<input type="file" id="vkeFiles" multiple accept=".jpg,.jpeg,.png" hidden><datalist id="vkePhotos"></datalist></div>',
     notes(g){ const out=[], nid=rows.filter((a,i)=>g.rowHas(i)&&noId.has(a.name));
-      if(nid.length) out.push({cls:"w",text:"Без ID ВК: "+nid.map(a=>a.name).join(", ")+" — их пропустим: не с чем сверить страницу. Впишите ID в заявке."});
+      if(nid.length) out.push({cls:"w",text:"Без ID ВК: "+nid.length+" — "+vkeMore(nid.map(a=>a.name),5)+" — их пропустим: не с чем сверить страницу. Впишите ID в заявке."});
       const used=usedSet(g), free=[...VKE_FILES.keys()].filter(f=>!used.has(f));
       if(free.length) out.push({cls:"w",text:"Не раздано фото: "+free.length+" — выберите в столбце «Фото» или «Раздать по порядку»."});
       const miss=rows.filter((a,i)=>VKE_MISS.has(a.name)&&!g.inputs.photo[i].value.trim());
       if(miss.length) out.push({cls:"w",text:"Нет фото в папках: "+miss.length+" — "+
         vkeMore(miss.map(a=>a.name+": "+VKE_MISS.get(a.name)),3)+". Их можно загрузить вручную."});
+      const nc=rows.filter((a,i)=>VKE_NOCITY.has(a.name)&&!g.inputs.city[i].value.trim());
+      if(nc.length) out.push({cls:"w",text:"Город не подобран: "+nc.length+" — "+
+        vkeMore(nc.map(a=>a.name+": "+VKE_NOCITY.get(a.name)),3)+"."});
       vkeWarns(rows.map((a,i)=>({name:a.name, fio:g.val("fio",i), photo:g.val("photo",i)})))
         .forEach(text=>out.push({cls:"w",text}));
       return out; },
@@ -2034,29 +2046,36 @@ function openVkEdit(items){
           cell.value=f; used.add(f); hit++; });
         return hit; };
       q("#vkePick").onclick=()=>inp.click();
-      // пустые ячейки: имя и фамилия — из имени аккаунта без номера, фото — из папки сотрудника
+      // пустые ячейки: имя и фамилия — из имени аккаунта без номера, пол — мужской, город — из
+      // настройки, фото — из папки сотрудника. Что на странице уже так, скрипт не трогает.
       q("#vkeFill").onclick=async()=>{ const btn=q("#vkeFill"); if(btn.disabled) return; btn.disabled=true;
         try{
+          let st=await api("/api/vk/edit/settings");
+          if(!st.saved){ if(!await vkeSettings()) return; st=await api("/api/vk/edit/settings"); }
           let fio=0, fioBad=0;
           rows.forEach((a,i)=>{ const c=g.inputs.fio[i]; if(c.value.trim()) return;
             const v=a.name.replace(/^\d+(?:\.\d+)*\s*/,"").trim().split(/\s+/).join(" ");
             if(vkeFio(v)){ c.value=v; fio++; } else fioBad++; });
           g.sync();
           const ask=()=>api("/api/vk/photos/match",{method:"POST",body:JSON.stringify({names:rows.map(a=>a.name)})});
-          let d=await ask();
-          if(!d.dir){ if(!await vkeSetDir()) return toast("Имя и фамилия: "+fio+" · фото не брали — не задана папка с фото",6000); d=await ask(); }
-          let ph=0; VKE_MISS.clear();
-          for(const [i,a] of rows.entries()){ const it=d.items[a.name]||{}, c=g.inputs.photo[i];
-            if(c.value.trim()) continue;
+          const d=await ask();
+          let ph=0, ct=0; VKE_MISS.clear(); VKE_NOCITY.clear();
+          for(const [i,a] of rows.entries()){ const it=d.items[a.name]||{}, c=g.inputs.photo[i], cc=g.inputs.city[i];
+            if(d.cities&&!cc.value.trim()){ if(it.city){ cc.value=it.city; ct++; } else VKE_NOCITY.set(a.name, it.city_why||"город не подобран"); }
+            if(!d.dir||c.value.trim()) continue;
             if(!it.ref){ VKE_MISS.set(a.name, it.why||"фото не найдено"); continue; }
             VKE_SLOT.set(it.label, it.slot||""); VKE_REF.set(it.label, it.ref);
             if(!VKE_FILES.has(it.label)){
               try{ VKE_FILES.set(it.label, await vkePhotoFile(it.ref, it.label)); }
               catch(e){ VKE_MISS.set(a.name, "фото не открылось: "+e.message); continue; } }
             c.value=it.label; ph++; }
+          // пол — мужской, но только тем, кого и так правим: ради одного пола профиль не открываем
+          rows.forEach((a,i)=>{ const s=g.inputs.sex[i];
+            if(!s.value.trim()&&["fio","city","photo","bday"].some(k=>g.inputs[k][i].value.trim())) s.value="м"; });
           g.sync();
-          toast("Имя и фамилия: "+fio+(fioBad?" (не разобрать: "+fioBad+")":"")+" · фото из папок: "+ph+
-            (VKE_MISS.size?" · без фото: "+VKE_MISS.size:""),6000); }
+          toast("Имя и фамилия: "+fio+(fioBad?" (не разобрать: "+fioBad+")":"")+" · пол: м · город: "+
+            (d.cities?ct:"не задана таблица")+" · фото: "+(d.dir?ph:"не задана папка")+
+            (VKE_MISS.size?" · без фото: "+VKE_MISS.size:""),7000); }
         catch(e){ toast(e.message,6000); }
         finally{ btn.disabled=false; } };
       inp.onchange=()=>{ const bad=[...inp.files].filter(f=>!/\.(jpe?g|png)$/i.test(f.name)||f.size>10*1024*1024);
@@ -2095,11 +2114,15 @@ async function vkEditCancel(names){
 // итог правки профиля под статусом аккаунта (только у админа: сервер шлёт vk_edit ему одному)
 function vkEditLine(a){ const e=a.vk_edit; if(!e) return "";
   const L=k=>(k||[]).map(s=>VKE_T[s]||s).join(", ");
-  const got=[L(e.done), e.pending&&e.pending.length?"на проверке у VK — "+L(e.pending):""].filter(Boolean).join(" · ");
+  // same — на странице уже было как просили: не меняли
+  const same=e.same||[], ch=(e.done||[]).filter(s=>!same.includes(s));
+  const got=[L(ch), e.pending&&e.pending.length?"на проверке у VK — "+L(e.pending):"",
+    same.length?"уже было — "+L(same):""].filter(Boolean).join(" · ");
   let pre, post="", when=true;
   if(e.status==="queued"){ pre="правка профиля VK в очереди: "+L(e.steps); when=false; }
   else if(e.status==="running"){ pre="правится профиль VK: "+L(e.steps); when=false; }
   else if(e.status==="cancelled"){ pre="правка профиля VK снята "; post=e.message?": "+e.message:""; }
+  else if(e.status==="ok"&&!ch.length&&!(e.pending||[]).length&&same.length){ pre="профиль VK уже такой "; post=": "+L(same); }
   else if(e.status==="ok"){ pre="профиль VK изменён "; post=got?": "+got:""; }
   else if(e.status==="partial"){ pre="профиль VK изменён частично "; post=": "+got+" · не вышло — "+e.message; }
   else if(e.status==="skipped"||e.stage==="preflight"){ pre="профиль VK не изменён "; post=e.message?": "+e.message:""; }

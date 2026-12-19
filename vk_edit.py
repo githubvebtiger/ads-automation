@@ -183,6 +183,7 @@ def safe_file_name(name: str) -> str:
 # номер. Фото остаются на месте: место переходит к аккаунту-замене вместе с ним.
 
 PHOTOS_SETTING = "vk_photos_dir"
+CITY_SETTING = "vk_edit_cities"    # таблица «кто — город» для «Имя и фото из заявки»
 PHOTO_DEPTH = 3                   # на сколько уровней вниз искать папки сотрудников
 
 
@@ -261,6 +262,68 @@ def match_photo(people: list[dict], name: str, folder: str) -> dict:
                            ", ".join(s["dir"].name for s in same[:3]) + " — номер не помог"}
         same = by_num
     return {"photo": same[0]["photo"], "person": person["dir"].name, "slot": same[0]["dir"].name}
+
+
+def _near(a: str, b: str) -> bool:
+    """Одно и то же слово с опечаткой в одну букву («Рилликс»/«Риликс»): только у
+    длинных слов, короткие должны совпасть точно."""
+    if a == b:
+        return True
+    if min(len(a), len(b)) < 5 or abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) > len(b):
+        a, b = b, a
+    i = 0
+    while i < len(a) and a[i] == b[i]:
+        i += 1
+    return a[i + (len(a) == len(b)):] == b[i + 1:]
+
+
+def parse_city_rules(text: str) -> list[tuple[set[str], set[str], str]]:
+    """Таблица из Google: строка «кто ⇥ город ⇥ второе имя» (столбцы через табуляцию
+    или «;»). Вернёт [(слова «кто», остальные слова, город)].
+    Строка без «кто» или без города — ValueError с номером строки."""
+    rules = []
+    for n, line in enumerate(str(text or "").splitlines(), 1):
+        if not line.strip():
+            continue
+        cells = [c.strip() for c in re.split(r"\t|;", line)]
+        if len(cells) < 2 or not cells[1]:
+            raise ValueError(f"строка {n}: нужно «кто ⇥ город», через табуляцию или «;»")
+        try:
+            city = parse_city(cells[1])
+        except ValueError as exc:
+            raise ValueError(f"строка {n}: {exc}") from None
+        who = words(cells[0])
+        if not who:
+            raise ValueError(f"строка {n}: в первом столбце нет имени сотрудника")
+        rules.append((who, words(" ".join(cells[2:])) - who, city))
+    return rules
+
+
+def match_city(rules: list[tuple[set[str], set[str], str]], folder: str) -> tuple[str, str]:
+    """Город для папки антика: (город, "") или ("", почему нет).
+    Папка «[Мисти] Дарси 1»: в скобках — сотрудник, он обязан совпасть с «кто»
+    строки (без скобок — любое слово папки). Второе имя только помогает выбрать
+    между строками. Две равные строки с разными городами — не угадываем."""
+    fw = words(folder)
+    if not fw:
+        return "", "у аккаунта не указана папка в антике"
+    head = re.match(r"\s*\[([^\]]*)\]", folder or "")
+    must = words(head.group(1)) if head else fw
+    hits = []
+    for who, rest, city in rules:
+        if not any(_near(k, w) for k in who for w in must):
+            continue
+        got = 1 + sum(1 for k in rest if any(_near(k, w) for w in fw))
+        hits.append((got, city))
+    if not hits:
+        return "", f"нет города для «{folder}»"
+    best = max(h[0] for h in hits)
+    cities = sorted({c for g, c in hits if g == best})
+    if len(cities) > 1:
+        return "", f"для «{folder}» подходят разные города: " + ", ".join(cities)
+    return cities[0], ""
 
 
 def photo_ref(root: Path, path: Path) -> str:

@@ -361,6 +361,16 @@ def test_api_accounts_shows_edit_to_admin_only(client):
     assert "vk_edit" not in next(x for x in iss if x["name"] == "A")
 
 
+def test_api_accounts_shows_same_steps(client):
+    _acc("A")
+    with db.connect() as c:
+        (i,) = db.vk_edit_add(c, "b", [("A", {"sex": "m", "city": "X"})])
+        db.vk_edit_start(c, i)
+        db.vk_edit_finish(c, i, "ok", {"done": ["sex", "city"], "same": ["sex"], "stage": "steps"})
+    adm = client.get("/api/accounts", headers=client.hdr(1)).json()["items"]
+    assert next(x for x in adm if x["name"] == "A")["vk_edit"]["same"] == ["sex"]
+
+
 def test_api_cancel(client):
     _acc("A")
     _post(client, [{"name": "A", "city": "Москва"}])
@@ -563,6 +573,32 @@ def test_photo_match_by_folder_and_name(tmp_path):
     assert "не указана папка" in m("1.1.1 Илья", "")["why"]
 
 
+# таблица городов как её прислали: «кто ⇥ город ⇥ второе имя», с лишними пробелами
+CITIES = ("Вегас\tРостов-на-Дону\tZeus\nДарси \tРостов-на-Дону\t\nДекстер\tРостов-на-Дону\t\n"
+          "Эго\tКонстантиновск\tФред \nЛисбоа\tБатайск\tГорилла\nМисти\tРостов-на-Дону\tДарси\n"
+          "Гоблин\tРостов-на-Дону\tЭльвиенто\nНокс \tРостов-на-Дону\tАльва \nРилликс\tВоронеж\tРилликс\n")
+
+
+def test_city_rules_by_antik_folder():
+    rules = vk_edit.parse_city_rules(CITIES)
+    assert len(rules) == 9
+    c = lambda f: vk_edit.match_city(rules, f)
+    assert c("[Эго] Фред 1") == ("Константиновск", "")
+    assert c("[Лисбоа] Горилла 2") == ("Батайск", "")
+    assert c("[Мисти] Дарси 1")[0] == "Ростов-на-Дону"
+    assert c("[Риликс] Риликс 1")[0] == "Воронеж"              # опечатка в одну букву
+    assert c("[Гоблин] Эльвенто-Демвос 1")[0] == "Ростов-на-Дону"
+    assert "нет города" in c("[Новый] Дарси 1")[1]           # сотрудник в скобках — не из таблицы
+    assert c("Дарси Личные")[0] == "Ростов-на-Дону"         # без скобок — любое слово папки
+    assert "нет города" in c("[Зевсик] Кто-то 1")[1]
+    assert "не указана папка" in c("")[1]
+    two = vk_edit.parse_city_rules("Альфа\tМосква\nБета\tКазань")
+    assert "разные города" in vk_edit.match_city(two, "Альфа Бета")[1]
+    with pytest.raises(ValueError, match="строка 2"):
+        vk_edit.parse_city_rules("Нокс\tРостов\nтолько имя")
+    assert vk_edit.parse_city_rules("Нокс; Ростов-на-Дону; Альва")[0][2] == "Ростов-на-Дону"
+
+
 def test_photo_by_ref_stays_inside(tmp_path):
     root = _photos(tmp_path)
     (tmp_path / "secret.jpg").write_bytes(JPG)
@@ -583,16 +619,25 @@ def test_api_photos_flow(client, tmp_path):
         db.set_folder(c, "2.1.1 Пётр Пётров", "[Нокс] Альва 1")
     names = {"names": ["1.1.2 Илья Васильев", "2.1.1 Пётр Пётров"]}
     r = client.post("/api/vk/photos/match", headers=client.hdr(1), json=names)
-    assert r.json() == {"dir": "", "items": {}}                 # папка не задана
-    assert client.post("/api/vk/photos/dir", headers=client.hdr(2),
+    assert r.json() == {"dir": "", "cities": False,              # ни папки, ни городов
+                        "items": {n: {} for n in names["names"]}}
+    st = client.get("/api/vk/edit/settings", headers=client.hdr(1)).json()
+    assert st == {"dir": "", "dir_ok": False, "cities": "", "saved": False}
+    assert client.post("/api/vk/edit/settings", headers=client.hdr(2),
                        json={"dir": str(root)}).status_code == 403
-    r = client.post("/api/vk/photos/dir", headers=client.hdr(1), json={"dir": str(tmp_path / "нет")})
+    r = client.post("/api/vk/edit/settings", headers=client.hdr(1), json={"dir": str(tmp_path / "нет")})
     assert r.status_code == 400
-    assert client.post("/api/vk/photos/dir", headers=client.hdr(1),
-                       json={"dir": f'"{root}"'}).json()["ok"]   # кавычки из «Копировать путь»
+    r = client.post("/api/vk/edit/settings", headers=client.hdr(1), json={"dir": "", "cities": "Нокс\tМосква!"})
+    assert r.status_code == 400 and "строка 1" in r.json()["detail"]
+    r = client.post("/api/vk/edit/settings", headers=client.hdr(1),   # кавычки из «Копировать путь»
+                    json={"dir": f'"{root}"', "cities": CITIES})
+    assert r.json()["rules"] == 9
+    st = client.get("/api/vk/edit/settings", headers=client.hdr(1)).json()
+    assert st["dir_ok"] and st["saved"] and st["cities"].count("\n") == 8
     items = client.post("/api/vk/photos/match", headers=client.hdr(1), json=names).json()["items"]
     it = items["1.1.2 Илья Васильев"]
     assert it["label"] == "Нокс (Альва) — 1. Илья.jpg" and "нет места" in items["2.1.1 Пётр Пётров"]["why"]
+    assert it["city"] == "Ростов-на-Дону"
     f = client.get("/api/vk/photos/file", params={"ref": it["ref"]}, headers=client.hdr(1))
     assert f.status_code == 200 and f.content == JPG
     bad = client.get("/api/vk/photos/file", params={"ref": "../../x.jpg"}, headers=client.hdr(1))
@@ -606,10 +651,59 @@ def test_api_photos_flow(client, tmp_path):
     assert (vk_edit.files_root() / row["batch"] / row["params"]["photo"]).read_bytes() == JPG
     r = _post(client, [{"name": "2.1.1 Пётр Пётров", "photo": "x.jpg", "photo_ref": "../../x.jpg"}])
     assert r.status_code == 400 and "не найдено" in r.json()["detail"]
-    assert client.post("/api/vk/photos/dir", headers=client.hdr(1),
+    assert client.post("/api/vk/edit/settings", headers=client.hdr(1),
                        json={"dir": "\\\\host\\share"}).status_code == 400
     # папку угадали по пачке — фото по догадке не берём
     with db.connect() as c:
         db.set_folder(c, "1.1.2 Илья Васильев", "[Нокс] Альва 1", guess=True)
     items = client.post("/api/vk/photos/match", headers=client.hdr(1), json=names).json()["items"]
     assert "угадана" in items["1.1.2 Илья Васильев"]["why"]
+
+
+class _El:
+    """Поле формы «Мои данные» для edit_personal: value — что на странице."""
+    def __init__(self, value=None):
+        self.value = value
+        self.first = self
+
+    def count(self):
+        return 0 if self.value is None else 1
+
+
+def _personal(monkeypatch, form):
+    monkeypatch.setattr(script, "goto", lambda *a: None)
+    monkeypatch.setattr(script, "pause", lambda *a: None)
+    monkeypatch.setattr(script, "diag", lambda *a: None)
+    monkeypatch.setattr(script, "body", lambda *a: "")
+    monkeypatch.setattr(script, "personal_fields", lambda page: form)
+    monkeypatch.setattr(script, "value_of", lambda el: el.value)
+    monkeypatch.setattr(script, "type_into", lambda page, el, text: setattr(el, "value", text))
+    saved = []
+    monkeypatch.setattr(script, "press_save", lambda page, el: saved.append(1) or "ok")
+    return saved
+
+
+def test_personal_sex_already_male_is_not_touched(monkeypatch):
+    form = {"first": _El("Илья"), "last": _El("Васильев"), "sex": _El("Мужской"),
+            "date": [], "save": _El("")}
+    monkeypatch.setattr(script, "choose", lambda *a: pytest.fail("пол уже мужской — список не трогаем"))
+    saved = _personal(monkeypatch, form)
+    res = {"done": [], "pending": [], "failed": {}, "same": []}
+    task = {"steps": ["name", "sex"], "first": "Илья", "last": "Васильев", "sex": "m"}
+    script.edit_personal(None, task, res)
+    assert not saved and res["done"] == ["name", "sex"] and res["same"] == ["name", "sex"]
+    form["first"].value = "Пётр"                      # имя другое — сохраняем, пол всё равно «уже было»
+    res = {"done": [], "pending": [], "failed": {}, "same": []}
+    task["first"] = "Илья"
+    script.edit_personal(None, task, res)
+    assert saved == [1] and res["done"] == ["name", "sex"] and res["same"] == ["sex"]
+
+
+def test_personal_missing_sex_list_does_not_block_name(monkeypatch):
+    form = {"first": _El("Пётр"), "last": _El("Петров"), "sex": _El(None),
+            "date": [], "save": _El("")}
+    saved = _personal(monkeypatch, form)
+    res = {"done": [], "pending": [], "failed": {}, "same": []}
+    script.edit_personal(None, {"steps": ["name", "sex"], "first": "Илья", "last": "Васильев",
+                                "sex": "m"}, res)
+    assert saved == [1] and res["done"] == ["name"] and "не найден" in res["failed"]["sex"]

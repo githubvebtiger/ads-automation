@@ -3263,6 +3263,7 @@ def _vk_edit_view(e: dict | None) -> dict | None:
             "at": e.get("finished_at") or e.get("started_at") or e.get("created_at") or "",
             "steps": vk_edit.steps_of(e.get("params") or {}),
             "done": r.get("done") or [], "pending": r.get("pending") or [],
+            "same": r.get("same") or [],
             "failed": r.get("failed") or {}, "message": r.get("message") or "",
             "stage": r.get("stage") or ""}
 
@@ -3388,8 +3389,9 @@ def api_vk_edit_cancel(body: NamesBody, u: dict = Depends(require("admin"))):
     return {"cancelled": gone}
 
 
-class VkPhotosDirBody(BaseModel):
+class VkEditSettingsBody(BaseModel):
     dir: str = ""
+    cities: str = ""
 
 
 def _vk_photos_root() -> Path | None:
@@ -3398,53 +3400,76 @@ def _vk_photos_root() -> Path | None:
     return Path(raw) if raw else None
 
 
-@app.get("/api/vk/photos/dir")
-def api_vk_photos_dir(u: dict = Depends(require("admin"))):
+@app.get("/api/vk/edit/settings")
+def api_vk_edit_settings(u: dict = Depends(require("admin"))):
+    """Что ставит «Имя и фото из заявки»: папка с фото на сервере и город.
+    saved — настройки уже сохраняли (иначе окно спросит их при первом нажатии)."""
+    with db.connect() as conn:
+        cities = db.get_setting(conn, vk_edit.CITY_SETTING, "") or ""
+        saved = bool(db.setting_updated_at(conn, vk_edit.PHOTOS_SETTING)
+                     or db.setting_updated_at(conn, vk_edit.CITY_SETTING))
     root = _vk_photos_root()
-    return {"dir": str(root) if root else "", "ok": bool(root and root.is_dir())}
+    return {"dir": str(root) if root else "", "dir_ok": bool(root and root.is_dir()),
+            "cities": cities, "saved": saved}
 
 
-@app.post("/api/vk/photos/dir")
-def api_vk_photos_dir_set(body: VkPhotosDirBody, u: dict = Depends(require("admin"))):
-    """Папка на сервере, где лежат фото сотрудников (см. vk_edit.photo_people)."""
+@app.post("/api/vk/edit/settings")
+def api_vk_edit_settings_set(body: VkEditSettingsBody, u: dict = Depends(require("admin"))):
     raw = body.dir.strip().strip('"').strip()
     if raw.startswith(("\\\\", "//")):
         raise HTTPException(status_code=400, detail="Нужна папка на самом сервере, не сетевой адрес")
     if raw and not Path(raw).is_dir():
         raise HTTPException(status_code=400, detail=f"На сервере нет такой папки: {raw}")
+    cities = "\n".join(x.rstrip() for x in body.cities.strip().splitlines() if x.strip())
+    try:
+        rules = vk_edit.parse_city_rules(cities)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Города: " + str(exc))
     with db.connect() as conn:
         db.set_setting(conn, vk_edit.PHOTOS_SETTING, raw, by=str(u["chat_id"]))
-    return {"dir": raw, "ok": bool(raw)}
+        db.set_setting(conn, vk_edit.CITY_SETTING, cities, by=str(u["chat_id"]))
+    return {"dir": raw, "cities": cities, "rules": len(rules)}
 
 
 @app.post("/api/vk/photos/match")
 def api_vk_photos_match(body: NamesBody, u: dict = Depends(require("admin"))):
-    """Какое фото из папки взять каждому аккаунту: {name: {ref, label} | {why}}.
-    Папка сотрудника — по папке аккаунта в антике, место — по имени."""
+    """Что взять каждому аккаунту по его папке в антике: фото из папки сотрудника
+    ({ref, label, slot} | {why}) и город из таблицы настроек ({city} | {city_why})."""
     root = _vk_photos_root()
-    if not root:
-        return {"dir": "", "items": {}}
-    if not root.is_dir():
-        raise HTTPException(status_code=400, detail=f"Папка с фото не найдена: {root}")
-    people = vk_edit.photo_people(root)
-    items = {}
+    lost = bool(root and not root.is_dir())      # папку переименовали — город всё равно подберём
+    people = vk_edit.photo_people(root) if root and not lost else []
     with db.connect() as conn:
+        try:
+            rules = vk_edit.parse_city_rules(db.get_setting(conn, vk_edit.CITY_SETTING, "") or "")
+        except ValueError:
+            rules = []
+        items = {}
         for name in body.names[:VK_EDIT_MAX]:
             acc = db.get_account(conn, name)
             if not acc:
-                items[name] = {"why": "аккаунта нет в панели"}
+                items[name] = {"why": "аккаунта нет в панели", "city_why": "аккаунта нет в панели"}
                 continue
             if acc.get("folder_guess"):
-                # папку угадали по пачке: по догадке чужое фото на страницу не берём
-                items[name] = {"why": "папка аккаунта угадана по пачке — проверьте её в заявке"}
+                # папку угадали по пачке: по догадке чужое фото и город не берём
+                why = "папка аккаунта угадана по пачке — проверьте её в заявке"
+                items[name] = {"why": why, "city_why": why}
                 continue
-            got = vk_edit.match_photo(people, name, acc.get("folder") or "")
-            if got.get("photo"):
-                items[name] = {"ref": vk_edit.photo_ref(root, got["photo"]), "slot": got["slot"],
-                               "label": f"{got['person']} — {got['slot']}{got['photo'].suffix.lower()}"}
-            else:
-                items[name] = {"why": got["why"]}
-    return {"dir": str(root), "items": items}
+            folder = acc.get("folder") or ""
+            it = {}
+            if lost:
+                it = {"why": f"папка с фото не найдена на сервере: {root}"}
+            elif root:
+                got = vk_edit.match_photo(people, name, folder)
+                if got.get("photo"):
+                    it = {"ref": vk_edit.photo_ref(root, got["photo"]), "slot": got["slot"],
+                          "label": f"{got['person']} — {got['slot']}{got['photo'].suffix.lower()}"}
+                else:
+                    it = {"why": got["why"]}
+            if rules:
+                city, why = vk_edit.match_city(rules, folder)
+                it.update({"city": city} if city else {"city_why": why})
+            items[name] = it
+    return {"dir": str(root) if root else "", "cities": bool(rules), "items": items}
 
 
 @app.get("/api/vk/photos/file")

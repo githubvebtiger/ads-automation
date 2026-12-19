@@ -325,14 +325,14 @@ def edit_personal(page, task: dict, res: dict) -> None:
     checks = bday_checks(task["bday"]) if "bday" in steps else ()
     miss, changed = {}, []
     if "name" in steps:
-        for key in ("first", "last"):
-            el = f[key]
-            if not el.count():
-                miss["name"] = "поле имени не найдено"
-                break
-            if norm(value_of(el.first)) != norm(task[key]):
-                type_into(page, el.first, task[key])
-                changed.append("name")
+        # оба поля — до первого ввода: иначе осталась бы новая фамилия со старым именем
+        if not (f["first"].count() and f["last"].count()):
+            miss["name"] = "поле имени не найдено"
+        else:
+            for key in ("first", "last"):
+                if norm(value_of(f[key].first)) != norm(task[key]):
+                    type_into(page, f[key].first, task[key])
+                    changed.append("name")
     if "sex" in steps:
         if not f["sex"].count():
             miss["sex"] = "список «Пол» не найден"
@@ -353,14 +353,20 @@ def edit_personal(page, task: dict, res: dict) -> None:
                     break
                 changed.append("bday")
     if miss:
-        # часть полей не заполнилась: полуготовую форму не сохраняем
         diag(page, task, "personal")
         res["failed"].update(miss)
-        for s in steps:
-            res["failed"].setdefault(s, "не сохраняли: " + "; ".join(miss.values()))
-        return
+        if "bday" in miss and "bday" in changed:
+            # дату поменяли наполовину (день есть, месяца нет) — такую форму не сохраняем
+            for s in steps:
+                res["failed"].setdefault(s, "не сохраняли: " + "; ".join(miss.values()))
+            return
+        # не нашёлся один список — остальное сохраняем без него: пол не держит имя
+        steps = [s for s in steps if s not in miss]
+        if not steps:
+            return
     if not changed:
-        res["done"] += steps                      # всё уже так, как просили
+        res["done"] += steps                      # всё уже так, как просили — не сохраняем
+        res["same"] += steps
         return
     outcome = press_save(page, f["save"].first)
     if outcome.startswith("error:"):
@@ -399,6 +405,7 @@ def edit_personal(page, task: dict, res: dict) -> None:
                 res["done"].append(s)
             else:
                 res["failed"][s] = "VK не сохранил дату рождения"
+    res["same"] += [s for s in steps if s not in changed and s in res["done"]]
     if any(s in res["failed"] for s in steps):
         diag(page, task, "personal_check")
 
@@ -465,6 +472,7 @@ def edit_city(page, task: dict, res: dict) -> None:
     # в поле видно только название: с областью сверить нельзя — тогда выбираем заново
     if city_now(box) == want and not region:
         res["done"].append("city")
+        res["same"].append("city")
         return
     type_into(page, el.first, task["city"].split(",")[0].strip())
     pause(page, 1500, 2500)
@@ -607,7 +615,8 @@ def find_profile(task: dict) -> dict:
 
 
 def run(task: dict) -> dict:
-    res = {"done": [], "pending": [], "failed": {}, "stage": "preflight"}
+    # same — шаги, где на странице уже было то, что просили: их не трогали
+    res = {"done": [], "pending": [], "failed": {}, "same": [], "stage": "preflight"}
     deadline = time.monotonic() + float(task.get("budget") or 600)
     lock = ProcessLock(Path(task["run_lock"])) if task.get("run_lock") else None
     try:
