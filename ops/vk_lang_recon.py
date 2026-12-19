@@ -132,6 +132,42 @@ def dialog_dump(page, title):
             say(f"    dialog {i}: error {exc.__class__.__name__}")
 
 
+# the row label must START with the word "language" (not "profanity filter ... language")
+LANG_HEAD = re.compile("^(\u044f\u0437\u044b\u043a|language|\u043c\u043e\u0432\u0430|ng\u00f4n ng\u1eef|"
+                       "sprache|langue|idioma|lingua|j\u0119zyk|dil)(\\s|:|$)", re.I)
+
+# element -> "tag#id.cls1.cls2 [data-x=..] role=.."
+DESCRIBE = """e => { if (!e || !e.tagName) return '';
+  const cls = (typeof e.className === 'string' ? e.className : '').trim().split(/\\s+/).filter(Boolean).slice(0, 4);
+  const data = [...e.attributes].filter(a => a.name.startsWith('data-') || a.name === 'role' || a.name === 'onclick' || a.name === 'href')
+    .map(a => a.name + '=' + String(a.value).slice(0, 60));
+  return e.tagName.toLowerCase() + (e.id ? '#' + e.id : '') + (cls.length ? '.' + cls.join('.') : '') + (data.length ? ' [' + data.join(' ') + ']' : ''); }"""
+
+FIND_LANG_ROW = """(pat) => { const rx = new RegExp(pat, 'i'); const describe = """ + DESCRIBE + """;
+  const own = e => [...e.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join(' ').trim();
+  const cand = [...document.querySelectorAll('body *')].filter(e => e.offsetParent && rx.test(own(e) || ''));
+  if (!cand.length) return {ok: false, why: 'no element whose own text starts with the word'};
+  const el = cand[0];
+  // nearest parent that also holds a button, and that button must come right after the label
+  let row = el.parentElement, btn = null;
+  while (row && row !== document.body) {
+    const b = [...row.querySelectorAll('button, a[role=button], [role=button]')]
+      .filter(x => x.offsetParent && (el.compareDocumentPosition(x) & Node.DOCUMENT_POSITION_FOLLOWING));
+    if (b.length) { btn = b[0]; break; }
+    row = row.parentElement; }
+  if (!btn) return {ok: false, why: 'no button after the label'};
+  const rowText = (row.innerText || '').trim();
+  if (rowText.length > 200) return {ok: false, why: 'the block with the button is too big: ' + rowText.length + ' chars'};
+  btn.setAttribute('data-recon-lang', '1');
+  const chain = []; let x = el; for (let i = 0; i < 6 && x && x !== document.body; i++) { chain.push(describe(x)); x = x.parentElement; }
+  return {ok: true, row_text: rowText, row_len: rowText.length, chain, btn: describe(btn), btn_text: (btn.innerText || '').trim()}; }"""
+
+FIND_RUSSIAN = """() => { const describe = """ + DESCRIBE + """;
+  return [...document.querySelectorAll('body *')].filter(e => e.offsetParent && e.children.length === 0
+      && /^\\s*\\u0440\\u0443\\u0441\\u0441\\u043a\\u0438\\u0439\\s*$/i.test(e.textContent || ''))
+    .map(e => { const c = []; let x = e; for (let i = 0; i < 4 && x; i++) { c.push(describe(x)); x = x.parentElement; } return c.join('  <  '); }); }"""
+
+
 def settings_language(page):
     go(page, "https://vk.ru/settings")
     lang_state(page)
@@ -147,33 +183,33 @@ def settings_language(page):
         for l in lines[max(0, i - 3):i + 6]:
             say("      | " + l[:110])
         say("      | ...")
-    row = page.get_by_text(LANG).first
-    if not page.get_by_text(LANG).count():
+    if not hits:
         say("  no language text on the page; headings, buttons and links of the page:")
         for l in [l for l in lines if re.match(r"\s*- (heading|button|link|tab)", l)][:70]:
             say("      | " + l[:110])
         return
-    box = row.locator("xpath=ancestor::*[.//button or .//a[@href]][1]")
-    if not box.count():
-        say("  no button next to the language text")
+    found = page.evaluate(FIND_LANG_ROW, LANG_HEAD.pattern)
+    if not found.get("ok"):
+        say(f"  language row not found exactly: {found.get('why')}")
         return
-    btns = box.first.locator("button, a[href]")
-    say(f"  controls next to it: {visible_texts(btns, 6)}")
-    try:
-        size = len(box.first.inner_text(timeout=2000))
-    except Exception:
-        size = 9999
-    # click only a small "change" control right next to the language text: a big block
-    # could hold anything (even "delete page"), so then we only report
-    change = btns.filter(has_text=CHANGE)
-    if size > 200 or not change.count():
-        say(f"  not clicking: block text {size} chars, 'change' controls {change.count()}")
+    say(f"  language row text: {cut(found['row_text'], 80)!r} ({found['row_len']} chars)")
+    say("  language label and its parents (tag#id.class [data-*]):")
+    for d in found["chain"]:
+        say("      | " + d[:150])
+    say(f"  button right after it: {cut(found['btn_text'], 40)!r}  {found['btn'][:150]}")
+    btn = page.locator('[data-recon-lang="1"]')
+    if not btn.count() or not CHANGE.search(found["btn_text"] or ""):
+        say("  not clicking: the button after the language row does not say 'change'")
         return
     try:
-        change.first.click(timeout=5000)
-        page.wait_for_timeout(2500)
+        btn.first.click(timeout=5000)
+        page.wait_for_timeout(3000)
         say(f"  url after click: {cut(page.url.split('?')[0], 60)}")
         dialog_dump(page, "language window")
+        ru = page.evaluate(FIND_RUSSIAN)
+        say(f"  'Russian' entries on the page: {len(ru)}")
+        for d in ru[:4]:
+            say("      | " + d[:200])
     except Exception as exc:
         say(f"  click: error {exc.__class__.__name__}: {cut(exc, 80)}")
     for _ in range(3):
