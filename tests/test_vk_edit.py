@@ -581,22 +581,29 @@ CITIES = ("Вегас\tРостов-на-Дону\tZeus\nДарси \tРосто
 
 def test_city_rules_by_antik_folder():
     rules = vk_edit.parse_city_rules(CITIES)
-    assert len(rules) == 9
+    assert len(rules) == 14              # второе имя — тоже сотрудник; Дарси и Рилликс уже в 1-м столбце
     c = lambda f: vk_edit.match_city(rules, f)
     assert c("[Эго] Фред 1") == ("Константиновск", "")
+    assert c("[Фред] Кто 1") == ("Константиновск", "")
+    assert c("[Альва] Нокс 3")[0] == "Ростов-на-Дону"
     assert c("[Лисбоа] Горилла 2") == ("Батайск", "")
     assert c("[Мисти] Дарси 1")[0] == "Ростов-на-Дону"
     assert c("[Риликс] Риликс 1")[0] == "Воронеж"              # опечатка в одну букву
     assert c("[Гоблин] Эльвенто-Демвос 1")[0] == "Ростов-на-Дону"
-    assert "нет города" in c("[Новый] Дарси 1")[1]           # сотрудник в скобках — не из таблицы
+    assert "нет города" in c("[Новый] Гоблин 1")[1]          # в скобках — не сотрудник из таблицы
     assert c("Дарси Личные")[0] == "Ростов-на-Дону"         # без скобок — любое слово папки
     assert "нет города" in c("[Зевсик] Кто-то 1")[1]
     assert "не указана папка" in c("")[1]
     two = vk_edit.parse_city_rules("Альфа\tМосква\nБета\tКазань")
     assert "разные города" in vk_edit.match_city(two, "Альфа Бета")[1]
+    # второе имя не спорит с тем, кто сам стоит в первом столбце; заметки дальше — не сотрудники
+    r2 = vk_edit.parse_city_rules("Дарси\tРостов-на-Дону\nМисти\tБатайск\tДарси\tстарые до 15.12")
+    assert vk_edit.match_city(r2, "[Дарси] Кто 1") == ("Ростов-на-Дону", "")
+    assert "нет города" in vk_edit.match_city(r2, "[Старые] Кто 1")[1]
     with pytest.raises(ValueError, match="строка 2"):
         vk_edit.parse_city_rules("Нокс\tРостов\nтолько имя")
-    assert vk_edit.parse_city_rules("Нокс; Ростов-на-Дону; Альва")[0][2] == "Ростов-на-Дону"
+    assert vk_edit.parse_city_rules("Нокс; Ростов-на-Дону; Альва") == [
+        ({"нокс"}, "Ростов-на-Дону"), ({"альва"}, "Ростов-на-Дону")]
 
 
 def test_photo_by_ref_stays_inside(tmp_path):
@@ -631,7 +638,7 @@ def test_api_photos_flow(client, tmp_path):
     assert r.status_code == 400 and "строка 1" in r.json()["detail"]
     r = client.post("/api/vk/edit/settings", headers=client.hdr(1),   # кавычки из «Копировать путь»
                     json={"dir": f'"{root}"', "cities": CITIES})
-    assert r.json()["rules"] == 9
+    assert r.json()["rules"] == 14
     st = client.get("/api/vk/edit/settings", headers=client.hdr(1)).json()
     assert st["dir_ok"] and st["saved"] and st["cities"].count("\n") == 8
     items = client.post("/api/vk/photos/match", headers=client.hdr(1), json=names).json()["items"]

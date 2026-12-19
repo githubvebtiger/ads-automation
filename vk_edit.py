@@ -279,44 +279,45 @@ def _near(a: str, b: str) -> bool:
     return a[i + (len(a) == len(b)):] == b[i + 1:]
 
 
-def parse_city_rules(text: str) -> list[tuple[set[str], set[str], str]]:
-    """Таблица из Google: строка «кто ⇥ город ⇥ второе имя» (столбцы через табуляцию
-    или «;»). Вернёт [(слова «кто», остальные слова, город)].
-    Строка без «кто» или без города — ValueError с номером строки."""
-    rules = []
+def parse_city_rules(text: str) -> list[tuple[set[str], str]]:
+    """Таблица «сотрудник ⇥ город» (столбцы через табуляцию, без неё — через «;»):
+    [(слова имени, город)]. Третий столбец (второе имя) — ещё сотрудник с тем же городом:
+    «Нокс ⇥ Ростов ⇥ Альва» — это и Нокс, и Альва; если второе имя само стоит в первом
+    столбце, верим первому столбцу. Дальше столбцы не читаем: там бывают заметки.
+    Строка без имени или без города — ValueError с номером строки."""
+    rules, extra = [], []
     for n, line in enumerate(str(text or "").splitlines(), 1):
         if not line.strip():
             continue
-        cells = [c.strip() for c in re.split(r"\t|;", line)]
+        cells = [c.strip() for c in (line.split("\t") if "\t" in line else line.split(";"))]
         if len(cells) < 2 or not cells[1]:
-            raise ValueError(f"строка {n}: нужно «кто ⇥ город», через табуляцию или «;»")
+            raise ValueError(f"строка {n}: нужно «сотрудник ⇥ город», через табуляцию или «;»")
         try:
             city = parse_city(cells[1])
         except ValueError as exc:
             raise ValueError(f"строка {n}: {exc}") from None
-        who = words(cells[0])
-        if not who:
+        if not words(cells[0]):
             raise ValueError(f"строка {n}: в первом столбце нет имени сотрудника")
-        rules.append((who, words(" ".join(cells[2:])) - who, city))
-    return rules
+        rules.append((words(cells[0]), city))
+        if len(cells) > 2 and words(cells[2]):
+            extra.append((words(cells[2]), city))
+    return rules + [x for x in extra if all(x[0] != r[0] for r in rules)]
 
 
-def match_city(rules: list[tuple[set[str], set[str], str]], folder: str) -> tuple[str, str]:
+def match_city(rules: list[tuple[set[str], str]], folder: str) -> tuple[str, str]:
     """Город для папки антика: (город, "") или ("", почему нет).
-    Папка «[Мисти] Дарси 1»: в скобках — сотрудник, он обязан совпасть с «кто»
-    строки (без скобок — любое слово папки). Второе имя только помогает выбрать
-    между строками. Две равные строки с разными городами — не угадываем."""
+    Папка «[Нокс] Альва 1»: сотрудник — в скобках, его имя должно найтись в таблице
+    (без скобок — любое слово папки). Опечатку в одну букву в длинном слове прощаем.
+    Подходят строки с разными городами — не угадываем."""
     fw = words(folder)
     if not fw:
         return "", "у аккаунта не указана папка в антике"
     head = re.match(r"\s*\[([^\]]*)\]", folder or "")
     must = words(head.group(1)) if head else fw
     hits = []
-    for who, rest, city in rules:
-        if not any(_near(k, w) for k in who for w in must):
-            continue
-        got = 1 + sum(1 for k in rest if any(_near(k, w) for w in fw))
-        hits.append((got, city))
+    for who, city in rules:
+        if any(_near(k, w) for k in who for w in must):
+            hits.append((sum(1 for k in who if any(_near(k, w) for w in must)), city))
     if not hits:
         return "", f"нет города для «{folder}»"
     best = max(h[0] for h in hits)

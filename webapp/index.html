@@ -352,6 +352,11 @@ a.fo:hover{color:var(--ink)}
 .pg-w .l.bad{color:var(--bad-text)}
 .pg-w .l.w{color:var(--warn-text)}
 .pg-w .l .btn{margin-left:auto;flex:none}
+.vks{padding:16px 22px 0}
+.vks label,.vks .lb{display:block;font-weight:500;margin-bottom:6px}
+.vks .s{font-size:14px;line-height:1.5;color:var(--muted);text-wrap:pretty}
+#vksT{margin-top:12px}
+#vksT .ib svg{width:14px;height:14px}
 .pg-f{flex:none;display:flex;justify-content:flex-end;gap:8px;padding:14px 22px;border-top:1px solid var(--line)}
 @media (max-width:640px){
   /* На телефоне столбцы в ряд не помещаются: аккаунт — блоком, поля под именем. */
@@ -1956,27 +1961,121 @@ function vkeReview(go, head, warns){ return new Promise(resolve=>{
   ov.querySelector("#vkrYes").onclick=()=>done(true);
   document.addEventListener("keydown",onKey);
   document.body.appendChild(ov); ov.querySelector("#vkrYes").focus(); }); }
-// Папка на сервере, где лежат папки сотрудников с фото (одна на сайт)
-// Что ставит «Имя и фото из заявки»: папка с фото на сервере и город (общие на сайт).
-// true — сохранили.
+// Настройки сайта (админы): что ставит «Имя и фото из заявки» — папка с фото на сервере и
+// таблица «сотрудник — город». На сервер уходит текстом: строка на сотрудника, столбцы через
+// табуляцию (vk_edit.parse_city_rules). true — сохранили.
+const VKS_COLS=[["who","Сотрудник","Нокс"],["city","Город","Ростов-на-Дону"]];
+// строка таблицы → пары [сотрудник, город]: третий столбец (второе имя) — ещё сотрудник с тем же
+// городом: «Нокс ⇥ Ростов ⇥ Альва» → Нокс и Альва. Дальше столбцы не берём — там бывают заметки.
+// Столбец без табуляции — только имена: [[имя]], город в строке не трогаем.
+const vksCells=l=>(l.includes("\t")?l.split("\t"):l.split(";")).map(x=>x.trim().split(/\s+/).filter(Boolean).join(" "));
+// prim — имена из первого столбца (нижним регистром): второе имя, которое там уже есть, не берём —
+// верим первому столбцу, как и сервер (vk_edit.parse_city_rules)
+function vksPairs(cells, prim){
+  if(cells.length<2) return [[cells[0]||""]];
+  const alt=cells[2]&&vkeWords(cells[2]).length&&!(prim&&prim.has(cells[2].toLowerCase()));
+  return [[cells[0], cells[1]]].concat(alt?[[cells[2], cells[1]]]:[]); }
+const vksPrim=lines=>new Set(lines.map(l=>(vksCells(l)[0]||"").toLowerCase()).filter(Boolean));
 async function vkeSettings(){
   let cur; try{ cur=await api("/api/vk/edit/settings"); }catch(e){ toast(e.message,6000); return false; }
-  const fld=(id,label,hint,area)=>'<div style="margin-top:12px"><b>'+label+'</b>'+(hint?'<div>'+hint+'</div>':'')+
-    (area?'<textarea class="fi" id="'+id+'" rows="6" style="width:100%;height:auto;margin-top:6px;padding-top:8px;resize:vertical" ':
-      '<input class="fi" id="'+id+'" style="width:100%;margin-top:6px" ')+'spellcheck="false" autocomplete="off" aria-label="'+label+'">'+
-    (area?'</textarea>':'')+'</div>';
-  const p=confirmModal({icon:"sliders", title:"Настройки сайта", okText:"Сохранить",
-    message:"<b>Правка профилей VK.</b> Общие для всех заявок. Кнопка «Имя и фото из заявки» заполняет пустые ячейки: имя и фамилию — из имени аккаунта, пол — мужской, "+
-      "город и фото — по папке аккаунта в антике. Если на странице уже так, VK не трогаем."+
-      fld("vkeDir","Папка с фото на сервере","например C:\\ads-automation\\Фото")+
-      fld("vkeCities","Города","таблица из Google как есть: кто, город, второе имя — строка на сотрудника",true)});
-  const dir=document.getElementById("vkeDir"), cities=document.getElementById("vkeCities");
-  dir.value=cur.dir||""; cities.value=cur.cities||""; setTimeout(()=>dir.focus(),0);
-  cities.addEventListener("keydown",e=>{ if(e.key==="Enter") e.stopPropagation(); });   // Enter — новая строка, а не «Сохранить»
-  if(!await p) return false;
-  try{ const r=await api("/api/vk/edit/settings",{method:"POST",body:JSON.stringify({dir:dir.value.trim(), cities:cities.value})});
-    toast("Сохранено · городов: "+r.rules); return true; }
-  catch(e){ toast(e.message,6000); return false; } }
+  const saved=String(cur.cities||"").split("\n").filter(l=>l.trim()), prim0=vksPrim(saved);
+  const start=[]; saved.forEach(l=>{
+    vksPairs(vksCells(l), prim0).forEach(p=>{
+      if(!start.some(q=>q[0].toLowerCase()===p[0].toLowerCase()&&q[1]===p[1])) start.push(p); }); });
+  return new Promise(resolve=>{
+  const ov=document.createElement("div"); ov.className="over";
+  ov.innerHTML='<div class="modal" style="width:600px">'+
+    '<div class="pg-h"><div class="t">Настройки сайта</div><div class="s">Что «Имя и фото из заявки» ставит в пустые ячейки: '+
+      'имя и фамилию — из имени аккаунта, пол — мужской, город и фото — по папке аккаунта в антике. Что на странице VK уже так, не трогаем.</div></div>'+
+    '<div class="pg-b">'+
+      '<div class="vks"><label for="vksDir">Папка с фото на сервере</label>'+
+        '<input class="fi" id="vksDir" spellcheck="false" autocomplete="off" placeholder="C:\\ads-automation\\Фото"></div>'+
+      '<div class="vks"><div class="lb">Города</div><div class="s">Скопируйте таблицу в Google и вставьте в любую ячейку — '+
+        'разойдётся по строкам. Сотрудник — как в скобках папки антика: [Нокс] Альва 1. Если в таблице есть третий столбец '+
+        'со вторым именем, оно станет отдельным сотрудником с тем же городом.</div></div>'+
+      '<div class="pgt pgs" id="vksT" style="--pgc:minmax(0,1fr) minmax(0,1.2fr) 28px"><div class="r h">'+
+        VKS_COLS.map(c=>'<div>'+c[1]+'</div>').join("")+'<div></div></div></div>'+
+    '</div><div class="pg-w"></div>'+
+    '<div class="pg-f"><button class="btn" id="vksNo">Отмена</button><button class="btn pri" id="vksYes">Сохранить</button></div></div>';
+  const tbl=ov.querySelector("#vksT"), dir=ov.querySelector("#vksDir"), warnBox=ov.querySelector(".pg-w"), okBtn=ov.querySelector("#vksYes");
+  const rows=[];                                 // [{el, who, city, alt}] — ячейки строки
+  let srvErr="", busy=false;
+  const addRow=(v=["",""])=>{ const r=document.createElement("div"); r.className="r";
+    r.innerHTML=VKS_COLS.map((c,m)=>'<input class="fi" data-k="'+c[0]+'" placeholder="'+(rows.length?"":c[2])+
+      '" aria-label="'+c[1]+'" autocomplete="off" spellcheck="false">').join("")+
+      '<button class="ib" data-del title="Убрать строку" aria-label="Убрать строку">'+ic("x")+'</button>';
+    tbl.appendChild(r); const o={el:r}; VKS_COLS.forEach((c,m)=>{ o[c[0]]=r.querySelector('[data-k="'+c[0]+'"]'); o[c[0]].value=v[m]||""; });
+    rows.push(o); return o; };
+  // «;» сервер читает как границу столбцов — в ячейке заменяем пробелом
+  const vals=o=>VKS_COLS.map(c=>o[c[0]].value.replace(/[;\t]/g," ").trim().split(/\s+/).filter(Boolean).join(" "));
+  const filled=o=>vals(o).some(Boolean);
+  const key=w=>vkeWords(w).sort().join(" ");
+  // одинаковые строки (сотрудник и город) уходят на сервер один раз
+  const text=()=>[...new Set(rows.filter(filled).map(o=>{ const v=vals(o); return v[0]+"\t"+v[1]; }))].join("\n");
+  // внизу всегда одна пустая строка — в неё дописывают и вставляют
+  const tail=()=>{ while(rows.length>1&&!filled(rows[rows.length-1])&&!filled(rows[rows.length-2])){ rows.pop().el.remove(); }
+    if(!rows.length||filled(rows[rows.length-1])) addRow(); };
+  function sync(){ tail();
+    const notes=[], seen=new Map(); let bad=0;
+    rows.forEach(o=>{ const [w,c]=vals(o), k=w&&key(w); if(k) seen.set(k,(seen.get(k)||0)+1); });
+    rows.forEach(o=>{ const [w,c]=vals(o), any=filled(o);
+      const bw=any&&!vkeWords(w).length, bc=any&&!VKE_CITY.test(c), dup=!bw&&w&&seen.get(key(w))>1;
+      o.who.classList.toggle("bad",bw); o.city.classList.toggle("bad",bc); o.who.classList.toggle("w",!!dup);
+      o.who.title=bw?"Нужно имя сотрудника":dup?"Этот сотрудник есть и в другой строке":w;
+      o.city.title=bc?(c?"Город: буквы, до 60 знаков":"Нужен город"):c;
+      o.el.querySelector("[data-del]").style.visibility=any?"":"hidden";
+      if(bw||bc) bad++; o.dup=dup?1:0; });
+    const dups=rows.filter(o=>o.dup).length;
+    if(bad) notes.push({cls:"bad",text:"Не разобрать: "+bad+" "+plural(bad,"строка","строки","строк")+" — нужны сотрудник и город (буквы, до 60 знаков)."});
+    if(dups) notes.push({cls:"w",text:"Один сотрудник в нескольких строках — если города у него разные, город ему не поставим."});
+    if(srvErr) notes.push({cls:"bad",text:srvErr});
+    pgNotes(warnBox, notes);
+    const n=text()?text().split("\n").length:0;
+    okBtn.disabled=busy||!!bad; okBtn.textContent="Сохранить"+(n?" · сотрудников: "+n:"");
+    okBtn.title=bad?"Сначала исправьте отмеченные строки":""; }
+  // таблица из буфера: строки — вниз от ячейки, столбцы — вправо; второе имя — отдельной строкой
+  tbl.addEventListener("paste",e=>{ const inp=e.target.closest("input[data-k]"); if(!inp) return;
+    const txt=(e.clipboardData||window.clipboardData).getData("text")||"";
+    if(!/[\t\n]/.test(txt.replace(/\r?\n$/,""))) return;            // одно значение — обычная вставка
+    e.preventDefault();
+    const tab=txt.includes("\t");
+    const lines=txt.replace(/\r/g,"").split("\n").filter(l=>l.trim());
+    let r=rows.findIndex(o=>o.el===inp.closest(".r"));
+    // таблица (есть табуляция) всегда ложится с первого столбца, даже если вставили в «Город»;
+    // один столбец — только в тот, куда вставили
+    const c0=tab?0:VKS_COLS.findIndex(c=>c[0]===inp.dataset.k);
+    // такой сотрудник с этим городом уже стоит выше — повтор (второе имя, записанное отдельно)
+    const has=p=>p.length>1&&rows.slice(0,r).some(o=>{ const v=vals(o); return v[0].toLowerCase()===p[0].toLowerCase()&&v[1]===p[1]; });
+    const prim=vksPrim(lines);
+    rows.slice(0,r).forEach(o=>{ const w=vals(o)[0]; if(w) prim.add(w.toLowerCase()); });   // ниже — перепишем
+    lines.forEach(l=>{ const put=tab?vksPairs(vksCells(l), prim):[[l.trim().split(/\s+/).join(" ")]];
+      put.forEach(p=>{ if(has(p)) return;
+        const o=rows[r]||addRow(); p.forEach((v,m)=>{ o[VKS_COLS[c0+m][0]].value=v; }); r++; }); });
+    srvErr=""; sync(); });
+  tbl.addEventListener("input",()=>{ srvErr=""; sync(); });
+  tbl.addEventListener("click",e=>{ const b=e.target.closest("[data-del]"); if(!b) return;
+    const i=rows.findIndex(o=>o.el===b.closest(".r")); if(i<0) return;
+    rows[i].el.remove(); rows.splice(i,1); srvErr=""; sync(); });
+  // Enter и стрелки — по столбцу вниз/вверх, как в окнах вставки
+  tbl.addEventListener("keydown",e=>{ const inp=e.target.closest("input[data-k]"); if(!inp) return;
+    const d=(e.key==="Enter"||e.key==="ArrowDown")?1:e.key==="ArrowUp"?-1:0; if(!d) return;
+    const i=rows.findIndex(o=>o.el===inp.closest(".r")), t=rows[i+d]; if(t){ e.preventDefault(); t[inp.dataset.k].focus(); } });
+  dir.addEventListener("keydown",e=>{ if(e.key==="Enter"){ e.preventDefault(); rows[0].who.focus(); } });
+  dir.addEventListener("input",()=>{ srvErr=""; sync(); });
+  const was=()=>dir.value.trim()+"\n"+text(), base=(cur.dir||"")+"\n"+start.map(v=>v.join("\t")).join("\n");
+  const done=v=>{ document.removeEventListener("keydown",onKey); ov.remove(); resolve(v); };
+  // с изменениями мимо окна и по Esc не закрываем: промах стоил бы всей вставки
+  const onKey=e=>{ if(e.key==="Escape"&&was()===base) done(false); };
+  ov.onclick=e=>{ if(e.target===ov&&was()===base) done(false); };
+  ov.querySelector("#vksNo").onclick=()=>done(false);
+  okBtn.onclick=async()=>{ if(busy) return; busy=true; sync();
+    try{ const r=await api("/api/vk/edit/settings",{method:"POST",body:JSON.stringify({dir:dir.value.trim(), cities:text()})});
+      toast("Сохранено · сотрудников с городом: "+r.rules); done(true); }
+    catch(e){ srvErr=e.message; }
+    finally{ busy=false; if(ov.isConnected) sync(); } };
+  dir.value=cur.dir||""; start.forEach(v=>addRow(v));
+  document.addEventListener("keydown",onKey);
+  document.body.appendChild(ov); sync(); dir.focus(); }); }
 async function vkePhotoFile(ref, label){
   const h={}; if(tg&&tg.initData) h["X-Telegram-Init-Data"]=tg.initData;
   const r=await fetch("/api/vk/photos/file?ref="+encodeURIComponent(ref),{headers:h});
