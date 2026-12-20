@@ -2,6 +2,8 @@
 
 from datetime import datetime, timedelta
 
+import sys
+
 import pytest
 
 import db
@@ -276,3 +278,90 @@ def test_check_closes_profile_from_a_worker_thread(monkeypatch):
     t.start()
     t.join(10)
     assert box and isinstance(box[0], undetectable.UndetectableTransportError)
+
+
+def test_antik_refusal_text_goes_to_the_file():
+    exc = undetectable.UndetectableError(
+        "Undetectable вернул ошибку на /profile/start/a1b2c3d4e5f6: {'code': 1, 'status': 'error', "
+        "'data': {'error': 'Proxy http://usr:pwd@1.2.3.4:8000 failed, see C:\\\\Users\\\\x\\\\log.txt'}}")
+    t = cv.antik_reason(exc)
+    assert t.startswith("Proxy") and "pwd" not in t and "usr" not in t and "Users" not in t
+    assert "[скрыто]" in t
+    v, d, _, antik = cv._one(_p("1", "1.1 Иван", "F"), lambda p: (_ for _ in ()).throw(exc))
+    assert v == cv.ERROR and d.startswith("антик: Proxy") and not antik
+    assert cv.antik_reason(undetectable.UndetectableError("на /x: {'status': 'error'}"))
+
+
+@pytest.mark.parametrize("parallel", [1, 3])
+def test_run_stops_on_the_same_error_in_a_row(tmp_path, parallel):
+    tried = []
+
+    def refuse(p):
+        tried.append(p["id"])
+        raise undetectable.UndetectableError(
+            f"Undetectable вернул ошибку на /profile/start/{p['id']}: "
+            f"{{'status': 'error', 'data': {{'error': 'Profile {p['id']}abcdef12 is not synced'}}}}")
+    out = tmp_path / "c.csv"
+    cv.run([_p(f"9{i:07d}", str(i), f"F{i % 2}") for i in range(30)], {}, out, refuse,
+           lambda s: None, parallel=parallel)
+    assert cv.MAX_SAME_ERRORS <= len(tried) < cv.MAX_SAME_ERRORS + cv.MAX_PARALLEL
+    assert "is not synced" in out.read_text(encoding="utf-8-sig")
+    tried.clear()                                   # одна папка — терпим дольше: битая пачка
+    cv.run([_p(f"8{i:07d}", str(i), "F") for i in range(40)], {}, tmp_path / "d.csv", refuse,
+           lambda s: None)
+    assert len(tried) == cv.MAX_SAME_IN_FOLDER
+
+
+def test_page_errors_without_antik_text_do_not_stop(tmp_path):
+    tried = []
+
+    def boom(p):
+        tried.append(p["id"])
+        raise TimeoutError("slow")
+    cv.run([_p(str(i), str(i), f"F{i % 3}") for i in range(20)], {}, tmp_path / "c.csv", boom,
+           lambda s: None)
+    assert len(tried) == 20
+
+
+def test_antik_text_hides_proxy_paths_and_raw_answer():
+    def r(err):
+        return cv.antik_reason(undetectable.UndetectableError(
+            "Undetectable вернул ошибку на /profile/start/x: " + repr({"status": "error", "data": err})))
+    t = r({"error": "Proxy socks5://1.2.3.4:8000:usr:pwd failed"})
+    assert "usr" not in t and "pwd" not in t
+    assert "pass" not in r({"error": "bad http://usr:p@ss@1.2.3.4:80 and http://u:pa/ss@1.2.3.4"})
+    t = r({"error": "cannot read C:\\Program Files\\Undetectable\\profiles\\abc"})
+    assert "Files" not in t and "Undetectable" not in t and "[путь]" in t
+    t = r({"proxy": "socks5://h:1080:login:secret"})            # сообщения нет — ответ не пишем
+    assert "secret" not in t and "login" not in t and "без объяснения" in t
+    t = cv.antik_reason(undetectable.UndetectableError("запущен, но нет порта: {'ws': 'x', 'p': 'q:1:a:b'}"))
+    assert "q:1" not in t
+
+
+def test_failed_profiles_go_last_on_rerun(tmp_path, monkeypatch, capsys):
+    out = tmp_path / "c.csv"
+    now = datetime.now().isoformat(timespec="seconds")
+    for pid, verdict in (("1", cv.ERROR), ("2", cv.ALIVE)):
+        cv.save(out, dict(zip(cv.FIELDS, [now, "F", pid, verdict, "", pid])))
+    assert cv.failed_before(out, datetime.now() - timedelta(hours=1)) == {"1"}
+    monkeypatch.setattr(cv, "OUT", out)
+    monkeypatch.setattr(undetectable, "list_profiles",
+                        lambda: [_p(i, f"1.{i} Иван", "F") for i in ("1", "2", "3")])
+    got = []
+    monkeypatch.setattr(cv, "run", lambda todo, res, **kw: got.extend(p["id"] for p in todo))
+    monkeypatch.setattr(sys, "argv", ["check_vk.py", "F"])
+    cv.main()
+    assert got == ["3", "1"]                         # проверенный пропущен, с ошибкой — в конце
+    assert "пойдут последними" in capsys.readouterr().out
+
+
+def test_different_errors_do_not_stop_the_run(tmp_path):
+    tried = []
+
+    def mixed(p):
+        tried.append(p["id"])
+        if int(p["id"]) % 2:
+            return cv.ALIVE, ""
+        raise undetectable.UndetectableError("на /x: {'status': 'error', 'data': {'error': 'boom'}}")
+    cv.run([_p(str(i), str(i), "F") for i in range(12)], {}, tmp_path / "c.csv", mixed, lambda s: None)
+    assert len(tried) == 12

@@ -28,6 +28,7 @@ from starlette.concurrency import run_in_threadpool
 
 import bot
 import db
+import redact
 
 router = APIRouter()
 
@@ -84,16 +85,7 @@ def _agent(request: Request) -> dict | None:
 # --- что агент видит -------------------------------------------------------------
 
 # Текст ошибки может нести адрес прокси с логином и паролем (антик, браузер): прячем
-_SECRETS = (re.compile(r"\S+://[^\s/@]+@\S+"),                       # схема://логин:пароль@хост
-            re.compile(r"[^\s:/@]+:[^\s:/@]+@[\w.-]+(:\d+)?"),         # логин:пароль@хост:порт
-            re.compile(r"[\w.-]+:\d{2,5}:[^\s:]+:[^\s:]+"))             # хост:порт:логин:пароль
-
-
-def _scrub(text) -> str:
-    s = str(text or "")
-    for rx in _SECRETS:
-        s = rx.sub("[скрыто]", s)
-    return s
+_scrub = redact.secrets                    # прокси и креды в тексте — в «[скрыто]»
 
 
 def _status(st) -> str:
@@ -276,12 +268,9 @@ def _rand_bday() -> str:
     return d.strftime("%d.%m.%Y")
 
 
-_WIN_PATH = re.compile(r"(?:[A-Za-z]:[\\/]|\\\\)[^,;«»\n]*")
-
-
 def _why(text) -> str:
     """Причина для агента: без путей на сервере и секретов."""
-    return _WIN_PATH.sub("[папка на сервере]", _scrub(text)).strip()
+    return redact.clean(text, "[папка на сервере]")
 
 
 def _edit_block(a) -> str:

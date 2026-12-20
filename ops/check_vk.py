@@ -36,6 +36,7 @@ sys.path.insert(0, str(ROOT))
 
 import db             # noqa: E402
 import manual_hold    # noqa: E402
+import redact         # noqa: E402
 import undetectable   # noqa: E402
 import vk_login       # noqa: E402
 
@@ -44,6 +45,7 @@ FIELDS = ["проверен", "папка", "аккаунт", "итог", "по�
 
 ALIVE, BANNED, LOGGED_OUT = "активен", "в бане", "разлогинен"
 PROXY, UNCLEAR, BUSY, ERROR = "прокси не работает", "не понял", "занят", "ошибка"
+ANTIK_SAID = "антик: "                       # начало подробностей у отказа антика
 DONE = (ALIVE, BANNED, LOGGED_OUT)          # ответ получен — повторно не проверяем
 
 # По этим статусам бот вот-вот войдёт сам (или уже входит)
@@ -51,6 +53,8 @@ LOGIN_SOON = set(db.NEEDS_LOGIN_STATUSES) | {"requested", "fulfilled", "failed",
                                             "flood_control", "bad_proxy"}
 MIN_FREE_GB = 5
 MAX_ANTIK_FAILS = 3                         # подряд: антик завис — дальше ждать нечего
+MAX_SAME_ERRORS = 5                         # один отказ антика подряд в разных папках — дело не в аккаунтах
+MAX_SAME_IN_FOLDER = 15                     # …или столько подряд в одной папке
 CDP_TIMEOUT_MS = 60_000
 LATE_START = 60                             # столько ждём окно, если антик не ответил на запуск
 REPLACING, LOGIN = "идёт замена", "ждёт входа бота"
@@ -157,6 +161,22 @@ def pick_issued(profiles, wanted: list[dict], folder: str = "") -> tuple[list[di
         got = [p for p in got if undetectable.norm_name(undetectable._folder_of(p)).startswith(want)]
     got.sort(key=lambda p: (_nat(undetectable._folder_of(p)), _nat(p.get("name") or "")))
     return got, missing, guessed
+
+
+def failed_before(path: Path, since: datetime) -> set[str]:
+    """id профилей с ошибкой не раньше since: при повторе их — в конец, иначе после
+    остановки на одинаковых ошибках прогон каждый раз упирался бы в них же."""
+    out = set()
+    if path.exists():
+        with path.open(encoding="utf-8-sig", newline="") as f:
+            for r in csv.DictReader(f, delimiter=";"):
+                try:
+                    at = datetime.fromisoformat(r.get(FIELDS[0]) or "")
+                except ValueError:
+                    continue
+                if at >= since and r.get("итог") == ERROR:
+                    out.add(r.get("id профиля") or "")
+    return out
 
 
 def checked_before(path: Path, since: datetime) -> set[str]:
@@ -321,6 +341,33 @@ def check(profile: dict, inspect=None, hold_min: int = 15) -> tuple[str, str]:
                 signal.signal(signal.SIGINT, old)
 
 
+_IDS = re.compile(r"\b(?=[0-9a-f]*\d)[0-9a-f]{8,}\b", re.I)    # id профилей — для сравнения
+
+
+def antik_reason(exc: Exception) -> str:
+    """Короткий текст отказа антика для файла итогов: без адресов, путей и секретов.
+    UndetectableError несёт «… на /путь: {ответ}» — берём из ответа само сообщение."""
+    text = str(exc)
+    m = re.search(r" на /\S*: (\{.*\})\s*$", text, re.S)
+    if m:
+        import ast
+        try:
+            payload = ast.literal_eval(m.group(1))
+        except (ValueError, SyntaxError):
+            payload = None
+        got = []
+        if isinstance(payload, dict):
+            data = payload.get("data")
+            got = [v for v in (data.get("error"), data.get("message")) if v] \
+                if isinstance(data, dict) else ([data] if isinstance(data, str) and data else [])
+            got += [v for v in (payload.get("error"), payload.get("message")) if v]
+        # без сообщения ответ целиком не пишем: в нём бывают прокси и прочие поля профиля
+        text = str(got[0]) if got else "отказал без объяснения"
+    text = re.sub(r"\{.*\}", "[ответ антика]", " ".join(text.split()))
+    text = redact.clean(text)
+    return text[:160] + ("…" if len(text) > 160 else "")
+
+
 def _one(p: dict, check_one) -> tuple[str, str, str, bool]:
     """Один профиль: (итог, подробности, почему пропущен, сбой антика?)."""
     name = p.get("name") or ""
@@ -334,6 +381,8 @@ def _one(p: dict, check_one) -> tuple[str, str, str, bool]:
         return ERROR, "профиль не закрылся — закройте его в антике", why, True
     except undetectable.UndetectableTransportError:
         return ERROR, "антик не ответил", why, True
+    except undetectable.UndetectableError as exc:
+        return ERROR, ANTIK_SAID + (antik_reason(exc) or "отказал без объяснения"), why, False
     except Exception as exc:
         return ERROR, exc.__class__.__name__, why, False
 
@@ -363,20 +412,40 @@ def _antik_hangs(fails: int) -> bool:
     return False
 
 
+def _same_error(streak: dict, verdict: str, detail: str, folder: str = "") -> bool:
+    """Считает один и тот же отказ антика подряд (id профилей в тексте не в счёт). True —
+    пора остановиться: так сбоит антик, а не аккаунт, дальше будет то же самое. Подряд
+    в одной папке бывает и у пачки битых профилей — там терпим дольше. Ошибки без текста
+    антика (сбой страницы, прокси) не считаем; «антик не ответил» считает _antik_hangs."""
+    key = _IDS.sub("#", detail) if verdict == ERROR and detail.startswith(ANTIK_SAID) else ""
+    if key and key == streak.get("key"):
+        streak["n"] += 1
+        streak["folders"].add(folder)
+    else:
+        streak.update(n=1 if key else 0, key=key, folders={folder})
+    if (streak["n"] >= MAX_SAME_ERRORS and len(streak["folders"]) > 1) \
+            or streak["n"] >= MAX_SAME_IN_FOLDER:
+        print(f"⛔ {streak['n']} раз подряд один и тот же отказ ({detail}) — останавливаюсь: "
+              "похоже, дело не в аккаунтах. Проверьте антик и запустите снова: продолжу "
+              "с места остановки, профили с ошибкой пойдут в конце.", flush=True)
+        return True
+    return False
+
+
 def run(todo, res: dict, out: Path = OUT, check_one=check, sleep=time.sleep,
         pause: float = 1, parallel: int = 1) -> None:
     """Проверяет профили, складывая в res {итог: [имена]} (res — снаружи, чтобы итог был
     виден и после Ctrl+C). parallel — сколько профилей открыто одновременно."""
     if parallel > 1:
         return _run_parallel(todo, res, out, check_one, sleep, pause, min(parallel, MAX_PARALLEL))
-    fails = 0
+    fails, streak = 0, {"n": 0}
     for i, p in enumerate(todo, 1):
         if _disk_low():
             break
         verdict, detail, why, antik = _one(p, check_one)
         fails = fails + 1 if antik else 0
         _record(i, len(todo), p, verdict, detail, res, out)
-        if _antik_hangs(fails):
+        if _antik_hangs(fails) or _same_error(streak, verdict, detail, undetectable._folder_of(p)):
             break
         if not why and i < len(todo):
             sleep(pause * random.uniform(0.7, 1.3))
@@ -392,7 +461,7 @@ def _run_parallel(todo, res, out, check_one, sleep, pause, n: int) -> None:
     for item in enumerate(todo, 1):
         jobs.put(item)
     stop = threading.Event()
-    state = {"fails": 0}
+    state, streak = {"fails": 0}, {"n": 0}
 
     def worker():
         while not stop.is_set():
@@ -409,7 +478,9 @@ def _run_parallel(todo, res, out, check_one, sleep, pause, n: int) -> None:
             _record(i, len(todo), p, verdict, detail, res, out)
             with _LOCK:
                 state["fails"] = state["fails"] + 1 if antik else 0
-                if not stop.is_set() and _antik_hangs(state["fails"]):
+                same = not stop.is_set() and _same_error(streak, verdict, detail,
+                                                         undetectable._folder_of(p))
+                if not stop.is_set() and (_antik_hangs(state["fails"]) or same):
                     stop.set()
             if not why and not stop.is_set():
                 sleep(pause * random.uniform(0.7, 1.3))
@@ -468,14 +539,18 @@ def main() -> None:
         found = pick(profiles, a.folder)
         if not found:
             sys.exit(f"Папок, которые начинаются с «{a.folder}», в антике не нашёл.")
-    before = checked_before(OUT, datetime.now() - timedelta(hours=a.hours))
+    since = datetime.now() - timedelta(hours=a.hours)
+    before, failed = checked_before(OUT, since), failed_before(OUT, since)
     todo = [p for p in found if str(p["id"]) not in before]
+    todo.sort(key=lambda p: str(p["id"]) in failed)     # сначала непроверенные, ошибки — в конце
     folders: dict = {}
     for p in found:
         folders[undetectable._folder_of(p)] = folders.get(undetectable._folder_of(p), 0) + 1
     for f, n in folders.items():
         print(f"{n:4}  {f}")
     print(f"Профилей: {len(found)}, уже проверены: {len(found) - len(todo)}, осталось: {len(todo)}")
+    if (again := sum(str(p["id"]) in failed for p in todo)):
+        print(f"  из них с ошибкой в прошлый раз: {again} — пойдут последними")
     if a.limit > 0:
         todo = todo[:a.limit]
     if a.dry:

@@ -308,3 +308,8 @@ def test_vk_edit_rules_for_agent(client, monkeypatch):
                                                          "city": "Тула"}]})
     blob = json.dumps(r, ensure_ascii=False)
     assert "фото не подобрано" in blob and "Секрет" not in blob      # путь на сервере не уходит
+
+
+def test_agent_reasons_hide_url_tokens_and_paths():
+    t = agent_mcp._why("см. https://oauth.vk.com/blank.html#access_token=abc123 и C:\\Program Files\\x\\y.png")
+    assert "abc123" not in t and "Program" not in t and "https://oauth.vk.com/blank.html" in t
