@@ -136,6 +136,10 @@ TOO_OFTEN = ("слишком часто", "слишком много попыт�
 # разовый сбой VK при сохранении: окно с крестиком и «ОК». Со второго раза проходит
 GLITCH = ("что-то пошло не так", "что то пошло не так", "произошла ошибка")
 GLITCH_TEXT = "VK ответил «Что-то пошло не так»"
+SAVE_OFF = "VK не дал сохранить — кнопка «Сохранить» неактивна"
+# после сбоя сохранения «Моих данных» — перезагрузить страницу и сохранить ещё раз, раз
+SAVE_RETRIES = 2
+AGAIN_TEXT = ", и после перезагрузки страницы"
 # где VK пишет о запретах: окна, всплывашки, предупреждения — не текст постов на стене
 NOTICES = ("[role=alert], [role=alertdialog], [role=dialog], [role=status], "
            "[class*=Snackbar], [class*=snackbar]")
@@ -413,7 +417,7 @@ def press_save(page, btn) -> str:
             break
         pause(page, 400, 600)
     else:
-        return "error:VK не дал сохранить — кнопка «Сохранить» неактивна"
+        return "error:" + SAVE_OFF
     before, seen = body(page), notices(page)
     mark_notices(page)
     native = []                   # системное окно браузера (alert): его в странице не видно
@@ -715,8 +719,9 @@ def _personal_flow(page, task: dict, res: dict, pressed: set) -> None:
         # не дошли до отправки: сбой страницы или форму не сохраняли из-за соседнего поля
         stuck = why.startswith(("VK не ответил вовремя", "не сохраняли")) or "не нажимается" in why
         if s == "name":       # имя — только если его ещё не отправляли
-            return why.startswith(GLITCH_TEXT) or (stuck and "name" not in pressed)
-        return why.startswith(("VK не сохранил", GLITCH_TEXT)) or stuck
+            return (why.startswith(GLITCH_TEXT) and AGAIN_TEXT not in why) or \
+                (stuck and "name" not in pressed)
+        return (why.startswith(("VK не сохранил", GLITCH_TEXT)) or stuck) and AGAIN_TEXT not in why
     again = [s for s in ("name", "sex", "bday") if s in task["steps"] and retry(s)]
     if not again:
         return
@@ -738,8 +743,58 @@ def _personal_once(page, task: dict, res: dict) -> None:
     steps = [s for s in ("name", "sex", "bday") if s in task["steps"]]
     if not steps:
         return
+    tries, changed = 0, set()
+    while True:
+        got = _personal_try(page, task, res, steps, tries)
+        if not got:
+            return
+        outcome, now, checks = got
+        changed |= now                    # поля, которые меняли хоть в одной попытке
+        why = outcome[6:] if outcome.startswith("error:") else ""
+        # повтор — только с запасом: после «Моих данных» ещё город, фото и закрытость
+        if why in (GLITCH_TEXT, SAVE_OFF) and tries < SAVE_RETRIES and \
+                time.monotonic() < task.get("deadline_at", float("inf")) - 240:
+            # как сделал бы человек: окно закрыли, страницу перезагрузили, сохранили ещё раз
+            tries += 1
+            if why == GLITCH_TEXT and "name" in now and "name" in steps:
+                # имя могло уже уйти на проверку, хоть VK и ответил сбоем: вторую заявку
+                # не шлём — о нём решит перепроверка
+                steps.remove("name")
+                res["failed"]["name"] = GLITCH_TEXT
+                if not steps:
+                    return
+            say(f"«Мои данные»: {why} — перезагружаю страницу и сохраняю ещё раз ({tries})")
+            diag(page, task, f"personal_save{tries}")
+            pause(page, 3000, 6000)
+            continue
+        break
+    if why:
+        diag(page, task, "personal_save")
+        for s in steps:
+            res["failed"][s] = why + (AGAIN_TEXT if tries else "")
+        return
+    _personal_verify(page, task, res, steps, outcome, changed, checks)
+
+
+def _personal_try(page, task: dict, res: dict, steps: list, tries: int):
+    """Открыть форму заново, выставить что просили и нажать «Сохранить». Вернёт
+    (ответ press_save, что меняли, проверки даты); None — дальше делать нечего (итог уже
+    в res). steps может сузиться — список меняем на месте."""
     open_personal(page)
     f = personal_fields(page)
+    if f and tries:
+        # после сбоя: что уже стоит как надо — VK всё же сохранил, его не трогаем
+        now_ok = []
+        for s in steps:
+            try:
+                if personal_matches(task, f, s):
+                    now_ok.append(s)
+            except Exception:
+                pass
+        res["done"] += now_ok
+        steps[:] = [s for s in steps if s not in now_ok]
+        if not steps:
+            return None
     if not f:
         diag(page, task, "personal")
         try:
@@ -795,20 +850,21 @@ def _personal_once(page, task: dict, res: dict) -> None:
                 res["failed"].setdefault(s, "не сохраняли: " + "; ".join(miss.values()))
             return
         # не нашёлся один список — остальное сохраняем без него: пол не держит имя
-        steps = [s for s in steps if s not in miss]
+        steps[:] = [s for s in steps if s not in miss]
         if not steps:
             return
     if not changed:
         res["done"] += steps                      # всё уже так, как просили — не сохраняем
-        res["same"] += steps
-        return
+        if not tries:                             # после сбоя совпало — VK всё же сохранил
+            res["same"] += steps
+        return None
     res.setdefault("_pressed", set()).update(s for s in steps if s in changed)
-    outcome = press_save(page, f["save"].first)
-    if outcome.startswith("error:"):
-        diag(page, task, "personal_save")
-        for s in steps:
-            res["failed"][s] = outcome[6:]
-        return
+    return press_save(page, f["save"].first), set(changed), checks
+
+
+def _personal_verify(page, task: dict, res: dict, steps: list, outcome: str,
+                     changed: set, checks) -> None:
+    want_sex = SEX_TEXT.get(task.get("sex"), "")
     # проверяем по самой форме после перезагрузки: ей верим больше, чем всплывашке.
     # VK не ответил — сначала даём запросу дойти: перезагрузка оборвала бы сохранение
     pause(page, 1500, 2500)

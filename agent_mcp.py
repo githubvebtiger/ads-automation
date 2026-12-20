@@ -454,7 +454,7 @@ def t_vk_profile_edit_status(agent, args):
                   "failed": {k: _why(x) for k, x in v["failed"].items()},
                   "message": _why(v["message"]), "warn": _why(v["warn"])}
     return {"items": out, "queue_length": len(line),
-            "pace": "правки идут по одной: обычно 4–7 минут на аккаунт вместе с паузой"}
+            "pace": "правки идут по одной: обычно 2–4 минуты на аккаунт"}
 
 
 # --- что агент меняет ------------------------------------------------------------

@@ -2328,7 +2328,7 @@ function openVkEdit(items){
       const what=[["fio","имя"],["sex","пол"],["bday","дата рождения"],["city","город"],["photo","фото"],["private","закрытый профиль"]]
         .filter(([k])=>cnt(k)).map(([k,t])=>t+" — "+cnt(k)).join(", ");
       if(!await vkeReview(go, "Аккаунтов: <b>"+go.length+"</b>. Меняем: "+esc(what)+"."+(skipId?" Без ID ВК пропустим: "+skipId+".":"")+
-          " По одному, с паузой 1–2,5 мин — около "+Math.max(1,Math.round(go.length*4.5))+" мин. Перед правкой сайт проверит, "+
+          " По одному — около "+Math.max(1,Math.round(go.length*3))+" мин. Перед правкой сайт проверит, "+
           "что аккаунт вошёл и ID страницы совпадает с панелью; занятые входом или заменой пропустит.", vkeWarns(go),
           rows.filter(a=>!go.some(x=>x.name===a.name)).map(a=>({name:a.name, kind:vkeKind(a),
             note:vkEditText(a)||(noId.has(a.name)?"нет ID ВК":"профиль VK ещё не правили")})))) return;

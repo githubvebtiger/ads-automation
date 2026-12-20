@@ -1359,3 +1359,111 @@ def test_personal_name_retried_only_if_not_sent(monkeypatch):
     res = {"done": [], "pending": [], "failed": {}, "same": []}
     script.edit_personal(None, {"steps": ["name"]}, res)
     assert calls == [1]                     # уже отправили — вторую заявку на имя не шлём
+
+
+def test_personal_glitch_reload_and_save_again(monkeypatch):
+    """«Что-то пошло не так» — страницу перезагружаем и сохраняем ещё раз (как человек)."""
+    form = {"first": _El("Илья"), "last": _El("Васильев"), "sex": _El("Женский"),
+            "date": [], "save": _El("")}
+    _personal(monkeypatch, form)
+    loads, answers = [], ["error:" + script.GLITCH_TEXT, "saved"]
+
+    def reopen(*a):                       # перезагрузка: VK показывает то, что сохранено
+        loads.append(1)
+        form["sex"].value = stored["sex"]
+    stored = {"sex": "Женский"}
+
+    def save(page, el):
+        a = answers.pop(0)
+        if a == "saved":
+            stored["sex"] = form["sex"].value
+        return a
+    monkeypatch.setattr(script, "open_personal", reopen)
+    monkeypatch.setattr(script, "press_save", save)
+    monkeypatch.setattr(script, "choose", lambda page, el, ok, what="": setattr(el, "value", "Мужской") or "")
+    res = {"done": [], "pending": [], "failed": {}, "same": []}
+    script.edit_personal(None, {"steps": ["sex"], "sex": "m"}, res)
+    assert res["done"] == ["sex"] and not res["failed"] and not answers and res["same"] == []
+    assert len(loads) == 3                # заход, повтор после сбоя, проверка
+
+
+def test_personal_glitch_but_vk_saved_counts_done(monkeypatch):
+    form = {"first": _El("Илья"), "last": _El("Васильев"), "sex": _El("Женский"),
+            "date": [], "save": _El("")}
+    _personal(monkeypatch, form)
+    saves = []
+    monkeypatch.setattr(script, "press_save", lambda page, el: saves.append(1) or "error:" + script.GLITCH_TEXT)
+    monkeypatch.setattr(script, "choose", lambda page, el, ok, what="": setattr(el, "value", "Мужской") or "")
+    res = {"done": [], "pending": [], "failed": {}, "same": []}
+    script.edit_personal(None, {"steps": ["sex"], "sex": "m"}, res)   # форма не перезагружается: «сохранено»
+    assert saves == [1] and res["done"] == ["sex"] and res["same"] == [] and not res["failed"]
+
+
+def test_personal_glitch_every_time_gives_up_once(monkeypatch):
+    form = {"first": _El("Илья"), "last": _El("Васильев"), "sex": _El("Женский"),
+            "date": [], "save": _El("")}
+    _personal(monkeypatch, form)
+    monkeypatch.setattr(script, "open_personal", lambda *a: setattr(form["sex"], "value", "Женский"))
+    saves = []
+    monkeypatch.setattr(script, "press_save", lambda page, el: saves.append(1) or "error:" + script.SAVE_OFF)
+    monkeypatch.setattr(script, "choose", lambda page, el, ok, what="": setattr(el, "value", "Мужской") or "")
+    res = {"done": [], "pending": [], "failed": {}, "same": []}
+    script.edit_personal(None, {"steps": ["sex"], "sex": "m"}, res)
+    # три нажатия в одном заходе — и второй заход уже не нужен
+    assert len(saves) == script.SAVE_RETRIES + 1
+    assert res["failed"]["sex"] == script.SAVE_OFF + script.AGAIN_TEXT
+
+
+def test_runner_keeps_script_log(base, tmp_path):
+    _acc("A")
+    with db.connect() as c:
+        db.vk_edit_add(c, "b1", [("A", {"city": "X"})])
+
+    def run(cmd, **kw):
+        return subprocess.CompletedProcess(
+            cmd, 0, stdout=json.dumps({"status": "ok", "done": ["city"]}),
+            stderr="шаг город\nпрокси user:secretpw@1.2.3.4:80\n")
+    _drain(vk_edit.Runner(run=run, pause=lambda: 0))
+    log = (vk_edit.LOG_DIR / "A_run.txt").read_text(encoding="utf-8")
+    assert "шаг город" in log and "secretpw" not in log
+
+
+def test_personal_glitch_does_not_resend_name(monkeypatch):
+    form = {"first": _El("Пётр"), "last": _El("Васильев"), "sex": _El("Женский"),
+            "date": [], "save": _El("")}
+    _personal(monkeypatch, form)
+    stored = {"first": "Пётр", "sex": "Женский"}
+
+    def reopen(*a):
+        form["first"].value, form["sex"].value = stored["first"], stored["sex"]
+    answers = ["error:" + script.GLITCH_TEXT, "saved"]
+    typed = []
+
+    def save(page, el):
+        a = answers.pop(0)
+        if a == "saved":
+            stored["sex"] = form["sex"].value
+        return a
+    monkeypatch.setattr(script, "open_personal", reopen)
+    monkeypatch.setattr(script, "press_save", save)
+    monkeypatch.setattr(script, "type_into", lambda page, el, text: typed.append(text) or setattr(el, "value", text))
+    monkeypatch.setattr(script, "choose", lambda page, el, ok, what="": setattr(el, "value", "Мужской") or "")
+    res = {"done": [], "pending": [], "failed": {}, "same": []}
+    script._personal_once(None, {"steps": ["name", "sex"], "first": "Илья", "last": "Васильев",
+                                 "sex": "m"}, res)
+    assert typed == ["Илья"]                          # имя ввели один раз
+    assert res["done"] == ["sex"] and res["failed"] == {"name": script.GLITCH_TEXT}
+
+
+def test_personal_glitch_retry_respects_deadline(monkeypatch):
+    form = {"first": _El("Илья"), "last": _El("Васильев"), "sex": _El("Женский"),
+            "date": [], "save": _El("")}
+    _personal(monkeypatch, form)
+    monkeypatch.setattr(script, "open_personal", lambda *a: setattr(form["sex"], "value", "Женский"))
+    saves = []
+    monkeypatch.setattr(script, "press_save", lambda page, el: saves.append(1) or "error:" + script.GLITCH_TEXT)
+    monkeypatch.setattr(script, "choose", lambda page, el, ok, what="": setattr(el, "value", "Мужской") or "")
+    res = {"done": [], "pending": [], "failed": {}, "same": []}
+    script._personal_once(None, {"steps": ["sex"], "sex": "m",
+                                 "deadline_at": script.time.monotonic() + 200}, res)
+    assert saves == [1] and res["failed"]["sex"] == script.GLITCH_TEXT

@@ -41,6 +41,13 @@ def _no_shared_profile_list(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _vk_edit_logs_in_tmp(monkeypatch, tmp_path):
+    """Журналы правок профилей — в папку теста, а не в logs/ проекта."""
+    import vk_edit
+    monkeypatch.setattr(vk_edit, "LOG_DIR", tmp_path / "vk_edit_logs")
+
+
+@pytest.fixture(autouse=True)
 def _tg_locks_in_tmp(monkeypatch, tmp_path):
     """Замки Telegram-аккаунтов (tg_lock) — в папку теста, а не в общую системную:
     иначе параллельный прогон или живой сайт на этой машине мешали бы тестам."""

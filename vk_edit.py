@@ -32,15 +32,18 @@ from datetime import date
 from pathlib import Path
 
 import db
+import redact
 import tg_code
 from tg_lock import ProcessLock
 
 ROOT = Path(__file__).parent
 SCRIPT = ROOT / "ops" / "vk_edit.py"
+LOG_DIR = ROOT / "logs" / "vk_edit"          # там же снимки страниц от скрипта
 
 # Пауза между аккаунтами, которых правили, секунд (от и до).
-PAUSE = (float(os.environ.get("VK_EDIT_PAUSE_MIN", "60")),
-         float(os.environ.get("VK_EDIT_PAUSE_MAX", "150")))
+# Короткая: у каждого аккаунта свой прокси и свой профиль — VK их не связывает.
+PAUSE = (float(os.environ.get("VK_EDIT_PAUSE_MIN", "5")),
+         float(os.environ.get("VK_EDIT_PAUSE_MAX", "15")))
 # Скрипт на один аккаунт: запуск профиля, лента, три страницы с паузами, загрузка
 # фото, закрытие с проверкой. Обычно 2–4 минуты; убитый раньше оставил бы окно.
 TIMEOUT = float(os.environ.get("VK_EDIT_TIMEOUT", "900"))
@@ -546,7 +549,8 @@ class Runner:
             p = self._run(cmd, input=json.dumps(payload, ensure_ascii=True),
                           capture_output=True, text=True, encoding="utf-8",
                           errors="replace", timeout=TIMEOUT, cwd=str(ROOT))
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
+            keep_log(payload.get("name"), exc.stderr)
             return {"status": "failed", "stage": "steps",
                     "message": "скрипт не ответил вовремя и был остановлен — исход "
                                "неизвестен; профиль мог остаться открытым — проверьте "
@@ -554,6 +558,7 @@ class Runner:
         except OSError as exc:
             return {"status": "failed", "stage": "preflight",
                     "message": f"не удалось запустить скрипт: {exc}"}
+        keep_log(payload.get("name"), p.stderr)
         try:
             return tg_code.parse_answer(p.stdout)
         except tg_code.CodeError:
@@ -561,6 +566,21 @@ class Runner:
             return {"status": "failed", "stage": "steps",
                     "message": "скрипт ответил не по формату — исход неизвестен, проверьте "
                                "профиль" + (f" ({tail[0][:150]})" if tail[0] else "")}
+
+
+def keep_log(name, text) -> None:
+    """Ход последней правки аккаунта — рядом со снимками (logs/vk_edit/<имя>_run.txt):
+    по нему видно, что было до сбоя. Перезаписывается следующей правкой."""
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", "replace")
+    if not name or not text:
+        return
+    try:
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        stem = re.sub(r"[^\w\-]+", "_", f"{name}_run")[:80]
+        (LOG_DIR / f"{stem}.txt").write_text(redact.secrets(text)[-200_000:], encoding="utf-8")
+    except Exception:
+        pass
 
 
 runner = Runner()
