@@ -693,6 +693,7 @@ def _personal(monkeypatch, form):
 
 
 def test_personal_sex_already_male_is_not_touched(monkeypatch):
+    monkeypatch.setattr(script, "SAVE_PARTS", (("name", "sex", "bday"),))  # логика одного приёма
     form = {"first": _El("Илья"), "last": _El("Васильев"), "sex": _El("Мужской"),
             "date": [], "save": _El("")}
     monkeypatch.setattr(script, "choose", lambda *a: pytest.fail("пол уже мужской — список не трогаем"))
@@ -1464,6 +1465,7 @@ def test_runner_keeps_script_log(base, tmp_path):
 
 
 def test_personal_glitch_does_not_resend_name(monkeypatch):
+    monkeypatch.setattr(script, "SAVE_PARTS", (("name", "sex", "bday"),))  # логика одного приёма
     form = {"first": _El("Пётр"), "last": _El("Васильев"), "sex": _El("Женский"),
             "date": [], "save": _El("")}
     _personal(monkeypatch, form)
@@ -1597,6 +1599,7 @@ def test_fio_latin_lookalikes_become_russian():
 
 
 def test_personal_form_error_from_vk_blocks_blind_save(monkeypatch):
+    monkeypatch.setattr(script, "SAVE_PARTS", (("name", "sex", "bday"),))  # логика одного приёма
     form = {"first": _El("Пётр"), "last": _El("Васильев"), "sex": _El("Женский"),
             "date": [], "save": _El("")}
     saved = _personal(monkeypatch, form)
@@ -1687,6 +1690,7 @@ def test_choose_waits_for_list_to_draw(monkeypatch):
 
 def test_personal_no_partial_save_when_pick_failed(monkeypatch):
     """Список есть, а выбор не прошёл — имя одно не сохраняем: VK считает смены данных."""
+    monkeypatch.setattr(script, "SAVE_PARTS", (("name", "sex", "bday"),))  # логика одного приёма
     form = {"first": _El("Пётр"), "last": _El("Петров"), "sex": _El("Женский"),
             "date": [], "save": _El("")}
     saved = _personal(monkeypatch, form)
@@ -1795,3 +1799,15 @@ def test_personal_does_not_save_half_filled_form(monkeypatch):
     script._personal_once(None, {"steps": ["sex"], "sex": "m"}, res)
     assert saved == [] and res["failed"]["sex"].startswith(script.NOT_SET)
     assert any("sex = «Женский»" in s for s in said)
+
+
+def test_personal_saved_in_two_parts(monkeypatch):
+    """Пол и дата — одним сохранением, имя — вторым."""
+    parts = []
+    monkeypatch.setattr(script, "_personal_part",
+                        lambda page, task, res, steps: parts.append(list(steps)))
+    script._personal_once(None, {"steps": ["bday", "sex", "name", "city"]}, {})
+    assert parts == [["sex", "bday"], ["name"]]
+    parts.clear()
+    script._personal_once(None, {"steps": ["bday"]}, {})
+    assert parts == [["bday"]]
