@@ -460,3 +460,62 @@ def test_namesakes_in_a_batch_share_one_photo(client, monkeypatch, tmp_path):
     assert sorted(r["queued"]) == sorted(names) and not r["notes"]
     assert {w["photo"] for w in r["what"].values()} == {"Нокс (Альва) — 1. Илья.jpg"}
     assert sorted(r["same_photo"]["Нокс (Альва) — 1. Илья.jpg"]) == sorted(names)
+
+
+def test_agent_replaces_its_own_queued_vk_edit(client, monkeypatch):
+    import vk_edit
+    monkeypatch.setattr(vk_edit.runner, "wake", lambda: None)
+    names = ("5.1.1 Ия Ким", "5.1.2 Яна Ли", "5.1.3 Ада Хо")
+    with db.connect() as c:
+        for n in names:
+            db.upsert_account(c, {"name": n, "vk_login": "l" + n[:5], "vk_password": "p"})
+            db.set_vk_id(c, n, "123456789")
+            db.set_status(c, n, "logged_in")
+    key = _key(client)
+    assert len(_tool(client, key, "vk_profile_edit",
+                     {"items": [{"name": n, "city": "Москва"} for n in names[:2]]})["queued"]) == 2
+    with db.connect() as c:                     # третью правку ставил человек
+        db.vk_edit_add(c, "manual", [(names[2], {"city": "Омск"})], by="555")
+    st = _tool(client, key, "vk_profile_edit_status", {"names": list(names)})
+    assert st["queue_length"] == 3 and st["items"][names[1]]["ahead_in_queue"] == 1
+    # без флага — «уже в очереди»
+    r = _tool(client, key, "vk_profile_edit", {"items": [{"name": names[0], "city": "Сочи"}]})
+    assert "уже в очереди" in r["error"]
+    with db.connect() as c:
+        db.vk_edit_start(c, db.vk_edit_next(c)["id"])      # первая уже идёт
+    r = _tool(client, key, "vk_profile_edit", {"replace_queued": True, "items": [
+        {"name": n, "city": "Сочи"} for n in names]})
+    assert r["queued"] == [names[1]] and r["replaced_old_queued"] == [names[1]]
+    assert "идёт" in r["notes"][names[0]][0] and "не ты" in r["notes"][names[2]][0]
+    with db.connect() as c:
+        latest = db.vk_edit_latest(c)
+        assert latest[names[1]]["params"]["city"] == "Сочи" and latest[names[1]]["status"] == "queued"
+        assert latest[names[2]]["params"]["city"] == "Омск"          # чужую не тронули
+        assert c.execute("SELECT COUNT(*) FROM vk_edits WHERE name=? AND status='cancelled'",
+                         (names[1],)).fetchone()[0] == 1
+
+
+def test_replace_keeps_old_edit_when_new_one_cannot_be_queued(client, monkeypatch):
+    import vk_edit
+    monkeypatch.setattr(vk_edit.runner, "wake", lambda: None)
+    names = ("6.1.1 Ия Ким", "6.1.2 Яна Ли", "6.1.3 Ада Хо")
+    with db.connect() as c:
+        for n in names:
+            db.upsert_account(c, {"name": n, "vk_login": "l" + n[:5], "vk_password": "p"})
+            db.set_vk_id(c, n, "123456789")
+            db.set_status(c, n, "logged_in")
+    key = _key(client)
+    _tool(client, key, "vk_profile_edit", {"items": [{"name": n, "city": "Москва"} for n in names]})
+    with db.connect() as c:
+        db.set_status(c, names[0], "captcha")                        # первый выпал из входа
+        db.vk_edit_add(c, "manual", [(names[2], {"city": "Омск"})], by="555")   # у третьего ещё и чужая
+    r = _tool(client, key, "vk_profile_edit", {"replace_queued": True, "items": [
+        {"name": n, "city": "Сочи"} for n in names]})
+    assert r["queued"] == [names[1]] and r["replaced_old_queued"] == [names[1]]
+    with db.connect() as c:
+        q = {(row["name"], json.loads(row["params"])["city"], row["created_by"]) for row in
+             c.execute("SELECT name, params, created_by FROM vk_edits WHERE status='queued'")}
+    agent = next(by for n, _, by in q if n == names[1])
+    assert (names[0], "Москва", agent) in q                          # не встала новая — осталась старая
+    assert (names[2], "Москва", agent) in q and (names[2], "Омск", "555") in q
+    assert (names[1], "Сочи", agent) in q

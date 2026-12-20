@@ -3394,9 +3394,13 @@ def _vk_folder_photos(items: list[dict], have: set[str]) -> list[tuple[str, byte
     return out
 
 
-def _vk_edit_add(plan: str, blobs: list[tuple[str, bytes]], u: dict, allow=None) -> dict:
+def _vk_edit_add(plan: str, blobs: list[tuple[str, bytes]], u: dict, allow=None,
+                 replace=None) -> dict:
     """allow(аккаунт) -> причина отказа ("" — можно): проверяется под блокировкой
-    записи вместе с постановкой в очередь (агент: только вошедшие и не занятые)."""
+    записи вместе с постановкой в очередь (агент: только вошедшие и не занятые).
+    replace(conn, имена) -> освобождённые имена: снять с очереди прежние правки тех, кто
+    прошёл все проверки, кроме «уже в очереди», — в той же записи; кому новая не
+    встанет, у того прежняя и останется."""
     try:
         items = json.loads(plan)["items"]
         assert isinstance(items, list) and all(isinstance(x, dict) for x in items)
@@ -3423,20 +3427,25 @@ def _vk_edit_add(plan: str, blobs: list[tuple[str, bytes]], u: dict, allow=None)
                             detail=f"Слишком много аккаунтов за раз (больше {VK_EDIT_MAX})")
     skipped, take = [], []
     with db.connect() as conn:
-        if allow is not None:
+        if allow is not None or replace is not None:
             db.lock_writes(conn)            # состояние аккаунтов не сменится до записи очереди
         busy = db.vk_edit_busy(conn)
+        verdict = []                        # (имя, что поменять, причина пропуска | "" | "busy")
         for name, params in rows:
             acc = db.get_account(conn, name)
             why = allow(acc) if allow is not None and acc else ""
             if not acc or (acc.get("status") or "") == "deleted":
-                skipped.append({"name": name, "why": "нет в панели"})
-            elif why:
+                why = "нет в панели"
+            elif not why and not vk_edit.norm_vk_id(acc.get("vk_id") or ""):
+                why = "нет ID ВК — не с чем сверить страницу"
+            verdict.append((name, params, why or ("busy" if name in busy else "")))
+        wait = [n for n, _, w in verdict if w == "busy"]
+        freed = set(replace(conn, wait)) if replace is not None and wait else set()
+        for name, params, why in verdict:
+            if why == "busy" and name not in freed:
+                why = "правка уже в очереди"
+            if why and why != "busy":
                 skipped.append({"name": name, "why": why})
-            elif name in busy:
-                skipped.append({"name": name, "why": "правка уже в очереди"})
-            elif not vk_edit.norm_vk_id(acc.get("vk_id") or ""):
-                skipped.append({"name": name, "why": "нет ID ВК — не с чем сверить страницу"})
             else:
                 take.append((name, params))
         if not take:

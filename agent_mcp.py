@@ -51,7 +51,8 @@ INSTRUCTIONS = (
     "сначала set_proxy). Ошибки — problems и account_info. Исправить: неверный пароль "
     "или логин — replace_credentials, мёртвый прокси — set_proxy, затем retry_login; "
     "капча и 2FA решаются только человеком. Страницу VK (имя, пол, дата, город, фото, "
-    "закрытый профиль) меняет vk_profile_edit, итог — vk_profile_edit_status. "
+    "закрытый профиль) меняет vk_profile_edit, итог и место в очереди — vk_profile_edit_status; "
+    "свою ещё не начатую правку заменить новой — vk_profile_edit с replace_queued: true. "
     "Обзор: итоги проверки аккаунтов — vk_check_results, поиск по папке, сотруднику и "
     "состоянию — find_accounts, что произошло за часы — recent_events, сводка по папкам "
     "и сотрудникам — summary. "
@@ -387,9 +388,32 @@ def t_vk_profile_edit(agent, args):
             refused.setdefault(n, "нечего менять")
     if not plan:
         return {"queued": 0, "refused": refused, "notes": notes}
+    replaced = []
+
+    def replace(conn, names):
+        """Свои ещё не начатые правки этих аккаунтов — снять, новая встанет вместо них.
+        Чужие (человека или другого ключа) и идущие не трогаем. Вернёт освобождённых."""
+        rows = conn.execute(
+            "SELECT name, status, created_by FROM vk_edits WHERE status IN ('queued','running') "
+            f"AND name IN ({','.join('?' * len(names))})", names).fetchall()
+        blocked = set()                     # есть идущая или чужая — свою не снимаем: новая не встала бы
+        for r in rows:
+            if r["status"] == "running":
+                blocked.add(r["name"])
+                notes.setdefault(r["name"], []).append("правка уже идёт — дождись итога")
+            elif r["created_by"] != agent["chat_id"]:
+                blocked.add(r["name"])
+                notes.setdefault(r["name"], []).append(
+                    "в очереди правка, которую ставил не ты, — снимет человек на сайте")
+        free = [n for n in names if n not in blocked]
+        gone = db.vk_edit_cancel(conn, names=free, by=agent["chat_id"],
+                                 message="заменена новой правкой агента") if free else []
+        replaced.extend(dict.fromkeys(gone))
+        return free
     try:
         r = W._vk_edit_add(json.dumps({"items": plan}, ensure_ascii=False), [], agent,
-                           allow=_edit_block)
+                           allow=_edit_block,
+                           replace=replace if args.get("replace_queued") is True else None)
     except Exception as exc:           # отказ по строкам — словами, как на сайте; сбой — классом
         detail = getattr(exc, "detail", None)
         return {"error": "правка не поставлена: " + (_why(detail) if isinstance(detail, str)
@@ -397,7 +421,7 @@ def t_vk_profile_edit(agent, args):
                 "refused": refused, "notes": notes}
     queued = [p["name"] for p in plan if p["name"] not in {s["name"] for s in r["skipped"]}]
     _mark(agent, queued, "поставил правку профиля VK")
-    return {"queued": queued,
+    return {"queued": queued, "replaced_old_queued": sorted(replaced),
             "what": {p["name"]: {k: v for k, v in p.items()
                                  if k not in ("name", "photo_ref", "bday_auto")} for p in plan
                      if p["name"] in queued},
@@ -415,17 +439,22 @@ def t_vk_profile_edit_status(agent, args):
     W = _w()
     with db.connect() as conn:
         latest = db.vk_edit_latest(conn)
+        line = [r["name"] for r in conn.execute(
+            "SELECT name FROM vk_edits WHERE status IN ('queued','running') "
+            "ORDER BY status='running' DESC, id")]
     out = {}
     for n in names:
         v = W._vk_edit_view(latest.get(n))
         if not v:
             out[n] = {"status": "правки не было"}
             continue
-        out[n] = {"status": v["status"], "at": v["at"], "wanted": v["want"],
+        out[n] = {"status": v["status"], "at": _local(v["at"]) if v["at"] else "", "wanted": v["want"],
+                  **({"ahead_in_queue": line.index(n)} if v["status"] == "queued" and n in line else {}),
                   "done": v["done"], "on_vk_review": v["pending"], "already_so": v["same"],
                   "failed": {k: _why(x) for k, x in v["failed"].items()},
                   "message": _why(v["message"]), "warn": _why(v["warn"])}
-    return {"items": out}
+    return {"items": out, "queue_length": len(line),
+            "pace": "правки идут по одной: обычно 4–7 минут на аккаунт вместе с паузой"}
 
 
 # --- что агент меняет ------------------------------------------------------------
@@ -823,11 +852,13 @@ _ITEM = {"type": "object", "properties": {"name": {"type": "string",
                                                     "description": "имя аккаунта как в панели, например «1.1.3 Иван Петров»"}}}
 
 
-def _items_schema(props: dict, required: list[str], what: str) -> dict:
+def _items_schema(props: dict, required: list[str], what: str, extra: dict | None = None) -> dict:
+    """Схема «items: [{name, …}]»; extra — параметры вызова рядом с items."""
     item = {"type": "object", "properties": {**_ITEM["properties"], **props},
             "required": ["name", *required]}
     return {"type": "object", "properties": {
-        "items": {"type": "array", "items": item, "maxItems": MAX_ITEMS, "description": what}},
+        "items": {"type": "array", "items": item, "maxItems": MAX_ITEMS, "description": what},
+        **(extra or {})},
         "required": ["items"]}
 
 
@@ -865,7 +896,11 @@ TOOLS = {
                                        "city": {"type": "string", "description": "город или auto"},
                                        "photo": {"type": "string", "description": "auto — фото из папки"},
                                        "private": {"type": "boolean", "description": "закрыть профиль"}},
-                                      [], "аккаунты и что поменять")),
+                                      [], "аккаунты и что поменять",
+                                      {"replace_queued": {
+                                          "type": "boolean",
+                                          "description": "true — твою ещё не начатую правку этих аккаунтов "
+                                                         "заменить новой (иначе «правка уже в очереди»)"}})),
     "vk_profile_edit_status": (t_vk_profile_edit_status, False,
                                "Итог последней правки страницы VK по аккаунтам: что сделано, что "
                                "на проверке у VK, что не вышло и почему.",

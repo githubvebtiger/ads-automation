@@ -2085,10 +2085,14 @@ def vk_edit_finish(conn, edit_id: int, status: str, result: dict,
 
 
 def vk_edit_cancel(conn, names=None, batch: str | None = None, message: str = "отменено",
-                   now: str | None = None) -> list[str]:
-    """Снимает с очереди ещё не начатые правки: по именам, по отправке или все.
-    Идущую не рвём — она закончится сама. Вернёт имена снятых."""
+                   now: str | None = None, by: str | None = None) -> list[str]:
+    """Снимает с очереди ещё не начатые правки: по именам, по отправке или все;
+    by — только поставленные этим автором. Идущую не рвём — она закончится сама.
+    Вернёт имена снятых."""
     sql, args = "SELECT id, name FROM vk_edits WHERE status='queued'", []
+    if by is not None:
+        sql += " AND created_by=?"
+        args.append(by)
     if names is not None:
         names = list(names)
         if not names:

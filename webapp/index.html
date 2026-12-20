@@ -851,12 +851,26 @@ function stText(label){ return String(label||"").replace(/^[^\p{L}\d]+/u,"").tri
 // Ячейка статуса: цветная точка и текст одной строкой. Давность — у тех, что в работе;
 // «новый профиль» и «вход по кукам» — в подсказке (и значком), без строк под статусом:
 // что надо поправить, показано цветом на самом поле (прокси, папка).
+// У вошедшего аккаунта статус говорит и о правке профиля VK: «Готов», пока правка
+// ещё в очереди или прошла не вся, сбивал с толку. Подробности — строкой под именем.
+// Итог правки — пока он свежее последнего изменения аккаунта: после нового входа или
+// замены старый итог про другую страницу (подробности остаются строкой под именем).
+function vkeStatus(a){ const e=a.vk_edit; if(!e||a.cls!=="ok") return null;
+  if(e.status==="queued") return {t:"Ждёт правки профиля", c:STCOL.waiting};
+  if(e.status==="running") return {t:"Правится профиль", c:STCOL.progress, live:true};
+  const at=Date.parse(e.at||""), up=Date.parse(a.updated_at||"");
+  if(!(at>=up)&&!isNaN(up)) return null;
+  if(e.status==="partial") return {t:"Готов, правка не вся", c:STCOL.waiting};
+  if(e.status==="skipped"||(e.status==="failed"&&e.stage==="preflight")) return {t:"Готов, профиль не изменён", c:STCOL.waiting};
+  if(e.status==="failed") return {t:"Готов, правка не удалась", c:STCOL.waiting};
+  return null; }
 function statusCell(a,b){
-  const c=stStyle(a), t=stText(a.label)||GRP[b]||"";
+  const v=vkeStatus(a);
+  const c=v?v.c:stStyle(a), t=v?v.t:(stText(a.label)||GRP[b]||""), live=v?!!v.live:b==="progress";
   const g=b==="progress"&&a.updated_at?agoHtml(a.updated_at,"bare"):"";
   const tips=[a.new_profile?"новый профиль — создастся в антике при выдаче":"",
     a.has_cookies?"загружены куки — профиль откроется уже вошедшим, без пароля":""].filter(Boolean).join(" · ");
-  return '<div class="st"'+(tips?' title="'+esc(tips)+'"':'')+'><i class="d'+(b==="progress"?" live":"")+'" style="background:'+c.dot+'"></i>'+
+  return '<div class="st"'+(tips?' title="'+esc(tips)+'"':'')+'><i class="d'+(live?" live":"")+'" style="background:'+c.dot+'"></i>'+
     '<span>'+esc(t.charAt(0).toUpperCase()+t.slice(1))+(g?' <span class="mu">· '+g+'</span>':'')+
     (a.has_cookies?' <span class="ckm">'+ic("cookie")+'</span>':'')+'</span></div>';
 }
