@@ -1554,11 +1554,35 @@ def test_choose_closes_glitch_window(monkeypatch):
     monkeypatch.setattr(script, "is_locked", lambda el: False)
     monkeypatch.setattr(script, "glitch_open", lambda page: True)
     monkeypatch.setattr(script, "close_glitch", lambda page: closed.append(1) or True)
+    monkeypatch.setattr(script, "pause", lambda *a: None)
+    monkeypatch.setattr(script, "say", lambda *a: None)
 
     class El:
         def click(self, **k):
             raise RuntimeError("element intercepts pointer events")
-    assert script.choose(None, El(), lambda t: True, "день") == script.GLITCH_TEXT and closed
+    # окно закрыли и попробовали ещё раз — снова окно: так и говорим
+    assert script.choose(None, El(), lambda t: True, "день") == script.GLITCH_TEXT and len(closed) >= 2
+
+
+def test_choose_tries_again_when_pick_did_not_take(monkeypatch):
+    """Пункт нажали, а VK не выбрал — ещё одна попытка, и со второй выбралось."""
+    monkeypatch.setattr(script, "pause", lambda *a: None)
+    monkeypatch.setattr(script, "say", lambda *a: None)
+    monkeypatch.setattr(script, "value_of", lambda el: el.value)
+    monkeypatch.setattr(script, "glitch_open", lambda page: False)
+    c = _Combo("Женский", takes=False)
+    page = _ComboPage(c, ["Женский", "Мужской"])
+    calls = []
+    real = script._choose_once
+
+    def once(p, el, ok, what=""):
+        calls.append(1)
+        if len(calls) == 2:
+            el.takes = True
+        return real(p, el, ok, what)
+    monkeypatch.setattr(script, "_choose_once", once)
+    assert script.choose(page, c, lambda t: script.norm(t) == "мужской", "Пол") == ""
+    assert c.value == "Мужской" and len(calls) == 2
 
 
 def test_personal_glitch_while_choosing_reloads_and_retries(monkeypatch):
@@ -1942,3 +1966,59 @@ def test_personal_glitch_resaves_on_same_page(monkeypatch):
     script._personal_once(None, {"steps": ["sex"], "sex": "m"}, res)
     assert not answers and res["done"] == ["sex"] and not res["failed"]
     assert len(loads) == 2              # форма и перепроверка — без лишней перезагрузки
+
+
+def test_close_promo_window(monkeypatch):
+    """«Красивый адрес для вашей страницы» — закрываем крестиком, а нет крестика — Escape."""
+    monkeypatch.setattr(script, "pause", lambda *a: None)
+    monkeypatch.setattr(script, "say", lambda *a: None)
+
+    class P:
+        def __init__(self, title, has_x):
+            self.title, self.has_x, self.clicks, self.keys = title, has_x, [], []
+            self.keyboard = self
+
+        def press(self, k):
+            self.keys.append(k)
+
+        def evaluate(self, js, arg=None):
+            assert js is script.FIND_PROMO and arg == list(script.PROMO_TITLES)
+            return self.title
+
+        def locator(self, sel):
+            page = self
+
+            class L:
+                first = None
+
+                def count(self):
+                    return int(page.has_x)
+
+                def click(self, timeout=0):
+                    page.clicks.append(sel)
+            L.first = L()
+            return L()
+    p = P("", True)
+    script.close_promo(p)
+    assert not p.clicks and not p.keys
+    p = P("Красивый адрес для вашей страницы", True)
+    script.close_promo(p)
+    assert p.clicks == ["[data-vke-promo-x]"] and not p.keys
+    p = P("Красивый адрес для вашей страницы", False)
+    script.close_promo(p)
+    assert p.keys == ["Escape"] and not p.clicks
+
+
+def test_personal_name_typed_after_lists(monkeypatch):
+    """Сначала пол и дата, имя — последним (с новым именем VK ругался на старый пол)."""
+    monkeypatch.setattr(script, "SAVE_PARTS", (("name", "sex", "bday"),))
+    form = {"first": _El("Rachel"), "last": _El("Cook"), "sex": _El("Женский"),
+            "date": [], "save": _El("")}
+    _personal(monkeypatch, form)
+    order = []
+    monkeypatch.setattr(script, "type_into", lambda page, el, text: order.append("type") or setattr(el, "value", text))
+    monkeypatch.setattr(script, "choose", lambda page, el, ok, what="": order.append("pick") or
+                        setattr(el, "value", "Мужской") or "")
+    script._personal_once(None, {"steps": ["name", "sex"], "first": "Илья", "last": "Борисович",
+                                 "sex": "m"}, {"done": [], "pending": [], "failed": {}, "same": []})
+    assert order[:3] == ["pick", "type", "type"]

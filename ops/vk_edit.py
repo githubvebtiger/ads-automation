@@ -285,6 +285,7 @@ def watch(page, before: str = "") -> None:
     before — текст окон до действия: старое предупреждение не считаем новым."""
     if vk_login._has_captcha(page):
         raise Halt("VK показал капчу")
+    close_promo(page)
     text = notices(page)
     if any(m in text and m not in before for m in TOO_OFTEN):
         raise Halt("VK пишет «слишком часто» — правки придержаны")
@@ -317,6 +318,42 @@ FIND_COOKIE_OK = r"""() => {
       /^\s*(accept|принять|ок|ok|понятно|хорошо)\s*$/i.test(b.innerText || ''));
     if (btn) { btn.setAttribute('data-vke-cookie', '1'); return true; } }
   return false; }"""
+
+
+# Рекламные окна VK поверх страницы, которые просто закрываем: «Красивый адрес для вашей
+# страницы» (vk.ru/edit, 2026-12). Только по заголовку — окна подтверждения не трогаем
+PROMO_TITLES = ("Красивый адрес для вашей страницы",)
+FIND_PROMO = r"""(titles) => {
+  const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const own = e => [...e.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join(' ').trim();
+  const head = [...document.querySelectorAll('body *')].find(e => vis(e) && titles.includes(own(e)));
+  if (!head) return '';
+  document.querySelectorAll('[data-vke-promo-x]').forEach(e => e.removeAttribute('data-vke-promo-x'));
+  const box = head.closest('.popup_box_container, [role=dialog], .box_layout') || head.parentElement;
+  const wrap = (box && box.parentElement) || document;
+  const x = [...wrap.querySelectorAll('.box_x_button, .popup_box_close, [aria-label="Закрыть"], [aria-label="Close"]')]
+    .find(vis);
+  if (x) x.setAttribute('data-vke-promo-x', '1');
+  return own(head); }"""
+
+
+def close_promo(page) -> None:
+    try:
+        title = page.evaluate(FIND_PROMO, list(PROMO_TITLES))
+    except Exception:
+        return
+    if not title:
+        return
+    try:
+        x = page.locator("[data-vke-promo-x]")
+        if x.count():
+            x.first.click(timeout=3000)
+        else:
+            page.keyboard.press("Escape")
+        say(f"окно VK «{title}» — закрыл")
+        pause(page, 500, 900)
+    except Exception:
+        pass
 
 
 def accept_cookies(page) -> None:
@@ -464,6 +501,19 @@ def is_locked(el) -> bool:
 
 
 def choose(page, el, ok, what: str = "") -> str:
+    """_choose_once, а не выбралось — ещё раз (окно сбоя закрыв): список VK бывает
+    закрыт окном или не успевает (пол, 2026-12)."""
+    why = _choose_once(page, el, ok, what)
+    if why.startswith("VK не принял выбор") or why == GLITCH_TEXT:
+        if glitch_open(page):
+            close_glitch(page)
+        pause(page, 1500, 2500)
+        say(f"список «{what}»: выбираю ещё раз")
+        why = _choose_once(page, el, ok, what)
+    return why
+
+
+def _choose_once(page, el, ok, what: str = "") -> str:
     """Выбрать пункт выпадающего списка VK (combobox → option) по условию ok(текст).
     '' — выбрали и VK показал выбранное, иначе почему нет — словами для админа."""
     label = f"«{what}»" if what else "со значениями"
@@ -899,8 +949,9 @@ def current_lang(page):
 
 # Интерфейс на русском — по самой странице: window.vk.lang бывает старым, когда страница
 # уже переведена (2.1.2, 2026-12: лента на русском, а код языка всё ещё 3)
+# Только по левому меню: <html lang> у vk.ru бывает «ru» и на чужом языке (4.1.1, 2026-12:
+# код 73, страница на португальском — скрипт решил, что на русском)
 UI_RU_JS = r"""() => { /* vke-ui-ru */
-  if ((document.documentElement.lang || '').toLowerCase().startsWith('ru')) return true;
   const menu = [...document.querySelectorAll('#side_bar, nav')].map(e => e.innerText || '').join('\n');
   const words = ['Моя страница', 'Новости', 'Мессенджер', 'Друзья', 'Сообщества', 'Фотографии',
                  'Музыка', 'Видео', 'Игры', 'Закладки'];
@@ -1350,15 +1401,6 @@ def _personal_try(page, task: dict, res: dict, steps: list, tries: int):
     # дату выбрали наугад: если на странице уже полная дата этого года — оставляем её
     checks = personal_checks(task, f, bool(task.get("bday_keep_year"))) if "bday" in steps else ()
     miss, changed = {}, []
-    if "name" in steps:
-        # оба поля — до первого ввода: иначе осталась бы новая фамилия со старым именем
-        if not (f["first"].count() and f["last"].count()):
-            miss["name"] = "поле имени не найдено"
-        else:
-            for key in ("first", "last"):
-                if norm(value_of(f[key].first)) != norm(task[key]):
-                    type_into(page, f[key].first, task[key])
-                    changed.append("name")
     if "sex" in steps:
         if not f["sex"].count():
             miss["sex"] = "список «Пол» не найден"
@@ -1380,6 +1422,18 @@ def _personal_try(page, task: dict, res: dict, steps: list, tries: int):
                     miss["bday"] = why
                     break
                 changed.append("bday")
+    # имя — последним: VK проверяет форму на каждое изменение, и с новым именем при
+    # старом (женском) поле и девичьей фамилии отвечал ошибкой — окно «Что-то пошло не
+    # так» закрывало список пола, и пол не выбирался (4.1.5, 2026-12)
+    if "name" in steps:
+        # оба поля — до первого ввода: иначе осталась бы новая фамилия со старым именем
+        if not (f["first"].count() and f["last"].count()):
+            miss["name"] = "поле имени не найдено"
+        else:
+            for key in ("first", "last"):
+                if norm(value_of(f[key].first)) != norm(task[key]):
+                    type_into(page, f[key].first, task[key])
+                    changed.append("name")
     # окно сбоя всплыло, пока выбирали, — сохранять нечего: перезагрузка и заново
     if GLITCH_TEXT in miss.values() or (changed and glitch_open(page)):
         close_glitch(page)
