@@ -142,6 +142,7 @@ GLITCH_TEXT = "VK ответил «Что-то пошло не так»"
 SAVE_OFF = "VK не дал сохранить — кнопка «Сохранить» неактивна"
 # после сбоя сохранения «Моих данных» — перезагрузить страницу и сохранить ещё раз, раз
 SAVE_RETRIES = 2
+NOT_SET = "на форме не выставилось то, что просили — не сохраняли"
 AGAIN_TEXT = ", и после перезагрузки страницы"
 # где VK пишет о запретах: окна, всплывашки, предупреждения — не текст постов на стене
 NOTICES = ("[role=alert], [role=alertdialog], [role=dialog], [role=status], "
@@ -361,10 +362,13 @@ def body_lines(page):
 
 
 def type_into(page, el, text: str) -> None:
+    """Набрать поверх выделенного, как человек, — без стирания: VK проверяет поле на
+    каждое изменение, и на пустое имя отвечал «Все поля должны быть заполнены…» и
+    окном «Что-то пошло не так» ещё до «Сохранить» (2026-12)."""
     el.click()
     pause(page, 300, 700)
     el.press("Control+A")
-    el.press("Delete")
+    pause(page, 150, 350)
     el.type(text, delay=random.randint(70, 140))
     pause(page, 400, 900)
 
@@ -1125,7 +1129,7 @@ def _personal_part(page, task: dict, res: dict, steps: list) -> None:
     """Один приём: форма заново, выставили эти поля, «Сохранить», проверка."""
     tries, changed = 0, set()
     while True:
-        got = _personal_try(page, task, res, steps, tries)
+        got = _personal_try_logged(page, task, res, steps, tries)
         if not got:
             return
         outcome, now, checks, sent = got
@@ -1143,7 +1147,7 @@ def _personal_part(page, task: dict, res: dict, steps: list) -> None:
         changed |= now                    # поля, которые меняли хоть в одной попытке
         why = outcome[6:] if outcome.startswith("error:") else ""
         # повтор — только с запасом: после «Моих данных» ещё город, фото и закрытость
-        if why in (GLITCH_TEXT, SAVE_OFF) and tries < SAVE_RETRIES and \
+        if why in (GLITCH_TEXT, SAVE_OFF, NOT_SET) and tries < SAVE_RETRIES and \
                 time.monotonic() < task.get("deadline_at", float("inf")) - 240:
             # как сделал бы человек: окно закрыли, страницу перезагрузили, сохранили ещё раз
             tries += 1
@@ -1165,6 +1169,54 @@ def _personal_part(page, task: dict, res: dict, steps: list) -> None:
             res["failed"][s] = why + (AGAIN_TEXT if tries else "")
         return
     _personal_verify(page, task, res, steps, outcome, changed, checks)
+
+
+def _personal_try_logged(page, task: dict, res: dict, steps: list, tries: int):
+    """_personal_try, а ответы VK на проверку полей (accountPersonal.validate…) — в журнал,
+    если VK в них отказал: «Что-то пошло не так» всплывает и до «Сохранить», сразу после
+    выбора в списке (2026-12) — значит, ругается сама проверка."""
+    got_resp = []
+
+    def on_response(r):
+        try:
+            if r.request.method == "POST" and "validateprofileinfo" in (
+                    str(r.url) + (r.request.post_data or "")).lower():
+                got_resp.append(r)
+        except Exception:
+            pass
+    try:
+        page.on("response", on_response)
+    except Exception:
+        pass
+    try:
+        return _personal_try(page, task, res, steps, tries)
+    finally:
+        try:
+            page.remove_listener("response", on_response)
+        except Exception:
+            pass
+        log_checks(got_resp)
+
+
+def log_checks(resps: list) -> None:
+    """В журнал — проверки полей, где VK ответил не «success» (без токенов)."""
+    bad = 0
+    for r in resps[:12]:
+        try:
+            text = r.text() or ""
+        except Exception:
+            continue
+        if '"success":true' in text.replace(" ", ""):
+            continue
+        bad += 1
+        try:
+            sent = r.request.post_data or ""
+        except Exception:
+            sent = ""
+        say(f"проверка полей VK: ответ {r.status}: " + _SECRET_KV.sub(r"\1\2\3***", text)[:600])
+        say("  ушло: " + _SECRET_KV.sub(r"\1\2\3***", sent)[:400])
+    if resps and not bad:
+        say(f"проверка полей VK: {len(resps)} раз, всё «success»")
 
 
 def _personal_try(page, task: dict, res: dict, steps: list, tries: int):
@@ -1267,8 +1319,30 @@ def _personal_try(page, task: dict, res: dict, steps: list, tries: int):
     if bad:
         diag(page, task, "personal_invalid")
         return f"invalid:{step}:{bad}", set(changed), checks, False
+    # перед «Сохранить» — всё ли на форме так, как просили: сохранять недозаполненное
+    # нельзя (VK отвечает «Что-то пошло не так», а смена данных у него на счету)
+    off = [s for s in steps if not personal_matches(task, f, s)]
+    if off:
+        say("перед «Сохранить» на форме не то: " + ", ".join(
+            f"{s} = «{form_value(f, s)}»" for s in off) + " — не сохраняю")
+        diag(page, task, "personal_unset")
+        return "error:" + NOT_SET, set(changed), checks, False
     res.setdefault("_pressed", set()).update(s for s in steps if s in changed)
     return press_save(page, f["save"].first, grey_ok=True), set(changed), checks, True
+
+
+def form_value(f: dict, s: str) -> str:
+    """Что сейчас на форме по шагу — для журнала."""
+    try:
+        if s == "name":
+            return f"{value_of(f['first'].first)} {value_of(f['last'].first)}"
+        if s == "sex":
+            return value_of(f["sex"].first)
+        if s == "bday":
+            return " ".join(value_of(el) for el in f["date"])
+    except Exception:
+        pass
+    return "?"
 
 
 def settle(page) -> None:

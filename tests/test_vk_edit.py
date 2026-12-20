@@ -822,8 +822,8 @@ def test_random_bday_keeps_date_of_same_year(monkeypatch):
     monkeypatch.setattr(script, "choose", lambda page, el, ok, what="": picked.append(1) or "")
     res = {"done": [], "pending": [], "failed": {}, "same": []}
     script.edit_personal(None, task, res)
-    # поддельный список значение не меняет — после проверки будет и второй заход
-    assert picked and saved
+    # поддельный список значение не меняет — недозаполненную форму не сохраняем
+    assert picked and not saved and "bday" in res["failed"]
     # без флага дата 1993 года, но другая — меняем
     form["date"][2].value = "1993"
     res = {"done": [], "pending": [], "failed": {}, "same": []}
@@ -1757,3 +1757,41 @@ def test_press_save_waits_for_button_to_light_up(monkeypatch):
     seen.clear()
     monkeypatch.setattr(script, "enabled", lambda b: False)
     assert script.press_save(_SavePage(), _Btn(_SavePage())) == "error:" + script.SAVE_OFF
+
+
+def test_log_checks_writes_only_vk_refusals(monkeypatch):
+    said = []
+    monkeypatch.setattr(script, "say", lambda *a: said.append(" ".join(map(str, a))))
+
+    class Req:
+        post_data = "first_name=x&birthday=1.4.1999&access_token=vk1.a.SECRETX"
+
+    class R:
+        request, status = Req(), 200
+
+        def __init__(self, text):
+            self.t = text
+
+        def text(self):
+            return self.t
+    script.log_checks([R('{"response":{"success":true}}'),
+                       R('{"error":{"error_code":15,"error_msg":"Access denied"}}')])
+    text = "\n".join(said)
+    assert "error_code" in text and "SECRET" not in text and text.count("проверка полей VK") == 1
+    said.clear()
+    script.log_checks([R('{"response":{"success": true}}')])
+    assert said == ["проверка полей VK: 1 раз, всё «success»"]
+
+
+def test_personal_does_not_save_half_filled_form(monkeypatch):
+    """Выбор «прошёл», а на форме не то — «Сохранить» не жмём, пишем, что на форме."""
+    form = {"first": _El("Илья"), "last": _El("Васильев"), "sex": _El("Женский"),
+            "date": [], "save": _El("")}
+    saved = _personal(monkeypatch, form)
+    said = []
+    monkeypatch.setattr(script, "say", lambda *a: said.append(" ".join(map(str, a))))
+    monkeypatch.setattr(script, "choose", lambda *a, **k: "")      # «выбрал», а не поменялось
+    res = {"done": [], "pending": [], "failed": {}, "same": []}
+    script._personal_once(None, {"steps": ["sex"], "sex": "m"}, res)
+    assert saved == [] and res["failed"]["sex"].startswith(script.NOT_SET)
+    assert any("sex = «Женский»" in s for s in said)
