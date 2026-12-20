@@ -29,7 +29,6 @@
 лягут в logs/vk_edit/ — по ним шаг и чинят.
 """
 
-import datetime
 import json
 import random
 import re
@@ -1147,23 +1146,15 @@ def open_personal(page) -> None:
     watch(page)
 
 
-# Случайную дату (её не задавали) не ставим поверх уже нормальной: полная дата, по которой
-# человеку от 18 до 60 лет (пользователь, 2026-12: повторный запуск менял хорошую дату)
-KEEP_AGE = (18, 60)
-
-
 def personal_checks(task: dict, f: dict, keep_year: bool):
-    """Проверки трёх списков даты. Случайную дату (keep_year) не трогаем, если на странице
-    уже полная дата того же года или любая нормальная (возраст KEEP_AGE)."""
+    """Проверки трёх списков даты. Случайную дату (keep_year) не трогаем, только если на
+    странице уже полная дата того же года (1993). Любой другой год — меняем: возраст
+    «18–60» пропускал 2003 год, а это неправильная дата (пользователь, 2026-12)."""
     checks = bday_checks(task["bday"])
     if keep_year and len(f["date"]) == 3:
         d0, m0, y0 = (norm(value_of(el)) for el in f["date"])
-        full = re.fullmatch(r"\d{1,2}", d0) and any(re.search(p, m0) for p in MONTHS) \
-            and re.fullmatch(r"\d{4}", y0)
-        if full:
-            age = datetime.date.today().year - int(y0)
-            if checks[2](y0) or KEEP_AGE[0] <= age <= KEEP_AGE[1]:
-                return ((lambda t: True), (lambda t: True), (lambda t, y=y0: norm(t) == y))
+        if checks[2](y0) and re.fullmatch(r"\d{1,2}", d0) and any(re.search(p, m0) for p in MONTHS):
+            return ((lambda t: True), (lambda t: True), checks[2])
     return checks
 
 
