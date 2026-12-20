@@ -215,3 +215,64 @@ def test_days_picks_accounts_issued_by_requests():
     assert [p["id"] for p in got] == ["A"] and missing == []
     got, _, _ = cv.pick_issued([_p("A", "1.1.7 Юля (2)", "Наша"), _p("C", "1.1.8 Яна", "Наша")], [w])
     assert [p["id"] for p in got] == ["A"]
+
+
+def test_parallel_run_checks_each_profile_once_and_at_the_same_time(tmp_path):
+    import threading
+    import time as _t
+    now, peak, seen, lock = [0], [0], [], threading.Lock()
+
+    def one(p):
+        with lock:
+            now[0] += 1
+            peak[0] = max(peak[0], now[0])
+            seen.append(p["id"])
+        _t.sleep(0.05)
+        with lock:
+            now[0] -= 1
+        return cv.ALIVE, ""
+    res, out = {}, tmp_path / "c.csv"
+    cv.run([_p(str(i), f"1.{i} А", "F") for i in range(7)], res, out, one, lambda s: None, parallel=5)
+    assert sorted(seen) == [str(i) for i in range(7)] and len(res[cv.ALIVE]) == 7
+    assert 1 < peak[0] <= cv.MAX_PARALLEL                    # одновременно, но не больше потолка
+    assert len(cv.checked_before(out, datetime.now() - timedelta(hours=1))) == 7
+
+
+def test_parallel_run_stops_when_antik_hangs(tmp_path):
+    tried = []
+
+    def down(p):
+        tried.append(p["id"])
+        raise undetectable.UndetectableTransportError("нет")
+    cv.run([_p(str(i), str(i), "F") for i in range(30)], {}, tmp_path / "c.csv", down,
+           lambda s: None, parallel=3)
+    assert cv.MAX_ANTIK_FAILS <= len(tried) < cv.MAX_ANTIK_FAILS + cv.MAX_PARALLEL
+
+
+def test_check_closes_profile_from_a_worker_thread(monkeypatch):
+    """В потоке нельзя трогать сигналы: раньше это роняло закрытие профиля."""
+    import threading
+    calls = []
+
+    def get(path, **kw):
+        calls.append(path)
+        if path == "/list":
+            return {"data": {"P": {"name": "1.1 Иван", "status": "Available"}}}
+        if "start" in path:
+            raise undetectable.UndetectableTransportError("нет", not_sent=False)
+        return {"data": {}}
+    monkeypatch.setattr(undetectable, "_get", get)
+    monkeypatch.setattr(undetectable, "stop_profile_verified", lambda pid: True)
+    monkeypatch.setattr(undetectable, "unlock_profile", lambda pid: None)
+    monkeypatch.setattr(cv, "LATE_START", 0)
+    box = []
+
+    def go():
+        try:
+            cv.check(_p("P", "1.1 Иван", "F"))
+        except Exception as exc:
+            box.append(exc)
+    t = threading.Thread(target=go)
+    t.start()
+    t.join(10)
+    assert box and isinstance(box[0], undetectable.UndetectableTransportError)

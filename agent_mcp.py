@@ -1,0 +1,563 @@
+"""Подключение ИИ-агента (Grok и другие) к панели по MCP: адрес /mcp на сайте.
+
+Агент работает как выдающий: видит заявки, которые ждут выдачи, заполняет их
+(логин:пароль), правит прокси и ID VK, повторяет вход и меняет данные упавшим
+аккаунтам. Удалять и отменять он не может — этого здесь просто нет. Каждое его
+действие пишется в журнал аккаунта с пометкой «агент».
+
+Вход — ключом из «Доступов» (выпускает админ, ключ виден один раз, отзывается там же):
+заголовок «Authorization: Bearer ak_…» или «X-API-Key: ak_…». В адресе ключ не
+принимаем: адреса пишутся в логи. Сняли доступ админу, выпустившему ключ, — ключ
+перестаёт работать.
+
+Протокол — MCP «Streamable HTTP» без потока событий: POST с JSON-RPC, ответ JSON.
+Действия вызывают те же функции, что и кнопки сайта, со всеми их проверками.
+Пароли, логины и прокси агент отправляет, но обратно не получает: в ответах их нет.
+"""
+
+import json
+import re
+import sys
+
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse, Response
+from starlette.concurrency import run_in_threadpool
+
+import bot
+import db
+
+router = APIRouter()
+
+PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
+MAX_ITEMS = 80                  # строк за один вызов: больше — только человек на сайте
+LOG_LINES = 8                   # событий журнала в ответе про ошибки
+
+# На кого оформлять заявки агента, если сотрудник не назван (настройка agent_employee)
+DEFAULT_EMPLOYEE = "Рикардо"
+
+INSTRUCTIONS = (
+    "Панель замен аккаунтов VK. Ты работаешь как выдающий. Новую заявку — create_request "
+    "(имена, причина; сотрудник по умолчанию — из настройки, иначе employees). "
+    "Заявки, ждущие выдачи, — "
+    "waiting_requests; выдать — fulfill_requests (логин:пароль; прокси, если нужен, "
+    "сначала set_proxy). Ошибки — problems и account_info. Исправить: неверный пароль "
+    "или логин — replace_credentials, мёртвый прокси — set_proxy, затем retry_login; "
+    "капча и 2FA решаются только человеком. За один вызов — не больше 80 аккаунтов. "
+    "Удалять и отменять заявки нельзя: попроси человека.")
+
+
+def _w():
+    """Модуль сайта: его функции и проверки (импорт здесь — webapp подключает нас сам)."""
+    return sys.modules.get("webapp") or __import__("webapp")
+
+
+# --- вход ---------------------------------------------------------------------
+
+_BEARER = re.compile(r"^\s*bearer\s+(\S+)\s*$", re.I)
+
+
+def _key_from(request: Request) -> str:
+    m = _BEARER.match(request.headers.get("authorization") or "")
+    return (m.group(1) if m else "") or (request.headers.get("x-api-key") or "").strip()
+
+
+def _agent(request: Request) -> dict | None:
+    key = _key_from(request)
+    if not key:
+        return None
+    with db.connect() as conn:
+        row = db.agent_key_check(conn, key)
+        by = str((row or {}).get("created_by") or "")
+        uname = conn.execute("SELECT username FROM contacts WHERE chat_id=?", (by,)).fetchone()
+    # ключ живёт, пока у выпустившего есть права админа
+    if not row or not by or bot._role(by, uname[0] if uname else None) != "admin":
+        return None
+    return {"chat_id": f"agent:{row['id']}", "username": "", "role": row["role"],
+            "name": f"агент «{row['label']}»", "label": row["label"]}
+
+
+# --- что агент видит -------------------------------------------------------------
+
+# Текст ошибки может нести адрес прокси с логином и паролем (антик, браузер): прячем
+_SECRETS = (re.compile(r"\S+://[^\s/@]+@\S+"),                       # схема://логин:пароль@хост
+            re.compile(r"[^\s:/@]+:[^\s:/@]+@[\w.-]+(:\d+)?"),         # логин:пароль@хост:порт
+            re.compile(r"[\w.-]+:\d{2,5}:[^\s:]+:[^\s:]+"))             # хост:порт:логин:пароль
+
+
+def _scrub(text) -> str:
+    s = str(text or "")
+    for rx in _SECRETS:
+        s = rx.sub("[скрыто]", s)
+    return s
+
+
+def _status(st) -> str:
+    """Код статуса без текста исключения: «error: Класс: сообщение» → «error: Класс»."""
+    st = str(st or "")
+    if st.startswith("error"):
+        return ":".join(st.split(":")[:2]).strip()
+    return st
+
+
+def _plain(a: dict, names: dict, req: dict) -> dict:
+    """Аккаунт для агента: статус, заявка, папка — без логина, пароля и прокси."""
+    v = _w()._acc_view(a, names, req, with_creds=False, with_proxy=False)
+    keep = ("name", "label", "cls", "requested_by", "requested_at", "reason_label", "folder",
+            "new_profile", "has_proxy", "updated_at")
+    out = {k: v.get(k) for k in keep}
+    out["status"] = _status(v.get("status"))
+    out["has_credentials"] = bool((a.get("vk_login") or "").strip())
+    out["has_vk_id"] = bool((a.get("vk_id") or "").strip())
+    out["in_work"] = bool((a.get("action") or "").strip())
+    return out
+
+
+def _log(conn, name: str, n: int = LOG_LINES) -> list[str]:
+    lines = []
+    for it in db.account_log(conn, name, n):
+        d = it.get("detail") or ""
+        if it.get("kind") == "status":
+            d = bot.status_label(d) + (f" ({_status(d)})" if d.startswith("error") else "")
+        lines.append(f"{(it.get('ts') or '')[:16].replace('T', ' ')} {it.get('kind')}: {_scrub(d)[:300]}")
+    return lines
+
+
+def t_waiting_requests(agent, args):
+    with db.connect() as conn:
+        accs = [a for a in db.list_accounts(conn) if (a.get("request") or "") == "requested"]
+        names, req = db.list_names(conn), db.latest_requests(conn)
+        items = [_plain(a, names, req) for a in accs]
+    items.sort(key=lambda x: (x.get("requested_at") or "", x["name"] or ""))
+    return {"count": len(items), "items": items}
+
+
+def t_problems(agent, args):
+    limit = max(1, min(int(args.get("limit") or 50), 200))
+    with db.connect() as conn:
+        accs = [a for a in db.list_accounts(conn) if bot._status_class(a.get("status")) == "problem"]
+        accs.sort(key=lambda a: a.get("updated_at") or "", reverse=True)
+        names, req = db.list_names(conn), db.latest_requests(conn)
+        items = []
+        for a in accs[:limit]:
+            it = _plain(a, names, req)
+            it["log"] = _log(conn, a["name"], 3)
+            items.append(it)
+    return {"count": len(accs), "items": items}
+
+
+def t_account_info(agent, args):
+    name = str(args.get("name") or "").strip()
+    with db.connect() as conn:
+        a = db.get_account(conn, name)
+        if not a:
+            return {"error": f"аккаунта «{name}» в панели нет"}
+        out = _plain(a, db.list_names(conn), db.latest_requests(conn))
+        out["log"] = _log(conn, name, 30)
+    return out
+
+
+def _people(conn) -> list[dict]:
+    """Сотрудники и все, на кого есть заявки: {chat, name, nick, usernames}."""
+    W = _w()
+    names = db.list_names(conn)
+    seen = {it["chat"]: it["name"] for it in W._roster_items(conn)}
+    for (c,) in conn.execute("SELECT DISTINCT requested_chat FROM accounts "
+                             "WHERE COALESCE(requested_chat, '') != ''"):
+        seen.setdefault(str(c), names.get(str(c)) or ("id " + str(c)))
+    # один человек мог попасть дважды (роль на @ник без контакта и заявки на chat_id):
+    # склеиваем по имени, оставляя числовой chat — на нём его заявки
+    by_name: dict = {}
+    for c, n in sorted(seen.items(), key=lambda x: x[0].startswith("@")):
+        by_name.setdefault(n.casefold(), (c, n))
+    return [{"chat": c, "name": n, "nick": W._nick_of(conn, c) or "",
+             "usernames": db.usernames_for_chat_id(conn, c)} for c, n in by_name.values()]
+
+
+def _find_employee(conn, who: str) -> tuple[dict | None, list[str]]:
+    """Сотрудник по имени, @нику или нику в антике. (сотрудник, []) — нашёлся один;
+    (None, варианты) — несколько или ни одного."""
+    q = " ".join(str(who or "").lstrip("@").split()).casefold()
+    if not q:
+        return None, []
+    ppl = _people(conn)
+
+    def exact(p):
+        return q in {p["name"].casefold(), p["nick"].casefold(), p["chat"].lstrip("@").casefold()} | \
+            {u.casefold().lstrip("@") for u in p["usernames"]}
+
+    def loose(p):
+        return q in p["name"].casefold().split() or q in p["nick"].casefold().split() or \
+            any(q in u.casefold() for u in p["usernames"])
+    for rule in (exact, loose):
+        hit = [p for p in ppl if rule(p)]
+        if len(hit) == 1:
+            return hit[0], []
+        if hit:
+            return None, [p["name"] for p in hit]
+    return None, []
+
+
+def t_employees(agent, args):
+    with db.connect() as conn:
+        ppl = _people(conn)
+        default = db.get_setting(conn, "agent_employee", DEFAULT_EMPLOYEE) or ""
+    return {"default_for_requests": default,
+            "items": sorted(({"name": p["name"], "nick": p["nick"],
+                              "username": ("@" + p["usernames"][0]) if p["usernames"] else ""}
+                             for p in ppl), key=lambda x: x["name"].casefold())}
+
+
+_REASONS = {"ban_hook": "ban_hook", "бан": "ban_hook", "бан за хук": "ban_hook",
+            "suspicious": "suspicious", "подозрительный": "suspicious", "подозрение": "suspicious"}
+
+
+def t_create_request(agent, args):
+    raw = args.get("accounts") or []
+    if isinstance(raw, str):
+        raw = [x for x in raw.split("\n")]
+    lines = []
+    for x in raw:
+        if isinstance(x, dict):
+            line = " ".join(str(x.get(k) or "").strip() for k in ("name", "proxy")).strip()
+        else:
+            line = str(x).strip()
+        if line:
+            lines.append(line)
+    if (bad := _too_many(len(lines))):
+        return bad
+    why = " ".join(str(args.get("reason") or "").split())
+    if not why:
+        return {"error": "нужна причина замены: бан за хук, подозрительный или своя"}
+    reason = _REASONS.get(why.casefold()) or ("other:" + why)
+    with db.connect() as conn:
+        who = str(args.get("employee") or "").strip() or \
+            (db.get_setting(conn, "agent_employee", DEFAULT_EMPLOYEE) or "")
+        emp, options = _find_employee(conn, who)
+    if not emp:
+        return {"error": (f"сотрудник «{who}» не однозначен: " + ", ".join(options[:10])) if options
+                else f"сотрудника «{who}» не нашёл — посмотри employees и уточни у человека"}
+    W = _w()
+    asked = [W._split_name_proxy(ln)[0] for ln in lines]
+    # открытую заявку и аккаунт в работе не трогаем: повторная заявка сбросила бы
+    # и черновик выдачи, и начатую ботом замену
+    with db.connect() as conn:
+        def busy(n):
+            a = db.get_account(conn, n) or {}
+            return (a.get("request") or "") == "requested" or bool((a.get("action") or "").strip())
+        skip = {n for n in asked if busy(n)}
+    lines = [ln for ln, n in zip(lines, asked) if n not in skip]
+    r = W.api_request(W.RequestBody(names="\n".join(lines), target=emp["chat"], reason=reason),
+                      agent) if lines else {"created": 0, "names": [], "unknown": []}
+    made = list(r.get("names") or [])
+    _mark(agent, made, f"оформил заявку на {emp['name']}")
+    return {"employee": emp["name"], "created": r["created"], "requested": made,
+            "already_open_or_in_work": [n for n in asked if n not in made],
+            "not_found_in_antik_check_spelling": r.get("unknown") or []}
+
+
+# --- что агент меняет ------------------------------------------------------------
+
+def _names(args, key="names") -> list[str]:
+    raw = args.get(key) or []
+    if isinstance(raw, str):
+        raw = re.split(r"[\n,;]+", raw)
+    return [str(n).strip() for n in raw if str(n).strip()]
+
+
+def _items(args) -> list[dict]:
+    raw = args.get("items") or []
+    return [x for x in raw if isinstance(x, dict)] if isinstance(raw, list) else []
+
+
+def _too_many(n: int):
+    if n > MAX_ITEMS:
+        return {"error": f"за один вызов не больше {MAX_ITEMS} аккаунтов, прислано {n} — "
+                         "разбейте на части"}
+    if not n:
+        return {"error": "пустой список"}
+    return None
+
+
+def _mark(agent, names, what: str) -> None:
+    """Журнал аккаунта: что сделал агент."""
+    with db.connect() as conn:
+        for n in names:
+            db.log_event(conn, n, "agent", f"{agent['name']}: {what}")
+
+
+def _split_login(it: dict) -> tuple[str, str]:
+    login, pwd = str(it.get("login") or "").strip(), str(it.get("password") or "").strip()
+    if login and not pwd and ":" in login:          # «логин:пароль» одной строкой
+        login, pwd = (s.strip() for s in login.split(":", 1))
+    return login, pwd
+
+
+def _creds_body(items):
+    W = _w()
+    return W.FulfillBody(items=[W.FulfillItem(name=str(it.get("name") or "").strip(),
+                                              login=_split_login(it)[0], password=_split_login(it)[1])
+                                for it in items])
+
+
+def _taken_names(lines) -> list[str]:
+    """«имя: логин … уже выдан — кому» → только имя: чей логин и у кого — агенту ни к чему."""
+    return [str(x).split(":", 1)[0] for x in lines]
+
+
+def _old_creds(items) -> list[str]:
+    """Строки, где стоят логин и пароль ЗАМЕНЯЕМОГО аккаунта (тот же, что на сайте
+    подсвечивается «старые данные»): такие не выдаём — бот вошёл бы в тот же аккаунт."""
+    key = db.cookie_convert._login_key
+    out = []
+    with db.connect() as conn:
+        for it in items:
+            name = str(it.get("name") or "").strip()
+            a = db.get_account(conn, name) or {}
+            login, pwd = _split_login(it)
+            old = key(a.get("old_login") or "")
+            if old and key(bot._vk_login_form(login)) == old and \
+                    (not a.get("old_pw_hash") or db.pw_print(name, pwd) == a.get("old_pw_hash")):
+                out.append(name)
+    return out
+
+
+def t_fulfill_requests(agent, args):
+    items = _items(args)
+    if (bad := _too_many(len(items))):
+        return bad
+    old = _old_creds(items)
+    items = [it for it in items if str(it.get("name") or "").strip() not in old]
+    r = _w().api_fulfill(_creds_body(items), agent) if items else \
+        {"done": [], "missing": [], "need_proxy": [], "taken": []}
+    _mark(agent, r["done"], "выдал логин и пароль")
+    return {"done": r["done"],
+            "no_request_or_incomplete": r["missing"],
+            "need_proxy_first": r["need_proxy"],
+            "login_already_used": _taken_names(r["taken"]),
+            "old_credentials_of_replaced_account": old}
+
+
+def t_replace_credentials(agent, args):
+    """Новые логин:пароль упавшим аккаунтам (неверный пароль, аккаунт не найден и т.п.):
+    профиль пересоздастся и бот войдёт заново. Только для аккаунтов с ошибкой."""
+    items = _items(args)
+    if (bad := _too_many(len(items))):
+        return bad
+
+    old = _old_creds(items)                     # старые данные заменяемого — не ставим
+    items = [it for it in items if str(it.get("name") or "").strip() not in old]
+
+    def allow(a):           # под блокировкой записи: состояние не успеет смениться
+        # открытая заявка закрывается только выдачей (fulfill_requests) — с её проверками
+        return bool(a) and bot._status_class(a.get("status")) == "problem" \
+            and not (a.get("action") or "").strip() and not (a.get("held_action") or "").strip() \
+            and (a.get("request") or "") != "requested"
+    r = _w().replace_items(_creds_body(items), allow) if items else \
+        {"done": [], "bad": [], "need_proxy": [], "taken": [], "refused": []}
+    _mark(agent, r["done"], "сменил логин и пароль, пересоздание и вход")
+    return {"done": r["done"], "incomplete": r["bad"], "need_proxy_first": r["need_proxy"],
+            "login_already_used": _taken_names(r["taken"]),
+            "refused_not_in_error_busy_or_has_request": r["refused"],
+            "old_credentials_of_replaced_account": old}
+
+
+def t_set_proxy(agent, args):
+    items = _items(args)
+    if (bad := _too_many(len(items))):
+        return bad
+    W = _w()
+    with db.connect() as conn:
+        known = {n for n in (str(it.get("name") or "").strip() for it in items)
+                 if db.get_account(conn, n)}
+    body = W.ProxyBody(items=[W.ProxyItem(name=str(it.get("name") or "").strip(),
+                                          proxy=str(it.get("proxy") or "").strip())
+                              for it in items if str(it.get("name") or "").strip() in known])
+    unknown = [str(it.get("name") or "").strip() for it in items
+               if str(it.get("name") or "").strip() not in known]
+    r = W.api_set_proxy(body, agent) if body.items else \
+        {"done": [], "bad": [], "failed": [], "shared": [], "profile_failed": [], "antik_down": False}
+    _mark(agent, r["done"], "назначил прокси")
+    return {"done": r["done"], "bad_format": r["bad"], "incomplete": r["failed"],
+            "not_in_panel": unknown,
+            "same_proxy_as_others": [", ".join(s.get("with") or [s.get("name", "")])
+                                     for s in r.get("shared") or []],
+            "saved_but_not_applied_to_profile": r.get("profile_failed") or [],
+            "antik_not_answering": bool(r.get("antik_down"))}
+
+
+def t_set_vk_id(agent, args):
+    items = _items(args)
+    if (bad := _too_many(len(items))):
+        return bad
+    W = _w()
+    r = W.api_vkid(W.VkIdBody(items=[W.VkIdItem(name=str(it.get("name") or "").strip(),
+                                                vk_id=str(it.get("vk_id") or ""))
+                                     for it in items]), agent)
+    _mark(agent, r["saved"], "вписал ID VK")
+    return {"saved": r["saved"]}
+
+
+def t_retry_login(agent, args):
+    names = _names(args)
+    if (bad := _too_many(len(names))):
+        return bad
+    W = _w()
+    # прерванные удаление и отмену повтор вернул бы в очередь — это только человеку
+    with db.connect() as conn:
+        held = {n for n in names if any(
+            ((db.get_account(conn, n) or {}).get(k) or "").strip() in ("delete", "cancel")
+            for k in ("action", "held_action"))}
+    ok = [n for n in names if n not in held]
+    r = W.api_retry(W.NamesBody(names=ok), agent) if ok else \
+        {"retried": [], "skipped": [], "no_profile": []}
+    _mark(agent, r["retried"], "повтор входа")
+    return {"retried": r["retried"], "skipped_not_in_error": r["skipped"],
+            "no_profile_use_replace_credentials": r["no_profile"],
+            "refused_deletion_pending_ask_human": sorted(held)}
+
+
+_ITEM = {"type": "object", "properties": {"name": {"type": "string",
+                                                    "description": "имя аккаунта как в панели, например «1.1.3 Иван Петров»"}}}
+
+
+def _items_schema(props: dict, required: list[str], what: str) -> dict:
+    item = {"type": "object", "properties": {**_ITEM["properties"], **props},
+            "required": ["name", *required]}
+    return {"type": "object", "properties": {
+        "items": {"type": "array", "items": item, "maxItems": MAX_ITEMS, "description": what}},
+        "required": ["items"]}
+
+
+_CREDS = {"login": {"type": "string", "description": "логин VK (телефон или почта); можно «логин:пароль»"},
+          "password": {"type": "string", "description": "пароль VK"}}
+
+TOOLS = {
+    "employees": (t_employees, False,
+                  "Сотрудники: имя, ник в антике, @ник; и на кого по умолчанию оформляются заявки.",
+                  {"type": "object", "properties": {}}),
+    "create_request": (t_create_request, True,
+                       f"Создать заявку на замену (до {MAX_ITEMS} аккаунтов). Без employee — на "
+                       f"сотрудника по умолчанию. Потом её можно сразу выдать fulfill_requests.",
+                       {"type": "object", "properties": {
+                           "accounts": {"type": "array", "maxItems": MAX_ITEMS, "items": {
+                               "type": "object", "properties": {
+                                   "name": {"type": "string", "description": "имя профиля, например «1.1.3 Иван Петров»"},
+                                   "proxy": {"type": "string", "description": "необязательно: host:port:login:pass"}},
+                               "required": ["name"]}},
+                           "reason": {"type": "string",
+                                      "description": "бан за хук | подозрительный | своя причина текстом"},
+                           "employee": {"type": "string",
+                                        "description": "на кого: имя, @ник или ник в антике; пусто — по умолчанию"}},
+                        "required": ["accounts", "reason"]}),
+    "waiting_requests": (t_waiting_requests, False,
+                         "Заявки, которые ждут выдачи: имя аккаунта, кто просил, причина, папка, "
+                         "есть ли прокси. Логинов и паролей тут нет.",
+                         {"type": "object", "properties": {}}),
+    "problems": (t_problems, False,
+                 "Аккаунты с ошибкой (неверный пароль, капча, 2FA, плохой прокси, нет профиля…): "
+                 "статус словами и последние события журнала.",
+                 {"type": "object", "properties": {"limit": {"type": "integer", "maximum": 200}}}),
+    "account_info": (t_account_info, False,
+                     "Один аккаунт: статус, заявка, папка, есть ли данные/прокси/ID VK и журнал событий.",
+                     {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}),
+    "fulfill_requests": (t_fulfill_requests, True,
+                         f"Выдать заявки: вписать логин и пароль VK, после чего бот сам пересоздаст "
+                         f"профиль и войдёт. Только для открытых заявок, до {MAX_ITEMS} за раз.",
+                         _items_schema(_CREDS, ["login"], "аккаунты с данными")),
+    "replace_credentials": (t_replace_credentials, True,
+                            "Новые логин и пароль аккаунту с ошибкой (неверный пароль, аккаунт не "
+                            "найден, заблокирован): профиль пересоздастся, бот войдёт заново.",
+                            _items_schema(_CREDS, ["login"], "аккаунты с новыми данными")),
+    "set_proxy": (t_set_proxy, True,
+                  "Назначить прокси (host:port:login:pass): в панель и в живой профиль антика.",
+                  _items_schema({"proxy": {"type": "string", "description": "host:port:login:pass"}},
+                                ["proxy"], "аккаунты и их прокси")),
+    "set_vk_id": (t_set_vk_id, True, "Вписать ID страницы VK аккаунтам.",
+                  _items_schema({"vk_id": {"type": "string"}}, ["vk_id"], "аккаунты и их ID VK")),
+    "retry_login": (t_retry_login, True,
+                    "Повторить вход аккаунтам с ошибкой (после замены прокси или если VK сбоил).",
+                    {"type": "object", "properties": {"names": {
+                        "type": "array", "items": {"type": "string"}, "maxItems": MAX_ITEMS}},
+                     "required": ["names"]}),
+}
+
+
+def _tools_list() -> list[dict]:
+    # меняющие: пересоздают профиль или переписывают прокси — клиент пусть спрашивает
+    return [{"name": n, "description": d, "inputSchema": s,
+             "annotations": {"readOnlyHint": not w, "destructiveHint": w and n != "set_vk_id",
+                             "idempotentHint": not w}}
+            for n, (_f, w, d, s) in TOOLS.items()]
+
+
+# --- JSON-RPC -------------------------------------------------------------------
+
+def _ok(mid, result):
+    return {"jsonrpc": "2.0", "id": mid, "result": result}
+
+
+def _err(mid, code, msg):
+    return {"jsonrpc": "2.0", "id": mid, "error": {"code": code, "message": msg}}
+
+
+def _call(agent, msg: dict):
+    mid, method = msg.get("id"), msg.get("method") or ""
+    params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+    if mid is None:                       # уведомление (initialized и т.п.): ответа нет
+        return None
+    if method == "initialize":
+        want = str(params.get("protocolVersion") or "")
+        return _ok(mid, {"protocolVersion": want if want in PROTOCOLS else PROTOCOLS[0],
+                         "capabilities": {"tools": {"listChanged": False}},
+                         "serverInfo": {"name": "ads-panel", "version": "1"},
+                         "instructions": INSTRUCTIONS})
+    if method == "ping":
+        return _ok(mid, {})
+    if method == "tools/list":
+        return _ok(mid, {"tools": _tools_list()})
+    if method == "tools/call":
+        name = str(params.get("name") or "")
+        if name not in TOOLS:
+            return _err(mid, -32602, f"нет инструмента {name}")
+        args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+        try:
+            out = TOOLS[name][0](agent, args)
+        except Exception as exc:          # сбой одного вызова — ответом, а не обрывом связи
+            detail = getattr(exc, "detail", "") or exc.__class__.__name__
+            out = {"error": f"не получилось: {detail}"}
+        return _ok(mid, {"content": [{"type": "text",
+                                      "text": json.dumps(out, ensure_ascii=False)}],
+                         "structuredContent": out,
+                         "isError": bool(isinstance(out, dict) and out.get("error"))})
+    return _err(mid, -32601, f"метод {method} не поддерживается")
+
+
+async def _handle(request: Request):
+    # база и антик — блокирующие: не в цикле событий, иначе встанет весь сайт
+    agent = await run_in_threadpool(_agent, request)
+    if not agent:
+        return JSONResponse(_err(None, -32001, "нужен действующий ключ агента"), status_code=401,
+                            headers={"WWW-Authenticate": "Bearer"})
+    try:
+        body = json.loads(await request.body() or b"null")
+    except ValueError:
+        return JSONResponse(_err(None, -32700, "не JSON"), status_code=400)
+    # пачки не принимаем (в MCP 2025-06-18 их и нет): иначе лимит MAX_ITEMS обходился бы
+    if not isinstance(body, dict):
+        return JSONResponse(_err(None, -32600, "одно сообщение за запрос"), status_code=400)
+    out = await run_in_threadpool(_call, agent, body)
+    if out is None:
+        return Response(status_code=202)
+    return JSONResponse(out)
+
+
+@router.post("/mcp")
+async def mcp(request: Request):
+    return await _handle(request)
+
+
+@router.get("/mcp")
+@router.delete("/mcp")
+async def mcp_no_stream():
+    """Потока событий нет: всё — ответами на POST."""
+    return Response(status_code=405, headers={"Allow": "POST"})

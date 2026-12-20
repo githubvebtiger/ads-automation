@@ -186,6 +186,19 @@ CREATE TABLE IF NOT EXISTS vk_edits (
 );
 CREATE INDEX IF NOT EXISTS idx_vkedit_name ON vk_edits(name);
 CREATE INDEX IF NOT EXISTS idx_vkedit_status ON vk_edits(status);
+-- Ключи ИИ-агентов (подключение MCP, см. agent_mcp.py). Сам ключ не храним — только
+-- отпечаток: показываем его один раз при выпуске.
+CREATE TABLE IF NOT EXISTS agent_keys (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    label       TEXT NOT NULL,   -- как назвал админ: «Grok»
+    key_hash    TEXT NOT NULL UNIQUE,
+    hint        TEXT,            -- последние 4 знака ключа: узнать его в списке
+    role        TEXT NOT NULL,   -- с какими правами работает (issuer)
+    created_by  TEXT,
+    created_at  TEXT,
+    last_used_at TEXT,
+    revoked_at  TEXT
+);
 """
 
 # Колонки tg_clients, добавленные позже: итог последней проверки сессии.
@@ -400,6 +413,52 @@ def _set_field(conn, name: str, field: str, value, now: str | None = None) -> No
         f"UPDATE accounts SET {field} = ?, updated_at = ? WHERE name = ?",
         (value, now or _now(), name),
     )
+
+
+AGENT_KEY_PREFIX = "ak_"
+
+
+def _agent_key_hash(key: str) -> str:
+    return hashlib.sha256((key or "").strip().encode("utf-8")).hexdigest()
+
+
+def agent_key_create(conn, label: str, created_by: str, role: str = "issuer",
+                     now: str | None = None) -> tuple[int, str]:
+    """Новый ключ агента: (id, ключ). Ключ виден только здесь — в базе отпечаток."""
+    import secrets
+    key = AGENT_KEY_PREFIX + secrets.token_urlsafe(32)
+    cur = conn.execute(
+        "INSERT INTO agent_keys(label, key_hash, hint, role, created_by, created_at) "
+        "VALUES(?,?,?,?,?,?)",
+        ((label or "").strip()[:60] or "агент", _agent_key_hash(key), key[-4:], role,
+         str(created_by or ""), now or _now()))
+    return cur.lastrowid, key
+
+
+def agent_key_check(conn, key: str, now: str | None = None) -> dict | None:
+    """Действующий ключ → его запись (и отметка «пользовались»), иначе None."""
+    key = (key or "").strip()
+    if not key.startswith(AGENT_KEY_PREFIX):
+        return None
+    row = conn.execute("SELECT * FROM agent_keys WHERE key_hash=? AND revoked_at IS NULL",
+                       (_agent_key_hash(key),)).fetchone()
+    if not row:
+        return None
+    conn.execute("UPDATE agent_keys SET last_used_at=? WHERE id=?", (now or _now(), row["id"]))
+    return dict(row)
+
+
+def agent_keys(conn) -> list[dict]:
+    """Действующие ключи, новые сверху (без отпечатков)."""
+    rows = conn.execute("SELECT id, label, hint, role, created_by, created_at, last_used_at "
+                        "FROM agent_keys WHERE revoked_at IS NULL ORDER BY id DESC").fetchall()
+    return [dict(r) for r in rows]
+
+
+def agent_key_revoke(conn, key_id: int, now: str | None = None) -> bool:
+    cur = conn.execute("UPDATE agent_keys SET revoked_at=? WHERE id=? AND revoked_at IS NULL",
+                       (now or _now(), int(key_id)))
+    return bool(cur.rowcount)
 
 
 def log_event(conn, name: str, kind: str, detail: str = "", now: str | None = None) -> None:

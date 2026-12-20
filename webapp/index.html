@@ -4572,7 +4572,11 @@ async function renderAccess(){
       '<select class="f" id="accRole" aria-label="Роль">'+ROLE_OPTS.map(r=>'<option value="'+r[0]+'">'+r[1]+'</option>').join("")+'</select>'+
       '<button class="b1" id="accessAdd">Добавить доступ</button></div>'+
       '<div class="hint">Главные админы (защищены): '+owners+'</div></div>'+
-    '<div class="panel"><h2>Кому выдан доступ</h2>'+people+'</div></div>';
+    '<div class="panel"><h2>Кому выдан доступ</h2>'+people+'</div>'+
+    '<div class="panel"><h2>ИИ-агент</h2><div class="mu">Ключ даёт агенту права выдающего: создавать заявки (по умолчанию на Рикардо), выдавать их, менять прокси и данные, повторять вход. Удалять и отменять он не может, за раз — до 80 аккаунтов. Адрес подключения: <b>'+esc(location.origin)+'/mcp</b></div>'+
+      '<div id="akList"><div class="mu">Загрузка…</div></div>'+
+      '<div class="addrow"><input class="f" id="akLabel" placeholder="Название ключа, например Grok" aria-label="Название ключа" autocomplete="off" maxlength="60">'+
+      '<button class="b1" id="akNew">Выпустить ключ</button></div></div></div>';
   const setRole=async(subject,role,btn)=>{ if(btn) btn.disabled=true;
     try{ const r=await api("/api/roles/set",{method:"POST",body:JSON.stringify({subject,role})}); toast(r.protected&&r.protected.length?"Защищён":(r.applied.join("; ")||"Без изменений")); ROSTER=null; renderAccess(); }
     catch(e){ toast(e.message); if(btn) btn.disabled=false; } };
@@ -4583,6 +4587,47 @@ async function renderAccess(){
     onClick:()=>{ if(x.dataset.cur!==r[0]) setRole(x.dataset.role, r[0], x); }})), {width:190}));
   b.querySelectorAll("[data-rm]").forEach(x=>x.onclick=async()=>{ if(!await confirmModal({danger:true,icon:"lock",title:"Убрать доступ?",okText:"Убрать доступ",message:"Доступ у <b>"+esc(x.dataset.rm)+"</b> будет снят."})) return; x.disabled=true;
     try{ const r=await api("/api/roles/remove",{method:"POST",body:JSON.stringify({subject:x.dataset.rm})}); if(r.protected&&r.protected.length){ toast("Защищён"); x.disabled=false; } else { toast("Доступ убран"); ROSTER=null; renderAccess(); } }catch(e){ toast(e.message); x.disabled=false; } });
+  agentKeys(b);
+}
+// Новый ключ: окно не закрывается от копирования — ключ больше не покажем
+function showAgentKey(label, url, key){
+  const o=document.createElement("div"); o.className="over";
+  o.innerHTML='<div class="modal" style="width:480px"><div class="cf"><span class="ct">'+gl("key")+'</span>'+
+    '<div style="min-width:0"><h2>Ключ для «'+esc(label)+'»</h2><div class="ctx">'+
+    'Адрес: <b>'+esc(url)+'</b><br>Ключ: <b style="word-break:break-all">'+esc(key)+'</b><br><br>'+
+    'Ключ больше не покажем — вставьте его в настройки подключения агента. Потеряли — отзовите и выпустите новый.</div></div></div>'+
+    '<div class="wf"><button class="b2 l" id="akUrl">Скопировать адрес</button><button class="b2" id="akKey">Скопировать ключ</button>'+
+    '<button class="b1" id="akDone">Готово</button></div></div>';
+  const done=()=>{ document.removeEventListener("keydown",onKey); o.remove(); };
+  const onKey=e=>{ if(e.key==="Escape") done(); };
+  o.querySelector("#akUrl").onclick=()=>copyText(url,"Адрес скопирован");
+  o.querySelector("#akKey").onclick=()=>copyText(key,"Ключ скопирован");
+  o.querySelector("#akDone").onclick=done;
+  document.addEventListener("keydown",onKey);
+  document.body.appendChild(o); o.querySelector("#akKey").focus();
+}
+// Ключи ИИ-агента: сам ключ показываем один раз, в списке — только название и хвост
+async function agentKeys(b){
+  const box=b.querySelector("#akList"); if(!box) return;
+  const load=async()=>{ let d; try{ d=await api("/api/agent_keys"); }catch(e){ box.innerHTML='<div class="mu">'+esc(e.message)+'</div>'; return; }
+    box.innerHTML=d.items.length?'<div class="people">'+d.items.map(k=>'<div class="person"><span class="av">'+ic("key")+'</span>'+
+      '<span class="t one"><b>'+esc(k.label)+'</b> <span class="mu">…'+esc(k.hint||"")+' · '+(k.last_used_at?"пользовался "+esc(agoText(k.last_used_at)):"ещё не пользовался")+'</span></span>'+
+      '<button class="ib dx" data-akrm="'+k.id+'" data-aklabel="'+esc(k.label)+'" aria-label="Отозвать ключ" title="Отозвать ключ">'+ic("x")+'</button></div>').join("")+'</div>'
+      :'<div class="mu">Ключей нет.</div>';
+    box.querySelectorAll("[data-akrm]").forEach(x=>x.onclick=async()=>{
+      if(!await confirmModal({danger:true,icon:"lock",title:"Отозвать ключ?",okText:"Отозвать",message:"Агент с ключом <b>"+esc(x.dataset.aklabel)+"</b> сразу потеряет доступ к панели."})) return;
+      x.disabled=true;
+      try{ await api("/api/agent_keys/revoke",{method:"POST",body:JSON.stringify({id:+x.dataset.akrm})}); toast("Ключ отозван"); load(); }
+      catch(e){ toast(e.message); x.disabled=false; } }); };
+  const inp=b.querySelector("#akLabel"), btn=b.querySelector("#akNew");
+  btn.onclick=async()=>{ const label=inp.value.trim(); if(!label) return toast("Назовите ключ, например Grok");
+    btn.disabled=true;
+    try{ const r=await api("/api/agent_keys/new",{method:"POST",body:JSON.stringify({label})}); inp.value=""; load();
+      showAgentKey(label, location.origin+"/mcp", r.key); }
+    catch(e){ toast(e.message); }
+    btn.disabled=false; };
+  inp.onkeydown=e=>{ if(e.key==="Enter") btn.click(); };
+  load();
 }
 
 // --- вход / роли -------------------------------------------------------------

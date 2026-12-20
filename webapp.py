@@ -849,7 +849,7 @@ def api_request(body: RequestBody, u: dict = Depends(require("admin", "issuer", 
     # да и профиль иногда создаётся позже; просто предупреждаем.
     unknown = sorted(bot._unknown_profiles(names_made)) if names_made else []
     # ticket и chat — чтобы панель сразу открыла созданную заявку (у кого она и какая)
-    return {"created": created, "foreign": foreign, "unknown": unknown,
+    return {"created": created, "foreign": foreign, "unknown": unknown, "names": names_made,
             "ticket": ticket if created else "", "chat": chat if created else ""}
 
 
@@ -969,7 +969,14 @@ def api_fulfill(body: FulfillBody, u: dict = Depends(require("admin", "issuer"))
 def api_replace(body: FulfillBody, u: dict = Depends(require("admin", "issuer"))):
     """Пакетная замена: вставили список `имя логин:пароль` — все встают в очередь
     на пересоздание+вход СРАЗУ, даже без предварительной заявки от сотрудника."""
-    done, bad, need_proxy, taken = [], [], [], []
+    return replace_items(body)
+
+
+def replace_items(body: FulfillBody, allow=None) -> dict:
+    """Пакетная замена (см. api_replace). allow(аккаунт|None) -> bool — кого можно
+    трогать; проверяется под блокировкой записи, рядом с самой записью (агент: только
+    упавшие и не занятые). Отказанные — в refused."""
+    done, bad, need_proxy, taken, refused = [], [], [], [], []
     antik = worker.antik_snapshot()        # сеть — до транзакции; один /list на всю выдачу
     with db.connect() as conn:
         blocked = _need_proxy(conn, [(it.name or "").strip() for it in body.items], antik.profiles)
@@ -980,7 +987,9 @@ def api_replace(body: FulfillBody, u: dict = Depends(require("admin", "issuer"))
             pwd = (it.password or "").strip()
             login = bot._vk_login_form((it.login or "").strip())
             proxy = re.sub(r"\s+", "", it.proxy or "")
-            if not (name and login and pwd) or (proxy and not _valid_proxy(proxy)):
+            if allow is not None and not allow(db.get_account(conn, name)):
+                refused.append(name or "(без имени)")
+            elif not (name and login and pwd) or (proxy and not _valid_proxy(proxy)):
                 bad.append(name or "(без имени)")
             elif name in blocked and not proxy:  # профиля нет и прокси не задан
                 need_proxy.append(name)
@@ -994,7 +1003,7 @@ def api_replace(body: FulfillBody, u: dict = Depends(require("admin", "issuer"))
                     db.set_proxy(conn, name, proxy)
                     db.log_event(conn, name, "proxy", "назначен прокси")
                 done.append(name)
-    return {"done": done, "bad": bad, "need_proxy": need_proxy, "taken": taken}
+    return {"done": done, "bad": bad, "need_proxy": need_proxy, "taken": taken, "refused": refused}
 
 
 def _taken_line(name: str, exc) -> str:
@@ -2309,6 +2318,42 @@ def api_roles_set(body: RoleBody, u: dict = Depends(require("admin"))):
     return {"applied": applied, "protected": protected}
 
 
+class AgentKeyBody(BaseModel):
+    label: str = ""
+    id: int = 0
+
+
+@app.get("/api/agent_keys")
+def api_agent_keys(u: dict = Depends(require("admin"))):
+    """Ключи ИИ-агентов (подключение /mcp): кто, когда выпустил, когда пользовался."""
+    with db.connect() as conn:
+        items = db.agent_keys(conn)
+        names = db.list_names(conn)
+    for it in items:
+        it["created_by"] = names.get(str(it.get("created_by") or "")) or it.get("created_by") or ""
+    return {"items": items}
+
+
+@app.post("/api/agent_keys/new")
+def api_agent_key_new(body: AgentKeyBody, u: dict = Depends(require("admin"))):
+    """Новый ключ: показываем его ОДИН раз — в базе только отпечаток."""
+    label = " ".join((body.label or "").split())[:60]
+    if not label:
+        raise HTTPException(status_code=400, detail="Назовите ключ, например «Grok».")
+    with db.connect() as conn:
+        kid, key = db.agent_key_create(conn, label, u.get("chat_id"))
+    return {"id": kid, "key": key}
+
+
+@app.post("/api/agent_keys/revoke")
+def api_agent_key_revoke(body: AgentKeyBody, u: dict = Depends(require("admin"))):
+    with db.connect() as conn:
+        ok = db.agent_key_revoke(conn, body.id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Ключ не найден или уже отозван.")
+    return {"ok": True}
+
+
 @app.post("/api/roles/remove")
 def api_roles_remove(body: RoleBody, u: dict = Depends(require("admin"))):
     """Снять доступ (полный отзыв обеих идентичностей)."""
@@ -3532,6 +3577,10 @@ def favicon():
     return FileResponse(WEBAPP_DIR / "favicon.ico", media_type="image/x-icon",
                         headers={"Cache-Control": "public, max-age=86400"})
 
+
+import agent_mcp  # noqa: E402  — подключение ИИ-агента по MCP (/mcp)
+
+app.include_router(agent_mcp.router)
 
 if WEBAPP_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(WEBAPP_DIR)), name="static")

@@ -12,6 +12,7 @@ data/vk_check.csv (открывается в Excel).
     python ops\\check_vk.py "[Мисти] Дарси" --limit 5      # проба
     python ops\\check_vk.py "[Мисти] Дарси"                # все папки, что начинаются так
     python ops\\check_vk.py --days 7 --dry                 # выданные через сайт за 7 дней
+    python ops\\check_vk.py --days 7 --parallel 3          # по три профиля одновременно
 
 Остановить — Ctrl+C: открытый профиль закроется, следующий запуск продолжит с места
 остановки (проверенные за последние --hours часов пропускаются, по умолчанию 24).
@@ -25,6 +26,7 @@ import re
 import shutil
 import signal
 import sys
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -52,6 +54,8 @@ MAX_ANTIK_FAILS = 3                         # подряд: антик зави�
 CDP_TIMEOUT_MS = 60_000
 LATE_START = 60                             # столько ждём окно, если антик не ответил на запуск
 REPLACING, LOGIN = "идёт замена", "ждёт входа бота"
+MAX_PARALLEL = 3                            # больше — антик и сервер не вытянут рядом с ботом
+_LOCK = threading.Lock()                    # файл итогов, счёт, бронь — общие для потоков
 
 
 def busy_reason(pid: str, name: str, cid: str = "") -> str:
@@ -206,6 +210,8 @@ def look(context, page) -> tuple[str, str]:
         what = code.group(0) if code else exc.__class__.__name__
         dead = any(x in what for x in ("PROXY", "TUNNEL", "SOCKS"))
         return (PROXY if dead else UNCLEAR), "лента не открылась: " + what
+    # пауза нужна: увод на блокировку VK делает через пару секунд после открытия ленты,
+    # без неё забаненный успевал «устояться» на ленте и считался живым
     vk_login._pause(page, 1500, 2500)
     verdict = vk_login._settle_on_feed(page, context)
     if verdict in ("unclear", "bounced"):
@@ -273,7 +279,8 @@ def check(profile: dict, inspect=None, hold_min: int = 15) -> tuple[str, str]:
         return BUSY, "занят вручную"
     if str(undetectable.get_profile(pid).get("status")).lower() in ("started", "locked"):
         return BUSY, "профиль открыт или залочен"
-    manual_hold.hold(name, hold_min)        # метёлка бота не закроет профиль посреди проверки
+    with _LOCK:                             # бронь — один файл на все потоки
+        manual_hold.hold(name, hold_min)    # метёлка бота не закроет профиль посреди проверки
     ours, sure = True, False                # до запроса: прервут на запуске — закроем
     try:
         try:
@@ -296,8 +303,10 @@ def check(profile: dict, inspect=None, hold_min: int = 15) -> tuple[str, str]:
             return (inspect or look)(context, page)
     finally:
         stopping = isinstance(sys.exc_info()[1], KeyboardInterrupt)
-        # второй Ctrl+C не должен оборвать закрытие
-        old = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        # второй Ctrl+C не должен оборвать закрытие (сигналы — только у главного потока;
+        # в параллельной проверке Ctrl+C ловит он и ждёт, пока потоки закроют профили)
+        main = threading.current_thread() is threading.main_thread()
+        old = signal.signal(signal.SIGINT, signal.SIG_IGN) if main else None
         try:
             if ours:
                 close(pid, name, sure, str(profile.get("cloud_id") or ""))
@@ -306,43 +315,125 @@ def check(profile: dict, inspect=None, hold_min: int = 15) -> tuple[str, str]:
                 raise
             print(f"  ⚠ {name}: профиль не закрылся — закройте его в антике")
         finally:
-            manual_hold.release(name)
-            signal.signal(signal.SIGINT, old)
+            with _LOCK:
+                manual_hold.release(name)
+            if main:
+                signal.signal(signal.SIGINT, old)
 
 
-def run(todo, res: dict, out: Path = OUT, check_one=check, sleep=time.sleep,
-        pause: float = 4) -> None:
-    """Проверяет профили по очереди, складывая в res {итог: [имена]} (res — снаружи, чтобы
-    итог был виден и после Ctrl+C)."""
-    fails = 0
-    for i, p in enumerate(todo, 1):
-        name, folder = p.get("name") or "", undetectable._folder_of(p)
-        if shutil.disk_usage(ROOT).free < MIN_FREE_GB * 2 ** 30:
-            print(f"⛔ На диске меньше {MIN_FREE_GB} ГБ — останавливаюсь.")
-            break
-        why = ""
-        try:
-            # за часы прогона могло измениться
-            why = busy_reason(str(p["id"]), name, p.get("cloud_id") or "")
-            verdict, detail = (BUSY, why) if why else check_one(p)
-            fails = 0
-        except LeftOpen:
-            verdict, detail, fails = ERROR, "профиль не закрылся — закройте его в антике", fails + 1
-        except undetectable.UndetectableTransportError:
-            verdict, detail, fails = ERROR, "антик не ответил", fails + 1
-        except Exception as exc:
-            verdict, detail, fails = ERROR, exc.__class__.__name__, 0
+def _one(p: dict, check_one) -> tuple[str, str, str, bool]:
+    """Один профиль: (итог, подробности, почему пропущен, сбой антика?)."""
+    name = p.get("name") or ""
+    why = ""
+    try:
+        # за часы прогона могло измениться
+        why = busy_reason(str(p["id"]), name, p.get("cloud_id") or "")
+        verdict, detail = (BUSY, why) if why else check_one(p)
+        return verdict, detail, why, False
+    except LeftOpen:
+        return ERROR, "профиль не закрылся — закройте его в антике", why, True
+    except undetectable.UndetectableTransportError:
+        return ERROR, "антик не ответил", why, True
+    except Exception as exc:
+        return ERROR, exc.__class__.__name__, why, False
+
+
+def _record(i: int, total: int, p: dict, verdict: str, detail: str, res: dict, out: Path) -> None:
+    name, folder = p.get("name") or "", undetectable._folder_of(p)
+    with _LOCK:
         res.setdefault(verdict, []).append(name)
         save(out, dict(zip(FIELDS, [datetime.now().isoformat(timespec="seconds"), folder,
                                     name, verdict, detail, p["id"]])))
-        print(f"[{i}/{len(todo)}] {folder} | {name} | {verdict}"
+        print(f"[{i}/{total}] {folder} | {name} | {verdict}"
               + (f" ({detail})" if detail and verdict != BANNED else ""), flush=True)
-        if fails >= MAX_ANTIK_FAILS:
-            print(f"⛔ Антик не ответил {fails} раза подряд — останавливаюсь. "
-                  "Проверьте его и запустите снова: продолжу с места остановки.")
+
+
+def _disk_low() -> bool:
+    if shutil.disk_usage(ROOT).free < MIN_FREE_GB * 2 ** 30:
+        print(f"⛔ На диске меньше {MIN_FREE_GB} ГБ — останавливаюсь.")
+        return True
+    return False
+
+
+def _antik_hangs(fails: int) -> bool:
+    if fails >= MAX_ANTIK_FAILS:
+        print(f"⛔ Антик не ответил {fails} раза подряд — останавливаюсь. "
+              "Проверьте его и запустите снова: продолжу с места остановки.")
+        return True
+    return False
+
+
+def run(todo, res: dict, out: Path = OUT, check_one=check, sleep=time.sleep,
+        pause: float = 1, parallel: int = 1) -> None:
+    """Проверяет профили, складывая в res {итог: [имена]} (res — снаружи, чтобы итог был
+    виден и после Ctrl+C). parallel — сколько профилей открыто одновременно."""
+    if parallel > 1:
+        return _run_parallel(todo, res, out, check_one, sleep, pause, min(parallel, MAX_PARALLEL))
+    fails = 0
+    for i, p in enumerate(todo, 1):
+        if _disk_low():
+            break
+        verdict, detail, why, antik = _one(p, check_one)
+        fails = fails + 1 if antik else 0
+        _record(i, len(todo), p, verdict, detail, res, out)
+        if _antik_hangs(fails):
             break
         if not why and i < len(todo):
             sleep(pause * random.uniform(0.7, 1.3))
+
+
+def _run_parallel(todo, res, out, check_one, sleep, pause, n: int) -> None:
+    """Несколько профилей сразу. Ctrl+C: новых не берём, открытые закрываются как обычно
+    (Ctrl+C приходит только главному потоку, проверки в потоках доходят до конца)."""
+    import queue
+    with db.connect():                      # схему базы — один раз здесь, а не наперегонки в потоках
+        pass
+    jobs: queue.Queue = queue.Queue()
+    for item in enumerate(todo, 1):
+        jobs.put(item)
+    stop = threading.Event()
+    state = {"fails": 0}
+
+    def worker():
+        while not stop.is_set():
+            try:
+                i, p = jobs.get_nowait()
+            except queue.Empty:
+                return
+            with _LOCK:
+                low = _disk_low()
+            if low:
+                stop.set()
+                return
+            verdict, detail, why, antik = _one(p, check_one)
+            _record(i, len(todo), p, verdict, detail, res, out)
+            with _LOCK:
+                state["fails"] = state["fails"] + 1 if antik else 0
+                if not stop.is_set() and _antik_hangs(state["fails"]):
+                    stop.set()
+            if not why and not stop.is_set():
+                sleep(pause * random.uniform(0.7, 1.3))
+
+    threads = [threading.Thread(target=worker, daemon=True, name=f"check-{k}") for k in range(n)]
+    try:
+        for k, t in enumerate(threads):
+            t.start()
+            if k < n - 1:
+                sleep(3)                    # вразнобой: антику легче, чем три запуска разом
+        while any(t.is_alive() for t in threads):
+            for t in threads:
+                t.join(0.5)
+    except KeyboardInterrupt:
+        stop.set()
+        print("\nОстанавливаюсь: жду, пока закроются открытые сейчас профили…", flush=True)
+        # повторный Ctrl+C не должен бросить потоки посреди закрытия профилей
+        old = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        try:
+            for t in threads:
+                t.join()
+        finally:
+            signal.signal(signal.SIGINT, old)
+        raise
 
 
 def main() -> None:
@@ -354,6 +445,8 @@ def main() -> None:
     ap.add_argument("--limit", type=int, default=0, help="сколько проверить (0 — все)")
     ap.add_argument("--hours", type=float, default=24, help="не повторять проверенных за столько часов")
     ap.add_argument("--dry", action="store_true", help="только показать, кого проверим")
+    ap.add_argument("--parallel", type=int, default=1,
+                    help=f"сколько профилей проверять одновременно (до {MAX_PARALLEL})")
     a = ap.parse_args()
     if not undetectable.norm_name(a.folder) and a.days <= 0:
         sys.exit("Укажите папку или --days.")
@@ -389,7 +482,7 @@ def main() -> None:
         return
     t0, res = time.monotonic(), {}
     try:
-        run(todo, res)
+        run(todo, res, parallel=max(1, min(a.parallel, MAX_PARALLEL)))
     except KeyboardInterrupt:
         print("\nОстановлено. Запустите снова — продолжу с места остановки.")
     n = sum(map(len, res.values()))
