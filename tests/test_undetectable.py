@@ -420,3 +420,123 @@ def test_transport_error_not_sent_only_when_connection_refused(monkeypatch):
     with pytest.raises(u.UndetectableTransportError) as e:
         u._request("POST", "/profile/create", {})
     assert e.value.not_sent is False
+
+
+# --- штатное закрытие браузера (без «Восстановить страницы?») -------------------
+
+class _FakeWs:
+    sent: list = []
+
+    def __init__(self, url, **kw):
+        _FakeWs.url = url
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def send(self, msg):
+        _FakeWs.sent.append(msg)
+
+    def recv(self, timeout=None):
+        raise ConnectionError("closed")
+
+
+WS = "ws://127.0.0.1:9222/devtools/browser/abc-1"
+
+
+def _closing(monkeypatch, exits=True, port=9222, link=WS, on_port=WS, stop_error=None,
+             after_close=None):
+    """Антик и браузер профиля на моках. after_close — что отвечает порт после
+    Browser.close: refused (вышел), timeout (занят закрытием), другой адрес (порт занят
+    другим профилем)."""
+    import websockets.sync.client as wsc
+    state = {"status": "Started", "stopped": 0, "closed": False}
+    _FakeWs.sent = []
+
+    def connect(url, **kw):
+        state["closed"] = exits
+        if exits:
+            state["status"] = "Available"           # антик заметил выход процесса
+        return _FakeWs(url, **kw)
+    monkeypatch.setattr(wsc, "connect", connect)
+    prof = lambda: {"id": "P", "status": state["status"], "debug_port": port,  # noqa: E731
+                    "websocket_link": link}
+    monkeypatch.setattr(u, "get_profile", lambda pid: prof())
+
+    def get(url, timeout):
+        if state["closed"]:
+            if after_close == "timeout":
+                raise u.requests.ReadTimeout("busy")
+            if after_close:
+                return FakeResp({"webSocketDebuggerUrl": after_close})
+            raise u.requests.ConnectionError("refused")
+        return FakeResp({"webSocketDebuggerUrl": on_port})
+    monkeypatch.setattr(u.requests, "get", get)
+
+    def stop(path, **kw):
+        state["stopped"] += 1
+        if stop_error:
+            raise stop_error
+        state["status"] = "Available"
+        return {}
+    monkeypatch.setattr(u, "_get", stop)
+    monkeypatch.setattr(u.time, "sleep", lambda s: None)
+    monkeypatch.setattr(u, "CLOSE_WAIT", 0.05)
+    monkeypatch.setattr(u, "SETTLE_WAIT", 0.05)
+    return state
+
+
+def test_stop_closes_browser_like_a_person_then_lets_antik_finish(monkeypatch):
+    state = _closing(monkeypatch)
+    u.stop_profile("P")
+    assert _FakeWs.sent == ['{"id": 1, "method": "Browser.close"}']
+    assert _FakeWs.url == "ws://127.0.0.1:9222/devtools/browser/abc-1"
+    assert state["stopped"] == 1                    # антик всё равно проходит свою остановку
+
+
+def test_stop_falls_back_when_browser_does_not_close(monkeypatch):
+    state = _closing(monkeypatch, exits=False)
+    assert u.close_browser("P") is False
+    u.stop_profile("P")
+    assert _FakeWs.sent and state["stopped"] == 1
+
+
+@pytest.mark.parametrize("kw", [{"port": None}, {"link": ""},
+                                {"on_port": "ws://127.0.0.1:9222/devtools/browser/other"}])
+def test_no_graceful_close_without_proof_it_is_this_profile(monkeypatch, kw):
+    state = _closing(monkeypatch, **kw)
+    u.stop_profile("P")
+    assert _FakeWs.sent == [] and state["stopped"] == 1   # чужой браузер на порту не закрываем
+
+
+def test_busy_port_is_alive_and_reused_port_means_exited(monkeypatch):
+    _closing(monkeypatch, after_close="timeout")
+    assert u.close_browser("P") is False            # не ответил вовремя — ещё закрывается
+    _closing(monkeypatch, after_close="ws://127.0.0.1:9222/devtools/browser/someone-else")
+    assert u.close_browser("P") is True             # порт уже у другого профиля — наш вышел
+
+
+def test_antik_error_after_graceful_close(monkeypatch):
+    _closing(monkeypatch, stop_error=u.UndetectableError("Profile is not started"))
+    u.stop_profile("P")                             # браузер вышел сам — «не запущен» не ошибка
+    _closing(monkeypatch, exits=False, stop_error=u.UndetectableError("Profile is not started"))
+    with pytest.raises(u.UndetectableError):
+        u.stop_profile("P")                         # не закрыли сами — ошибка антика как раньше
+    _closing(monkeypatch, stop_error=u.UndetectableTransportError("timeout"))
+    with pytest.raises(u.UndetectableTransportError):
+        u.stop_profile("P")                         # нет связи с антиком — не прячем
+
+
+def test_websockets_without_proxy_param(monkeypatch):
+    import websockets.sync.client as wsc
+    _closing(monkeypatch)
+    real = wsc.connect
+
+    def old_connect(url, **kw):
+        if "proxy" in kw:
+            raise TypeError("unexpected keyword argument 'proxy'")
+        return real(url, **kw)
+    monkeypatch.setattr(wsc, "connect", old_connect)
+    assert u.close_browser("P") is True

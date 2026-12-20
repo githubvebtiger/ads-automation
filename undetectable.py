@@ -5,7 +5,7 @@
 Эндпоинты:
     GET /list                       — список профилей
     GET /profile/start/{profileID}  — запуск, в data: websocket_link, debug_port, ...
-    GET /profile/stop/{profileID}   — остановка
+    GET /profile/stop/{profileID}   — остановка (убивает браузер; см. close_browser)
 Формат ответа: {"code": ..., "status": "...", "data": ...}
 """
 
@@ -320,8 +320,95 @@ def start_profile(profile_id: str, start_pages: str | None = None,
     return data
 
 
+# Штатное закрытие браузера (см. close_browser): сколько ждём, пока он выйдет сам,
+# и сколько — пока антик заметит выход процесса
+CLOSE_WAIT = float(os.environ.get("UNDETECTABLE_CLOSE_WAIT", "8"))
+SETTLE_WAIT = float(os.environ.get("UNDETECTABLE_SETTLE_WAIT", "10"))
+
+
+def _ws_path(url) -> str:
+    """«/devtools/browser/<uuid>» из адреса управления: хост бывает 127.0.0.1 и localhost."""
+    m = re.search(r"/devtools/browser/[\w-]+", str(url or ""))
+    return m.group(0) if m else ""
+
+
+def _same_browser(port, want: str):
+    """На порту браузер этого профиля? True — да; False — никого или уже другой
+    (порт освободился и достался другому профилю); None — не ответил вовремя
+    (занят закрытием — считаем, что ещё жив)."""
+    try:
+        r = requests.get(f"http://127.0.0.1:{port}/json/version", timeout=1)
+        return _ws_path(r.json().get("webSocketDebuggerUrl")) == want
+    except requests.ConnectionError:
+        return False
+    except (requests.RequestException, ValueError):
+        return None
+
+
+def _settled(profile_id: str, wait: float) -> bool:
+    """Ждём до wait секунд, пока антик покажет профиль не запущенным (запись есть в
+    /list: пустой или неполный список, пока антик грузится, — не ответ)."""
+    deadline = time.monotonic() + wait
+    while True:
+        p = get_profile(profile_id)
+        if p and str(p.get("status")).lower() != "started":
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(1)
+
+
+def close_browser(profile_id: str, wait: float | None = None) -> bool:
+    """Закрывает браузер профиля, как человек крестиком (CDP Browser.close). Так
+    Chromium пишет в профиль нормальный выход, и при следующем открытии нет окна
+    «Восстановить страницы? … didn't shut down correctly» (его вызывает /profile/stop:
+    тот убивает процесс). True — команда дошла и браузер ушёл с порта; дальше ждём,
+    пока антик заметит выход процесса (порт закрывается раньше, чем процесс допишет
+    профиль). Закрываем, только если на порту именно браузер этого профиля: адрес
+    управления совпал с тем, что антик даёт в /list. Не бросает."""
+    try:
+        info = get_profile(profile_id)
+        port, want = info.get("debug_port"), _ws_path(info.get("websocket_link"))
+        if str(info.get("status")).lower() != "started" or not port or not want \
+                or _same_browser(port, want) is not True:
+            return False                    # не запущен, не знаем адреса или на порту чужой
+        from websockets.sync.client import connect
+        kw = {"open_timeout": 3, "close_timeout": 1, "max_size": None}
+        try:
+            conn = connect(f"ws://127.0.0.1:{port}{want}", proxy=None, **kw)   # мимо прокси системы
+        except TypeError:                   # websockets < 15: параметра proxy нет, прокси и не берёт
+            conn = connect(f"ws://127.0.0.1:{port}{want}", **kw)
+        with conn:
+            conn.send('{"id": 1, "method": "Browser.close"}')
+            try:
+                conn.recv(timeout=3)        # ответ или обрыв — браузер закрывается
+            except Exception:
+                pass
+        deadline = time.monotonic() + (CLOSE_WAIT if wait is None else wait)
+        while _same_browser(port, want) is not False:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.25)
+        _settled(profile_id, SETTLE_WAIT)   # процесс дописывает профиль и выходит
+        return True
+    except Exception:
+        return False
+
+
 def stop_profile(profile_id: str) -> None:
-    _get(f"/profile/stop/{profile_id}")
+    """Останавливает профиль. Сначала закрываем браузер штатно (без «Восстановить
+    страницы?» при следующем открытии), затем всегда /profile/stop: антик проходит
+    свою остановку. Если браузер уже вышел сам, а антик ответил ошибкой («не
+    запущен»), — это не сбой, когда антик и правда видит профиль остановленным.
+    Нет связи с антиком — ошибка, как раньше."""
+    closed = close_browser(profile_id)
+    try:
+        _get(f"/profile/stop/{profile_id}")
+    except UndetectableTransportError:
+        raise
+    except UndetectableError:
+        if not closed or not _settled(profile_id, 5):
+            raise
 
 
 def unlock_profile(profile_id: str) -> None:
