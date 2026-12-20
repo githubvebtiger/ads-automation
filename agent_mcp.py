@@ -366,11 +366,10 @@ def t_vk_profile_edit(agent, args):
         if ph.lower() == AUTO:
             if not m.get("ref"):
                 notes.setdefault(n, []).append("фото не подобрано: " + _why(m.get("why") or "не задана папка"))
-            elif m["label"] in photo_of:    # одно фото на две страницы связало бы их
-                notes.setdefault(n, []).append(f"это фото уже у {photo_of[m['label']]} — не ставлю")
             else:
+                # одно имя — одно фото: тёзки в пачке (разные отчества) делят место, это нормально
                 row["photo"], row["photo_ref"] = m["label"], m["ref"]
-                photo_of[m["label"]] = n
+                photo_of.setdefault(m["label"], []).append(n)
         elif ph:
             notes.setdefault(n, []).append("фото только «auto» — из папки по аккаунту")
         if it.get("private") is True:
@@ -403,6 +402,9 @@ def t_vk_profile_edit(agent, args):
                                  if k not in ("name", "photo_ref", "bday_auto")} for p in plan
                      if p["name"] in queued},
             "skipped": {s["name"]: s["why"] for s in r["skipped"]},
+            # для сведения, как предупреждение на сайте: у кого одно фото на всех
+            "same_photo": {lbl: ns for lbl, ns in photo_of.items()
+                           if len([x for x in ns if x in queued]) > 1},
             "refused": refused, "notes": notes}
 
 
@@ -854,7 +856,8 @@ TOOLS = {
                         "Поменять страницу VK вошедшим аккаунтам: имя и фамилия, пол (м/ж), дата "
                         "рождения ДД.ММ.ГГГГ, город, фото, закрытый профиль. Пустое поле — не менять. "
                         "«auto»: имя — из имени аккаунта, пол — м, дата — случайный день 1993 года, "
-                        "город и фото — по папке аккаунта (фото только так). Правка идёт в очередь, "
+                        "город и фото — по папке аккаунта (фото только так; тёзки в пачке получают "
+                        "одно фото — так и задумано). Правка идёт в очередь, "
                         "по одному аккаунту; итог — vk_profile_edit_status.",
                         _items_schema({"fio": {"type": "string", "description": "«Имя Фамилия» или auto"},
                                        "sex": {"type": "string", "description": "м | ж | auto"},

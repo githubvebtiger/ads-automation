@@ -439,3 +439,24 @@ def test_agent_review_fixes_for_overview(client, monkeypatch, tmp_path):
     r = {i["name"]: i for i in _tool(client, key, "vk_check_results", {})["items"]}
     assert r["2.1.1 Ия"]["result"] == "активен" and not r["2.1.1 Ия"]["request_after_check"]
     assert r["4.1.1 Ада"]["request_after_check"]
+
+
+def test_namesakes_in_a_batch_share_one_photo(client, monkeypatch, tmp_path):
+    """Тёзки в пачке (одно имя, разные отчества) получают одно фото — так и задумано."""
+    import vk_edit
+    from test_vk_edit import _photos
+    monkeypatch.setattr(vk_edit.runner, "wake", lambda: None)
+    root = _photos(tmp_path)
+    names = ("1.1.1 Илья Михайлович", "1.1.2 Илья Васильевич", "1.1.3 Илья Петрович")
+    with db.connect() as c:
+        db.set_setting(c, vk_edit.PHOTOS_SETTING, str(root))
+        for n in names:
+            db.upsert_account(c, {"name": n, "vk_login": "l" + n[:5], "vk_password": "p"})
+            db.set_vk_id(c, n, "123456789")
+            db.set_folder(c, n, "[Нокс] Альва 1")
+            db.set_status(c, n, "logged_in")
+    key = _key(client)
+    r = _tool(client, key, "vk_profile_edit", {"items": [{"name": n, "photo": "auto"} for n in names]})
+    assert sorted(r["queued"]) == sorted(names) and not r["notes"]
+    assert {w["photo"] for w in r["what"].values()} == {"Нокс (Альва) — 1. Илья.jpg"}
+    assert sorted(r["same_photo"]["Нокс (Альва) — 1. Илья.jpg"]) == sorted(names)
