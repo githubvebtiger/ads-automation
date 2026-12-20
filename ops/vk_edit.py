@@ -427,25 +427,53 @@ def choose(page, el, ok, what: str = "") -> str:
             return f"мешает окно VK: «{dlg[:100]}»"
         return f"список {label} не нажимается"
     pause(page, 600, 1200)
-    for o in page.get_by_role("option").all():
+    tried = False
+    for o in list_options(page, el):
         try:
-            if ok(o.inner_text(timeout=2000)):
-                o.scroll_into_view_if_needed(timeout=3000)
-                o.click(timeout=5000)
-                pause(page, 500, 1000)
-                # VK показывает выбранное не сразу; не показал — всё равно сохраняем,
-                # а правду скажет проверка формы после перезагрузки
-                for _ in range(6):
-                    if ok(value_of(el)):
-                        break
-                    pause(page, 400, 600)
-                else:
-                    say(f"список {label}: VK пока не показал выбранное")
-                return ""
+            if not o.is_visible() or not ok(o.inner_text(timeout=2000)):
+                continue
+            tried = True
+            o.scroll_into_view_if_needed(timeout=3000)
+            o.click(timeout=5000)
+            pause(page, 500, 1000)
+            for _ in range(6):            # VK рисует выбранное не сразу
+                if ok(value_of(el)):
+                    return ""
+                pause(page, 400, 600)
+            break
         except Exception:
             continue
-    page.keyboard.press("Escape")
+    try:
+        page.keyboard.press("Escape")
+    except Exception:
+        pass
+    if tried:
+        say(f"список {label}: нажали пункт, а VK его не выбрал")
+        return f"VK не принял выбор в списке {label}"
     return f"в списке {label} нет нужного значения"
+
+
+def list_options(page, el) -> list:
+    """Пункты открытого списка этого поля. Только видимые [role=option]: у списков VK
+    рядом бывает скрытый служебный список с теми же пунктами — нажатие по нему
+    проходит без ошибки, но ничего не выбирает (2.1.1, 2026-12)."""
+    ids = []
+    for attr in ("aria-controls", "aria-owns"):
+        try:
+            ids += (el.get_attribute(attr, timeout=1000) or "").split()
+        except Exception:
+            pass
+    sels = [f'[id="{i}"] [role="option"]' for i in ids if re.fullmatch(r"[\w:.\-]+", i)]
+    for sel in (", ".join(sels), '[role="option"]:visible'):
+        if not sel:
+            continue
+        try:
+            found = page.locator(sel).all()
+        except Exception:
+            continue
+        if found:
+            return found
+    return []
 
 
 def human_error(exc: Exception) -> str:

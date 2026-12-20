@@ -717,6 +717,9 @@ class _Combo:
     def evaluate(self, js, timeout=0):
         return self.locked
 
+    def get_attribute(self, name, timeout=0):
+        return None
+
     def click(self, timeout=0):
         if self.stuck:
             raise RuntimeError("Timeout 8000ms exceeded")
@@ -730,12 +733,16 @@ class _ComboPage:
     def press(self, k):
         self.keys.append(k)
 
-    def get_by_role(self, role):
+    def locator(self, sel):
         page = self
+        assert "role=\"option\"" in sel
 
         class Opt:
             def __init__(self, t):
                 self.t = t
+
+            def is_visible(self):
+                return True
 
             def inner_text(self, timeout=0):
                 return self.t
@@ -769,8 +776,8 @@ def test_choose_says_why_list_did_not_change(monkeypatch):
     page.dialog = "изменение имени на проверке"
     assert script.choose(page, c, want, "Пол") == "мешает окно VK: «изменение имени на проверке»"
     assert page.keys == ["Escape"]
-    c = _Combo("Женский", takes=False)             # VK не показал выбранное — сохраним и проверим
-    assert script.choose(_ComboPage(c, ["Мужской"]), c, want, "Пол") == ""
+    c = _Combo("Женский", takes=False)             # нажали, а VK не выбрал — так и говорим
+    assert script.choose(_ComboPage(c, ["Мужской"]), c, want, "Пол") == "VK не принял выбор в списке «Пол»"
     c = _Combo("Женский")
     assert "нет нужного значения" in script.choose(_ComboPage(c, ["Женский"]), c, want, "Пол")
 
