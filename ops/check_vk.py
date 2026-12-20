@@ -11,6 +11,7 @@ data/vk_check.csv (открывается в Excel).
     python ops\\check_vk.py "[Мисти] Дарси" --dry          # кого проверим, ничего не открывая
     python ops\\check_vk.py "[Мисти] Дарси" --limit 5      # проба
     python ops\\check_vk.py "[Мисти] Дарси"                # все папки, что начинаются так
+    python ops\\check_vk.py --days 7 --dry                 # выданные через сайт за 7 дней
 
 Остановить — Ctrl+C: открытый профиль закроется, следующий запуск продолжит с места
 остановки (проверенные за последние --hours часов пропускаются, по умолчанию 24).
@@ -25,7 +26,7 @@ import shutil
 import signal
 import sys
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -90,6 +91,68 @@ def pick(profiles, folder: str) -> list[dict]:
     got = [p for p in profiles if isinstance(p, dict) and p.get("id")
            and undetectable.norm_name(undetectable._folder_of(p)).startswith(want)]
     return sorted(got, key=lambda p: (_nat(undetectable._folder_of(p)), _nat(p.get("name") or "")))
+
+
+def issued_since(since_iso: str) -> list[dict]:
+    """Аккаунты, выданные через сайт с since_iso (момент выдачи данных: по заявке или
+    пачкой без заявки), кроме отменённых замен: {name, ids, folder} — id профиля и папка
+    из панели, если аккаунт там есть."""
+    with db.connect() as conn:
+        rows = conn.execute(
+            "SELECT r.name AS name, a.profile_id AS pid, a.cloud_id AS cid, "
+            "a.folder AS folder "
+            "FROM replacements r LEFT JOIN accounts a ON a.name = r.name "
+            "WHERE r.fulfilled_at IS NOT NULL AND r.fulfilled_at >= ? "
+            "AND COALESCE(r.result, '') <> 'cancelled' "
+            "ORDER BY r.fulfilled_at", (since_iso,)).fetchall()
+    out: dict = {}
+    for r in rows:
+        w = out.setdefault(r["name"], {"name": r["name"], "ids": set(), "folder": r["folder"] or ""})
+        w["ids"] |= {str(i) for i in (r["pid"], r["cid"]) if i}
+    return list(out.values())
+
+
+def pick_issued(profiles, wanted: list[dict], folder: str = "") -> tuple[list[dict], list[str], int]:
+    """Профили антика для выданных аккаунтов. Панель знает id профиля — только он (нет его
+    в антике — аккаунт в «нет в антике», чужие одноимённые не трогаем). Id нет — по имени,
+    затем по имени без дубль-индекса («Имя (2)»); знаем папку аккаунта — только в ней.
+    Имена в антике не уникальны: остальные одноимённые берём все и считаем их.
+    Возвращает (профили по порядку, имена без профиля, сколько взято наугад по имени)."""
+    profiles = [p for p in profiles if isinstance(p, dict) and p.get("id")]
+    by_id = {}
+    for p in profiles:
+        for k in (p.get("id"), p.get("cloud_id")):
+            if k:
+                by_id[str(k)] = p
+    by_name: dict = {}
+    by_base: dict = {}
+    for p in profiles:
+        by_name.setdefault(undetectable.norm_name(p.get("name")), []).append(p)
+        by_base.setdefault(undetectable.base_name(p.get("name")), []).append(p)
+    got, missing, guessed, seen = [], [], 0, set()
+    for w in wanted:
+        if w["ids"]:
+            hit = [by_id[i] for i in sorted(w["ids"]) if i in by_id][:1]
+        else:
+            own = undetectable.norm_name(w.get("folder"))
+
+            def mine(ps):
+                return [p for p in ps or () if not own
+                        or undetectable.norm_name(undetectable._folder_of(p)) == own]
+            hit = mine(by_name.get(undetectable.norm_name(w["name"]))) or \
+                mine(by_base.get(undetectable.base_name(w["name"])))
+            guessed += len(hit) > 1
+        if not hit:
+            missing.append(w["name"])
+        for p in hit:
+            if str(p["id"]) not in seen:
+                seen.add(str(p["id"]))
+                got.append(p)
+    if folder:
+        want = undetectable.norm_name(folder)
+        got = [p for p in got if undetectable.norm_name(undetectable._folder_of(p)).startswith(want)]
+    got.sort(key=lambda p: (_nat(undetectable._folder_of(p)), _nat(p.get("name") or "")))
+    return got, missing, guessed
 
 
 def checked_before(path: Path, since: datetime) -> set[str]:
@@ -284,16 +347,34 @@ def run(todo, res: dict, out: Path = OUT, check_one=check, sleep=time.sleep,
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Проверка аккаунтов VK в папках антика")
-    ap.add_argument("folder", help="начало названия папки")
+    ap.add_argument("folder", nargs="?", default="", help="начало названия папки")
+    ap.add_argument("--days", type=float, default=0,
+                    help="выданные через сайт за столько дней, по заявкам и пачкой "
+                         "(с папкой — только в ней)")
     ap.add_argument("--limit", type=int, default=0, help="сколько проверить (0 — все)")
     ap.add_argument("--hours", type=float, default=24, help="не повторять проверенных за столько часов")
     ap.add_argument("--dry", action="store_true", help="только показать, кого проверим")
     a = ap.parse_args()
-    if not undetectable.norm_name(a.folder):
-        sys.exit("Укажите папку.")
-    found = pick(undetectable.list_profiles(), a.folder)
-    if not found:
-        sys.exit(f"Папок, которые начинаются с «{a.folder}», в антике не нашёл.")
+    if not undetectable.norm_name(a.folder) and a.days <= 0:
+        sys.exit("Укажите папку или --days.")
+    profiles = undetectable.list_profiles()
+    if a.days > 0:
+        since = datetime.now(timezone.utc) - timedelta(days=a.days)
+        wanted = issued_since(since.isoformat(timespec="seconds"))
+        found, missing, guessed = pick_issued(profiles, wanted, a.folder)
+        print(f"Выдано через сайт за {a.days:g} дн. (по заявкам и пачкой): {len(wanted)} аккаунтов, "
+              f"нашёл в антике профилей: {len(found)}")
+        if guessed:
+            print(f"  у {guessed} аккаунтов в антике несколько одноимённых профилей — проверю все")
+        if missing:
+            print(f"  нет в антике ({len(missing)}): " + ", ".join(missing[:20])
+                  + (" …" if len(missing) > 20 else ""))
+        if not found:
+            sys.exit("Проверять нечего.")
+    else:
+        found = pick(profiles, a.folder)
+        if not found:
+            sys.exit(f"Папок, которые начинаются с «{a.folder}», в антике не нашёл.")
     before = checked_before(OUT, datetime.now() - timedelta(hours=a.hours))
     todo = [p for p in found if str(p["id"]) not in before]
     folders: dict = {}

@@ -186,3 +186,32 @@ def test_ctrl_c_stops_the_run_even_if_profile_did_not_close(monkeypatch, tmp_pat
         cv.run([_p("P", "1.1 Иван", "F"), _p("Q", "1.2 Пётр", "F")], {}, tmp_path / "c.csv",
                sleep=lambda s: None)
     assert len(opened) == 1
+
+
+def test_days_picks_accounts_issued_by_requests():
+    old, fresh = "2000-01-01T00:00:00+00:00", "2999-01-01T00:00:00+00:00"
+    with db.connect() as conn:
+        conn.execute("INSERT INTO accounts(name, profile_id) VALUES ('1.1.1 Иван', 'P1')")
+        for name, at, res in [("1.1.1 Иван", fresh, "logged_in"), ("1.1.2 Пётр", fresh, None),
+                              ("1.1.3 Олег", fresh, "cancelled"), ("1.1.4 Анна", old, "logged_in"),
+                              ("1.1.5 Нет", fresh, "logged_in"), ("1.1.1 Иван", fresh, None)]:
+            conn.execute("INSERT INTO replacements(name, fulfilled_at, result) VALUES (?, ?, ?)",
+                         (name, at, res))
+    wanted = cv.issued_since("2026-01-01T00:00:00+00:00")
+    assert [w["name"] for w in wanted] == ["1.1.1 Иван", "1.1.2 Пётр", "1.1.5 Нет"]
+    profiles = [_p("P1", "1.1.1 Иван (переименован)", "Б"), _p("X", "1.1.1 Иван", "А"),
+                _p("P2", "1.1.2  пётр", "А"), _p("P3", "1.1.2 Пётр", "В"), _p("P4", "1.1.3 Олег", "А")]
+    got, missing, guessed = cv.pick_issued(profiles, wanted)
+    # по id из панели — только свой профиль, хоть его и переименовали; без id — все одноимённые
+    assert [p["id"] for p in got] == ["P2", "P1", "P3"] and missing == ["1.1.5 Нет"] and guessed == 1
+    assert [p["id"] for p in cv.pick_issued(profiles, wanted, "а")[0]] == ["P2"]
+    # id из панели есть, но профиля с ним в антике нет — одноимённый чужой не берём
+    got, missing, _ = cv.pick_issued([_p("X", "1.1.1 Иван", "А")], [wanted[0]])
+    assert got == [] and missing == ["1.1.1 Иван"]
+    # без id: дубль-индекс «(2)» находится, папка из панели отсекает чужие
+    w = {"name": "1.1.7 Юля", "ids": set(), "folder": "Наша"}
+    got, missing, guessed = cv.pick_issued(
+        [_p("A", "1.1.7 Юля (2)", "Наша"), _p("B", "1.1.7 Юля", "Чужая")], [w])
+    assert [p["id"] for p in got] == ["A"] and missing == []
+    got, _, _ = cv.pick_issued([_p("A", "1.1.7 Юля (2)", "Наша"), _p("C", "1.1.8 Яна", "Наша")], [w])
+    assert [p["id"] for p in got] == ["A"]
