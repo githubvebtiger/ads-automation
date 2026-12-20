@@ -904,13 +904,33 @@ def test_lang_switch_problems_skip_before_edits(monkeypatch):
             script.ensure_russian(page, {"name": "A"}, res)
         assert want in str(e.value) and "код языка 75" in str(e.value)
         assert res.get("stage") == stage
-    assert page.urls.count(script.vk_login.VK_FEED_URL) == 2   # язык перечитали с повтором
+    assert page.urls.count(script.vk_login.VK_FEED_URL) == 6   # 3 раза после каждого из 2 выборов
     assert page.keys == []          # окно закрываем только когда «Русского» в нём нет
     page = _LangPage(75, ru=False)
     _lang(monkeypatch, page)
     with pytest.raises(script.Skip):
         script.ensure_russian(page, {"name": "A"}, {})
     assert page.keys == ["Escape"] and "[data-vke-ru]" not in page.clicks
+
+
+def test_lang_second_pick_when_first_did_not_apply(monkeypatch):
+    page = _LangPage(3)
+    _lang(monkeypatch, page)
+    picks = []
+    orig = page.locator
+
+    def locator(sel):
+        loc = orig(sel)
+        if sel == "[data-vke-ru]":
+            def click(timeout=0):
+                picks.append(1)
+                page.lang = 3 if len(picks) == 1 else 0     # VK применил только со второго
+            loc.first.click = click
+        return loc
+    page.locator = locator
+    res = {}
+    script.ensure_russian(page, {"name": "A"}, res)
+    assert len(picks) == 2 and page.lang == 0 and res["lang"] == 3
 
 
 def test_run_failed_switch_after_click_is_not_untouched(monkeypatch):

@@ -73,7 +73,7 @@ FIND_LANG_BTN = """(pat) => { const rx = new RegExp(pat, 'i');
   btn.setAttribute('data-vke-lang', '1');
   return ''; }"""
 # «Русский» в окне выбора: по коду языка 0, не по тексту
-FIND_RU = """() => { const a = [...document.querySelectorAll('[onclick*="changeLang"]')]
+FIND_RU = r"""() => { const a = [...document.querySelectorAll('[onclick*="changeLang"]')]
   .find(e => e.offsetParent && /changeLang\(\s*this\s*,\s*0\s*[,)]/.test(e.getAttribute('onclick')));
   if (!a) return false;
   a.setAttribute('data-vke-ru', '1');
@@ -153,7 +153,7 @@ PUBLISH = re.compile(r"опубликова|поделиться|рассказ�
 # Галки рядом с кнопкой подтверждения кадра: её окно, а без окна — ближайший предок кнопки,
 # где галки есть (не дальше 8 уровней, чтобы не снять чужое на странице). У каждой —
 # состояние и подпись; кликаем по подписи (сам input у VK скрыт).
-FIND_BOXES = """btn => {
+FIND_BOXES = r"""btn => {
   const SEL = 'input[type=checkbox], [role=checkbox], [role=switch]';
   document.querySelectorAll('[data-vke-box],[data-vke-boxc]').forEach(e => {
     e.removeAttribute('data-vke-box'); e.removeAttribute('data-vke-boxc'); });
@@ -701,30 +701,46 @@ def ensure_russian(page, task: dict, res: dict) -> None:
         page.wait_for_selector('[onclick*="changeLang"]', state="visible", timeout=10000)
     except Exception:
         pass
-    if not page.evaluate(FIND_RU):
-        diag(page, task, "lang")
-        page.keyboard.press("Escape")
-        raise Skip(fail + "в окне выбора нет «Русского» — переключите язык вручную")
-    before = notices(page)
-    # с этого нажатия аккаунт уже меняем: итог — не «не тронут», и пауза перед
-    # следующим аккаунтом нужна так же, как после правки
-    res["stage"], res["lang"] = "steps", lang
-    try:
-        # VK сохраняет язык запросом и сам перезагружает страницу — ждём эту перезагрузку,
-        # а не угадываем паузой
-        with page.expect_navigation(wait_until="domcontentloaded", timeout=20000):
-            page.locator("[data-vke-ru]").first.click(timeout=5000)
-    except Exception as exc:
-        say(f"после выбора языка перезагрузки не дождался: {exc.__class__.__name__}")
-    pause(page)
-    watch(page, before)
+    # VK применяет язык не сразу: страница после выбора бывает ещё на старом. Ждём
+    # подольше, а не вышло — выбираем «Русский» ещё раз (2.1.2, 2026-12: с первого раза
+    # лента осталась на английском)
     now = None
-    for _ in range(2):            # медленный прокси: сохранение могло не успеть
-        goto(page, vk_login.VK_FEED_URL)
-        now = current_lang(page)
+    for attempt in range(2):
+        if attempt:
+            say(f"язык всё ещё {now} — выбираю «Русский» ещё раз")
+            goto(page, SETTINGS_URL)
+            if page.evaluate(FIND_LANG_BTN, LANG_HEAD):
+                break
+            page.locator("[data-vke-lang]").first.click(timeout=5000)
+            try:
+                page.wait_for_selector('[onclick*="changeLang"]', state="visible", timeout=10000)
+            except Exception:
+                pass
+        if not page.evaluate(FIND_RU):
+            diag(page, task, "lang")
+            page.keyboard.press("Escape")
+            raise Skip(fail + "в окне выбора нет «Русского» — переключите язык вручную")
+        before = notices(page)
+        # с этого нажатия аккаунт уже меняем: итог — не «не тронут», и пауза перед
+        # следующим аккаунтом нужна так же, как после правки
+        res["stage"], res["lang"] = "steps", lang
+        try:
+            # VK сохраняет язык запросом и сам перезагружает страницу — ждём эту
+            # перезагрузку, а не угадываем паузой
+            with page.expect_navigation(wait_until="domcontentloaded", timeout=20000):
+                page.locator("[data-vke-ru]").first.click(timeout=5000)
+        except Exception as exc:
+            say(f"после выбора языка перезагрузки не дождался: {exc.__class__.__name__}")
+        pause(page)
+        watch(page, before)
+        for _ in range(3):            # медленный прокси: сохранение могло не успеть
+            goto(page, vk_login.VK_FEED_URL)
+            now = current_lang(page)
+            if now == RU_LANG:
+                break
+            pause(page, 5000, 8000)
         if now == RU_LANG:
             break
-        pause(page, 4000, 6000)
     if now != RU_LANG:
         diag(page, task, "lang")
         raise Skip(fail + f"после выбора «Русского» код языка {now}")
