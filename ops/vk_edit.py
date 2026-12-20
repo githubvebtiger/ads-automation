@@ -301,6 +301,62 @@ def diag(page, task: dict, step: str) -> None:
         pass
 
 
+# латинские двойники русских букв (как в vk_edit.one_alphabet на сайте): заявки, поставленные
+# до этой проверки, могли их нести — VK такое имя не сохраняет
+_LAT_TO_CYR = str.maketrans("AaBCcEeHKMOoPpTXxyY", "АаВСсЕеНКМОоРрТХхуУ")
+
+
+def one_alphabet(word: str) -> str:
+    w = str(word or "")
+    if re.search(r"[А-Яа-яЁё]", w) and re.search(r"[A-Za-z]", w):
+        return w.translate(_LAT_TO_CYR)
+    return w
+
+
+# Поля «Моих данных», которые VK пометил ошибкой (aria-invalid), и подпись под ними;
+# плюс его известная подпись про имя — её он пишет и без пометки поля
+FORM_INVALID = """() => [...document.querySelectorAll('[aria-invalid="true"]')].filter(e => {
+    const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; }).map(e => {
+  const item = e.closest('[class*="FormItem"]') || e.parentElement;
+  const low = item && item.querySelector('[class*="bottom"], [class*="Bottom"]');
+  return {label: (e.getAttribute('aria-label') || '').trim(),
+          text: ((low && low.innerText) || '').trim()}; })"""
+NAME_BAD = "на одном языке"
+FIELD_STEP = {"введите имя": "name", "введите фамилию": "name", "пол": "sex"}
+
+
+def form_errors(page, before) -> tuple[str, str]:
+    """(шаг, подпись VK), если VK пометил поле ошибкой после наших правок, иначе ('', '').
+    Шаг '' при непустой подписи — поле не узнали. before — строки страницы до правок
+    (None — не прочитались: тогда известную подпись про имя не ищем, чтобы не принять
+    старую за новую)."""
+    try:
+        bad = page.evaluate(FORM_INVALID) or []
+    except Exception:
+        bad = []
+    for b in bad:
+        step = FIELD_STEP.get(norm(b.get("label")), "bday" if not b.get("label") else "")
+        return step, (b.get("text") or "поле отмечено ошибкой")[:150]
+    if before is None:
+        return "", ""
+    try:
+        lines = page.locator("body").inner_text(timeout=5000).splitlines()
+    except Exception:
+        return "", ""
+    for line in lines:
+        s = " ".join(line.split())
+        if s and len(s) < 160 and s not in before and NAME_BAD in s.lower():
+            return "name", s
+    return "", ""
+
+
+def body_lines(page):
+    try:
+        return {" ".join(x.split()) for x in page.locator("body").inner_text(timeout=5000).splitlines()}
+    except Exception:
+        return None
+
+
 def type_into(page, el, text: str) -> None:
     el.click()
     pause(page, 300, 700)
@@ -310,7 +366,28 @@ def type_into(page, el, text: str) -> None:
     pause(page, 400, 900)
 
 
+# Что показано в поле. У списков VK (combobox) своё значение пустое — выбранное («Мужской»,
+# «Апр») нарисовано рядом, отдельной подписью. Из-за пустого значения скрипт считал, что
+# пол и дата не те, «менял» их на те же — и кнопка «Сохранить» не загоралась, а после
+# сохранения писал «не сохранил» (1.1.1, 1.1.4, 1.1.6 — 2026-12).
+VALUE_JS = """e => {
+  if (e.tagName === 'SELECT') { const o = e.options[e.selectedIndex]; return o ? o.text : ''; }
+  if (e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA') return (e.innerText || '').trim();
+  const v = (e.value || '').trim();
+  if (v || e.getAttribute('role') !== 'combobox') return v;
+  // VKUI CustomSelect: подпись выбранного — vkuiCustomSelectInput__title в той же группе
+  // (id.vk.ru, 2026-12). Нет подписи или в ней заглушка — ничего не выбрано
+  const g = e.closest('[class*="CustomSelectInput__inputGroup"]');
+  const title = g && g.querySelector('[class*="CustomSelectInput__title"]');
+  const t = title ? (title.textContent || '').trim() : '';
+  return t && t !== (e.getAttribute('placeholder') || '').trim() ? t : ''; }"""
+
+
 def value_of(el) -> str:
+    try:
+        return el.evaluate(VALUE_JS, timeout=3000) or ""
+    except Exception:
+        pass
     try:
         return el.input_value(timeout=3000) or ""
     except Exception:
@@ -851,6 +928,17 @@ def _personal_once(page, task: dict, res: dict) -> None:
         if not got:
             return
         outcome, now, checks, sent = got
+        if outcome.startswith("invalid:"):
+            # VK подписал под полем, что так нельзя: этот шаг — с его словами, остальное
+            # сохраняем заново без него (форма перезагрузится, наш ввод в поле уйдёт)
+            _, step, bad = outcome.split(":", 2)
+            gone = [step] if step in steps else list(steps)
+            for s in gone:
+                res["failed"][s] = f"VK не принимает: «{bad}»"
+            steps[:] = [s for s in steps if s not in gone]
+            if not steps:
+                return
+            continue
         changed |= now                    # поля, которые меняли хоть в одной попытке
         why = outcome[6:] if outcome.startswith("error:") else ""
         # повтор — только с запасом: после «Моих данных» ещё город, фото и закрытость
@@ -909,6 +997,9 @@ def _personal_try(page, task: dict, res: dict, steps: list, tries: int):
         for s in steps:
             res["failed"][s] = why
         return
+    if "name" in steps:
+        task["first"], task["last"] = one_alphabet(task["first"]), one_alphabet(task["last"])
+    seen = body_lines(page)
     want_sex = SEX_TEXT.get(task.get("sex"), "")
     # дату выбрали наугад: если на странице уже полная дата этого года — оставляем её
     checks = personal_checks(task, f, bool(task.get("bday_keep_year"))) if "bday" in steps else ()
@@ -964,6 +1055,14 @@ def _personal_try(page, task: dict, res: dict, steps: list, tries: int):
         if not tries:                             # после сбоя совпало — VK всё же сохранил
             res["same"] += steps
         return None
+    # VK проверяет поля, пока их меняют: даём ему договорить, и если он подписал под
+    # полем, что так нельзя, — не жмём «Сохранить» вслепую (ответом было бы «Что-то
+    # пошло не так»), а пишем его же слова
+    pause(page, 1000, 1800)
+    step, bad = form_errors(page, seen)
+    if bad:
+        diag(page, task, "personal_invalid")
+        return f"invalid:{step}:{bad}", set(changed), checks, False
     res.setdefault("_pressed", set()).update(s for s in steps if s in changed)
     return press_save(page, f["save"].first, grey_ok=True), set(changed), checks, True
 

@@ -1556,3 +1556,33 @@ def test_personal_check_waits_for_form_to_fill(monkeypatch):
     res = {"done": [], "pending": [], "failed": {}, "same": []}
     script.edit_personal(None, {"steps": ["sex"], "sex": "m"}, res)
     assert res["done"] == ["sex"] and not res["failed"]
+
+
+def test_fio_latin_lookalikes_become_russian():
+    first, last = vk_edit.parse_fio("Илья Aлексеевич")          # латинская «A»
+    assert last == "Алексеевич" and not re.search(r"[A-Za-z]", first + last)
+    assert vk_edit.parse_fio("Ivan Petrov") == ("Ivan", "Petrov")
+    with pytest.raises(ValueError):
+        vk_edit.parse_fio("Илья Smith")                           # не двойники — не угадываем
+    assert script.one_alphabet("Aлексеевич") == "Алексеевич" and script.one_alphabet("Ivan") == "Ivan"
+
+
+def test_personal_form_error_from_vk_blocks_blind_save(monkeypatch):
+    form = {"first": _El("Пётр"), "last": _El("Васильев"), "sex": _El("Женский"),
+            "date": [], "save": _El("")}
+    saved = _personal(monkeypatch, form)
+    monkeypatch.setattr(script, "body_lines", lambda page: {"Мои данные"})
+    stored = {"sex": "Женский"}
+    monkeypatch.setattr(script, "open_personal", lambda *a: (setattr(form["first"], "value", "Пётр"),
+                                                             setattr(form["sex"], "value", stored["sex"])))
+    monkeypatch.setattr(script, "press_save", lambda page, el, **k: saved.append(1) or
+                        stored.update(sex=form["sex"].value) or "ok")
+    monkeypatch.setattr(script, "choose", lambda page, el, ok, what="": setattr(el, "value", "Мужской") or "")
+    errs = [("name", "Имя и фамилия должны быть на одном языке")]
+    monkeypatch.setattr(script, "form_errors", lambda page, before: errs.pop(0) if errs else ("", ""))
+    res = {"done": [], "pending": [], "failed": {}, "same": []}
+    script._personal_once(None, {"steps": ["name", "sex"], "first": "Илья", "last": "Васильев",
+                                 "sex": "m"}, res)
+    # имя — со словами VK, пол сохранили заново без имени
+    assert "на одном языке" in res["failed"]["name"] and saved == [1]
+    assert "sex" not in res["failed"]

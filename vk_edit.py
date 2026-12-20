@@ -73,11 +73,27 @@ def files_root() -> Path:
 _NAME_PART = re.compile(r"^[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё'’\-]{0,31}$")
 
 
+# латинские буквы, неотличимые на глаз от русских: в русском слове VK их не принимает
+# («имя и фамилия должны быть на одном языке»), а в таблице их не видно
+_LAT_TO_CYR = str.maketrans("AaBCcEeHKMOoPpTXxyY", "АаВСсЕеНКМОоРрТХхуУ")
+_CYR = re.compile(r"[А-Яа-яЁё]")
+_LAT = re.compile(r"[A-Za-z]")
+
+
+def one_alphabet(word: str) -> str:
+    """Русское слово с латинскими двойниками букв → только русские буквы."""
+    if _CYR.search(word) and _LAT.search(word):
+        return word.translate(_LAT_TO_CYR)
+    return word
+
+
 def parse_fio(s: str) -> tuple[str, str]:
     """«Имя Фамилия» → (имя, фамилия). Отчество VK в имени не принимает."""
-    parts = (s or "").split()
+    parts = [one_alphabet(p) for p in (s or "").split()]
     if len(parts) != 2:
         raise ValueError("нужно два слова: Имя Фамилия")
+    if _CYR.search(" ".join(parts)) and _LAT.search(" ".join(parts)):
+        raise ValueError("русские и латинские буквы вперемешку — VK примет только на одном языке")
     for p in parts:
         if not _NAME_PART.match(p):
             raise ValueError(f"«{p[:20]}» — только буквы, дефис и апостроф, до 32 знаков")
