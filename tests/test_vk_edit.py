@@ -1613,3 +1613,28 @@ def test_personal_form_error_from_vk_blocks_blind_save(monkeypatch):
     # имя — со словами VK, пол сохранили заново без имени
     assert "на одном языке" in res["failed"]["name"] and saved == [1]
     assert "sex" not in res["failed"]
+
+
+def test_log_save_hides_tokens(monkeypatch):
+    said = []
+    monkeypatch.setattr(script, "say", lambda *a: said.append(" ".join(map(str, a))))
+
+    class Resp:
+        status = 200
+
+        def text(self):
+            return '{"error":{"error_code":100,"error_msg":"bad"},"access_token":"vk1.a.SECRETVALUE"}'
+
+    class Req:
+        method, url = "POST", "https://api.vk.ru/method/account.saveProfileInfo?access_token=vk1.a.URLSECRET"
+        post_data = "sex=2&bdate=4.2.2002&access_token=vk1.a.BODYSECRET&device_id=abcdef"
+
+        def response(self):
+            return Resp()
+    script.log_save([Req()])
+    text = "\n".join(said)
+    assert "SECRET" not in text and "sex=2" in text and "error_code" in text
+    said.clear()
+    script.log_save([])
+    assert "не ушёл" in said[0]
+

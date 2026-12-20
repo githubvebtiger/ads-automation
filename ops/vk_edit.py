@@ -557,6 +557,74 @@ def close_glitch(page) -> bool:
     return not glitch_open(page)
 
 
+# токены и ключи в запросах VK — в журнал не пишем
+_SECRET_KV = re.compile(r"((?:access_)?token|hash|sign|auth|sid|key|csrf|cookie)([^=&\"]*)(=|\":\s*\")([^&\"]{4,})",
+                        re.I)
+
+
+def log_save(sent: list) -> None:
+    """В журнал: что ушло в VK при сохранении и что он ответил (без токенов) — по этому
+    видно, почему VK пишет «Что-то пошло не так»."""
+    if not sent:
+        say("сохранение: запрос в VK не ушёл")
+        return
+    r = sent[0]
+    try:
+        body = r.post_data or ""
+    except Exception:
+        body = ""
+    try:
+        resp = r.response()
+        status, text = (resp.status, resp.text()) if resp else ("нет ответа", "")
+    except Exception as exc:
+        status, text = f"ответ не прочитан ({exc.__class__.__name__})", ""
+    url = _SECRET_KV.sub(r"\1\2\3***", str(r.url).split("?")[0])
+    say(f"сохранение: {r.method} {url[:150]}")
+    say("  ушло: " + _SECRET_KV.sub(r"\1\2\3***", body)[:800])
+    say(f"  ответ {status}: " + _SECRET_KV.sub(r"\1\2\3***", text or "")[:800])
+
+
+# окно VK о лимите смен личных данных: «это последняя попытка … до 20 января»
+LIMIT_MARKS = ("последн", "попытк")
+LIMIT_OK = re.compile(r"^\s*(сохранить|изменить|продолжить|подтвердить|да\b.*|хорошо|понятно|"
+                      r"всё равно .*|все равно .*|ок|ok)\s*$", re.I)
+
+
+def box_text(box) -> str:
+    try:
+        return " ".join((box.inner_text(timeout=2000) or "").split())
+    except Exception:
+        return ""
+
+
+def limit_ask(page):
+    """Открытое окно VK о последней попытке сменить личные данные, или None."""
+    try:
+        boxes = page.locator("[role=dialog], [role=alertdialog]").all()[:5]
+    except Exception:
+        return None
+    for box in boxes:
+        try:
+            if box.is_visible() and all(m in norm(box_text(box)) for m in LIMIT_MARKS):
+                return box
+        except Exception:
+            continue
+    return None
+
+
+def confirm_in(page, box) -> bool:
+    """Нажать в окне кнопку согласия (не «Отмена»/«Закрыть»)."""
+    try:
+        for b in box.get_by_role("button", name=LIMIT_OK).all():
+            if b.is_visible():
+                b.click(timeout=5000)
+                pause(page, 800, 1400)
+                return True
+    except Exception:
+        pass
+    return False
+
+
 def enabled(btn) -> bool | None:
     """Кнопка активна? None — не нашлась за секунду (VK перерисовывает её, пока идёт запрос)."""
     try:
@@ -592,8 +660,15 @@ def press_save(page, btn, grey_ok: bool = False) -> str:
 
     def on_request(r):
         try:
-            if not sent and r.method == "POST" and r.resource_type in ("xhr", "fetch"):
-                sent.append(r)
+            if sent or r.method != "POST" or r.resource_type not in ("xhr", "fetch"):
+                return
+            # «Мои данные»: сохранение — accountPersonal.saveProfileInfo (через execute);
+            # статистику VK (statEvents) и проверку полей (validate…) не ждём
+            what = (str(getattr(r, "url", "")) + (getattr(r, "post_data", "") or "")).lower()
+            if grey_ok and "saveprofileinfo" not in what and (
+                    "statevents" in what or "validateprofileinfo" in what):
+                return
+            sent.append(r)
         except Exception:
             pass
 
@@ -609,6 +684,7 @@ def press_save(page, btn, grey_ok: bool = False) -> str:
     page.on("requestfailed", on_done)
     try:
         btn.click()
+        confirmed = False         # окно «последняя попытка» уже подтвердили
         quiet = 0                 # проверок подряд: запросы вернулись, кнопка серая
         for i in range(30):
             pause(page, 500, 700)
@@ -620,6 +696,20 @@ def press_save(page, btn, grey_ok: bool = False) -> str:
 
             def new(marks):      # появилось после нажатия: на странице или свежей всплывашкой
                 return any((m in text and m not in before) or m in fresh for m in marks)
+            box = limit_ask(page) if grey_ok and not confirmed else None
+            if box is not None:
+                # «это последняя попытка изменить данные до …»: человек тут подтверждает, а
+                # без подтверждения VK ничего не сохраняет (2026-12: так и было). Проверяем
+                # раньше «сохранено»: в тексте окна может быть «будут сохранены»
+                ask = box_text(box)
+                say("VK спросил: «" + ask[:220] + "» — подтверждаю")
+                if confirm_in(page, box):
+                    confirmed, quiet = True, 0
+                    before = body(page)
+                    continue
+                say("кнопку подтверждения в окне не нашёл")
+                page.keyboard.press("Escape")
+                return "error:VK спросил «" + ask[:120] + "», а кнопку подтверждения скрипт не нашёл"
             if new(MODERATION):
                 return "moderation"
             # сбой — раньше «сохранено»: «изменения не сохранены» тоже содержит «сохранен»
@@ -648,6 +738,11 @@ def press_save(page, btn, grey_ok: bool = False) -> str:
             pause(page, 500, 700)
         return "unknown"
     finally:
+        if grey_ok:               # «Мои данные»: ответ VK — в журнал правки
+            try:
+                log_save(sent)
+            except Exception:
+                pass
         for ev, fn in (("dialog", on_dialog), ("request", on_request),
                        ("requestfinished", on_done), ("requestfailed", on_done)):
             try:
@@ -962,10 +1057,20 @@ def _personal_flow(page, task: dict, res: dict, pressed: set) -> None:
     _personal_recheck(page, task, res, pressed)
 
 
+# «Мои данные» — одним сохранением: VK считает смены личных данных и даёт их ограниченно
+# («последняя попытка изменить данные до 20 января»), по частям ушло бы вдвое больше
+SAVE_PARTS = (("name", "sex", "bday"),)
+
+
 def _personal_once(page, task: dict, res: dict) -> None:
-    steps = [s for s in ("name", "sex", "bday") if s in task["steps"]]
-    if not steps:
-        return
+    for part in SAVE_PARTS:
+        steps = [s for s in part if s in task["steps"]]
+        if steps:
+            _personal_part(page, task, res, steps)
+
+
+def _personal_part(page, task: dict, res: dict, steps: list) -> None:
+    """Один приём: форма заново, выставили эти поля, «Сохранить», проверка."""
     tries, changed = 0, set()
     while True:
         got = _personal_try(page, task, res, steps, tries)
