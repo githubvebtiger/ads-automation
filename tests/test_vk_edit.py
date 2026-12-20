@@ -707,6 +707,86 @@ def test_personal_sex_already_male_is_not_touched(monkeypatch):
     assert saved == [1] and res["done"] == ["name", "sex"] and res["same"] == ["sex"]
 
 
+class _Combo:
+    """Список VK для choose: закрыт, не нажимается или принимает выбор."""
+
+    def __init__(self, value, locked=False, stuck=False, takes=True):
+        self.value, self.locked, self.stuck, self.takes = value, locked, stuck, takes
+
+    def evaluate(self, js):
+        return self.locked
+
+    def click(self, timeout=0):
+        if self.stuck:
+            raise RuntimeError("Timeout 8000ms exceeded")
+
+
+class _ComboPage:
+    def __init__(self, combo, options, dialog=""):
+        self.combo, self.options, self.dialog, self.keys = combo, options, dialog, []
+        self.keyboard = self
+
+    def press(self, k):
+        self.keys.append(k)
+
+    def get_by_role(self, role):
+        page = self
+
+        class Opt:
+            def __init__(self, t):
+                self.t = t
+
+            def inner_text(self, timeout=0):
+                return self.t
+
+            def scroll_into_view_if_needed(self, timeout=0):
+                pass
+
+            def click(self, timeout=0):
+                if page.combo.takes:
+                    page.combo.value = self.t
+
+        class L:
+            def all(self):
+                return [Opt(t) for t in page.options]
+        return L()
+
+
+def test_choose_says_why_list_did_not_change(monkeypatch):
+    monkeypatch.setattr(script, "pause", lambda *a: None)
+    monkeypatch.setattr(script, "value_of", lambda el: el.value)
+    want = lambda t: script.norm(t) == "мужской"
+    c = _Combo("Женский")
+    assert script.choose(_ComboPage(c, ["Женский", "Мужской"]), c, want, "Пол") == ""
+    assert c.value == "Мужской"
+    c = _Combo("Женский", locked=True)
+    assert "не даёт менять" in script.choose(_ComboPage(c, []), c, want, "Пол")
+    c = _Combo("Женский", stuck=True)
+    page = _ComboPage(c, [])
+    monkeypatch.setattr(script, "dialog_text", lambda p: p.dialog)
+    assert script.choose(page, c, want, "Пол") == "список «Пол» не нажимается"
+    page.dialog = "изменение имени на проверке"
+    assert script.choose(page, c, want, "Пол") == "мешает окно VK: «изменение имени на проверке»"
+    assert page.keys == ["Escape"]
+    c = _Combo("Женский", takes=False)             # VK не показал выбранное — сохраним и проверим
+    assert script.choose(_ComboPage(c, ["Мужской"]), c, want, "Пол") == ""
+    c = _Combo("Женский")
+    assert "нет нужного значения" in script.choose(_ComboPage(c, ["Женский"]), c, want, "Пол")
+
+
+def test_human_error_hides_playwright_text():
+    class TimeoutError(Exception):
+        pass
+    e = TimeoutError('Locator.click: Timeout 30000ms exceeded.\nCall log:\n  - waiting for '
+                     'get_by_role("combobox", name="Пол", exact=True)')
+    assert script.human_error(e) == "VK не ответил вовремя: «Пол» не нажимается"
+    assert "Call log" not in script.human_error(e)
+    assert script.human_error(ValueError("")) == "сбой скрипта (ValueError) — подробности в логе"
+    # свои сообщения уже словами — не прячем
+    assert script.human_error(RuntimeError("страница не открылась: ERR_PROXY_CONNECTION_FAILED")) \
+        == "страница не открылась: ERR_PROXY_CONNECTION_FAILED"
+
+
 def test_personal_missing_sex_list_does_not_block_name(monkeypatch):
     form = {"first": _El("Пётр"), "last": _El("Петров"), "sex": _El(None),
             "date": [], "save": _El("")}
@@ -731,7 +811,7 @@ def test_random_bday_keeps_date_of_same_year(monkeypatch):
     # год другой — ставим выбранную дату
     form["date"][2].value = "2001"
     picked = []
-    monkeypatch.setattr(script, "choose", lambda page, el, ok: picked.append(1) or True)
+    monkeypatch.setattr(script, "choose", lambda page, el, ok, what="": picked.append(1) or "")
     res = {"done": [], "pending": [], "failed": {}, "same": []}
     script.edit_personal(None, task, res)
     # поддельный список значение не меняет — после проверки будет и второй заход
@@ -1033,6 +1113,7 @@ def test_photo_publish_boxes_are_unchecked(monkeypatch):
     assert script.unpublish(_BoxPage(btn), btn) == "опубликовать в посте"
     assert script.unpublish(_BoxPage(_BoxBtn({})), _BoxBtn({})) == ""
     assert script.PUBLISH.search("Опубликовать в посте") and script.PUBLISH.search("на стене")
+    assert not script.PRIV_OK.search("Закрыть") and script.PRIV_OK.search("Да, закрыть")
     assert not script.PUBLISH.search("Показывать записи")
     btn = _BoxBtn({"": True})                                  # включена, подписи нет
     assert script.unpublish(_BoxPage(btn), btn) == "без подписи"
@@ -1114,3 +1195,104 @@ def test_edit_view_shows_what_was_asked(client):
     assert v["want"] == {"fio": "Илья Петров", "sex": "м", "bday": "01.02.1993",
                          "photo": "1.1.1.jpg"}          # города не было — его нет и тут
     assert webapp._vk_edit_view({"status": "queued", "params": {}})["want"] == {}
+
+
+def test_edit_view_turns_old_raw_errors_into_words(client):
+    import webapp
+    raw = ('сбой: TimeoutError: Locator.click: Timeout 30000ms exceeded.\nCall log:\n  - waiting '
+           'for get_by_role("combobox", name="Пол')
+    v = webapp._vk_edit_view({"status": "partial", "params": {"sex": "m"}, "result": {
+        "failed": {"sex": raw, "bday": "кнопка «Сохранить» не нажимается — VK не принял введённое"},
+        "message": "пол: " + raw + "; дата рождения: " + raw}})
+    assert v["failed"]["sex"] == "VK не ответил вовремя: «Пол» не нажимается"
+    assert v["failed"]["bday"] == "VK не дал сохранить — кнопка «Сохранить» неактивна"
+    assert v["message"] == ("пол: VK не ответил вовремя: «Пол» не нажимается; "
+                            "дата рождения: VK не ответил вовремя: «Пол» не нажимается")
+    assert webapp._vk_edit_human("сбой: Error: Locator.fill: x\nCall log: y") == "сбой скрипта (Error)"
+    # свои сообщения скрипта уже словами — их не трогаем
+    assert webapp._vk_edit_human("сбой: RuntimeError: страница не открылась: ERR_PROXY") == \
+        "страница не открылась: ERR_PROXY"
+
+
+class _PrivPage:
+    """Настройки → Приватность: значение «Закрытый профиль» и список после нажатия."""
+
+    def __init__(self, value="открытый", opts=1, takes=True, row=""):
+        self.value, self.opts, self.takes, self.row = value, opts, takes, row
+        self.clicks, self.keys = [], []
+        self.keyboard = self
+
+    def press(self, k):
+        self.keys.append(k)
+
+    def evaluate(self, js):
+        if js is script.FIND_PRIV:
+            return {"why": self.row} if self.row else {"why": "", "value": self.value}
+        if js is script.FIND_PRIV_OPT:
+            return self.opts
+        raise AssertionError(js)
+
+    def locator(self, sel):
+        page = self
+
+        class L:
+            def click(self, timeout=0):
+                page.clicks.append(sel)
+                if sel == "[data-vke-privopt]" and page.takes:
+                    page.value = "закрытый"
+        loc = L()
+        loc.first = loc
+        return loc
+
+    def get_by_role(self, role, name=None):
+        class D:
+            def count(self):
+                return 0
+        return D()
+
+    def on(self, ev, fn):
+        self.handler = fn
+
+    def remove_listener(self, ev, fn):
+        self.handler = None
+
+
+def _priv(monkeypatch):
+    for f in ("goto", "pause", "watch", "diag"):
+        monkeypatch.setattr(script, f, lambda *a: None)
+    monkeypatch.setattr(script, "notices", lambda p: "")
+
+
+def test_private_profile_is_closed_and_checked(monkeypatch):
+    _priv(monkeypatch)
+    res = {"done": [], "pending": [], "failed": {}, "same": []}
+    page = _PrivPage()
+    script.edit_private(page, {"steps": ["private"]}, res)
+    assert res["done"] == ["private"] and not res["same"] and not res["failed"]
+    assert page.clicks == ["[data-vke-priv]", "[data-vke-privopt]"]
+    # уже закрыт — не трогаем
+    res = {"done": [], "pending": [], "failed": {}, "same": []}
+    page = _PrivPage(value="закрытый")
+    script.edit_private(page, {"steps": ["private"]}, res)
+    assert res["same"] == ["private"] and not page.clicks
+    # в списке нет «Закрытый» или их два — не гадаем
+    for n, why in ((0, "нет пункта"), (2, "пунктов «Закрытый» 2")):
+        res = {"done": [], "pending": [], "failed": {}, "same": []}
+        page = _PrivPage(opts=n)
+        script.edit_private(page, {"steps": ["private"]}, res)
+        assert why in res["failed"]["private"] and page.keys == ["Escape"]
+    # VK не сохранил — говорим, что в настройках
+    res = {"done": [], "pending": [], "failed": {}, "same": []}
+    script.edit_private(_PrivPage(takes=False), {"steps": ["private"]}, res)
+    assert res["failed"]["private"] == "VK не закрыл профиль — в настройках «открытый»"
+    # строки нет — так и пишем
+    res = {"done": [], "pending": [], "failed": {}, "same": []}
+    script.edit_private(_PrivPage(row="нет строки «Закрытый профиль»"), {"steps": ["private"]}, res)
+    assert res["failed"]["private"] == "нет строки «Закрытый профиль»"
+
+
+def test_plan_private_only_when_asked():
+    assert vk_edit.plan_item({"private": True}, set()) == {"private": True}
+    assert vk_edit.steps_of({"private": True, "first": "А", "last": "Б"}) == ["name", "private"]
+    with pytest.raises(ValueError):
+        vk_edit.plan_item({"private": "false"}, set())      # только настоящее true

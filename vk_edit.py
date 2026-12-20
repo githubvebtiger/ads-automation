@@ -52,9 +52,9 @@ BUDGET = max(60.0, TIMEOUT - 240)
 SWEEP_AGE = 600.0
 ANTIK_FAILS_STOP = 3              # подряд антик не ответил — остаток очереди снимаем
 
-STEPS = ("name", "sex", "bday", "city", "photo")
+STEPS = ("name", "sex", "bday", "city", "photo", "private")
 STEP_TEXT = {"name": "имя", "sex": "пол", "bday": "дата рождения", "city": "город",
-             "photo": "фото"}
+             "photo": "фото", "private": "закрытый профиль"}
 PHOTO_EXT = (".jpg", ".jpeg", ".png")
 PHOTO_MAX = 10 * 1024 * 1024
 PHOTOS_MAX = 200
@@ -155,6 +155,8 @@ def plan_item(raw: dict, photos: set[str]) -> dict:
         if ph not in photos:
             raise ValueError(f"фото «{ph[:40]}» не загружено")
         out["photo"] = ph
+    if raw.get("private") is True:
+        out["private"] = True               # закрыть профиль (открывать не умеем и не нужно)
     if not out:
         raise ValueError("нечего менять")
     return out
@@ -163,7 +165,8 @@ def plan_item(raw: dict, photos: set[str]) -> dict:
 def steps_of(params: dict) -> list[str]:
     """Что именно меняем, в порядке STEPS."""
     have = {"name": "first" in params, "sex": "sex" in params, "bday": "bday" in params,
-            "city": "city" in params, "photo": "photo" in params}
+            "city": "city" in params, "photo": "photo" in params,
+            "private": bool(params.get("private"))}
     return [s for s in STEPS if have[s]]
 
 
@@ -489,8 +492,8 @@ class Runner:
             data = self._item(row, acc)
         except Exception as exc:             # итог обязан быть записан
             data = {"status": "failed", "stage": "steps",
-                    "message": f"сбой: {type(exc).__name__}: {exc} — исход неизвестен, "
-                               "проверьте профиль"}
+                    "message": f"сбой сайта при правке ({type(exc).__name__}) — исход "
+                               "неизвестен, проверьте профиль"}
         with db.connect() as conn:
             db.vk_edit_finish(conn, row["id"], _answer_status(data), data)
             self._after(conn, row, data)

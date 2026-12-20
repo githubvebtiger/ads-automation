@@ -3255,6 +3255,23 @@ VK_EDIT_MAX = 300
 VK_EDIT_BYTES = 200 * 1024 * 1024
 
 
+def _vk_edit_human(t) -> str:
+    """Старые итоги правки хранят сырой текст Playwright («сбой: TimeoutError: … Call log …»)
+    — показываем словами. Новые скрипт пишет уже так (ops/vk_edit.human_error)."""
+    t = str(t or "")
+    m = re.search(r"сбой: (\w*Timeout\w*):[^;]*", t)
+    while m:
+        who = re.search(r'name="([^"]{1,40})', m.group(0))
+        t = t[:m.start()] + "VK не ответил вовремя" + \
+            (f": «{who.group(1)}» не нажимается" if who else "") + t[m.end():]
+        m = re.search(r"сбой: (\w*Timeout\w*):[^;]*", t)
+    # остальной сырой текст Playwright — коротко; свои сообщения скрипта — без приставки
+    t = re.sub(r"сбой: (\w+): [^;]*?(Locator\.|Page\.|Call log)[^;]*", r"сбой скрипта (\1)", t)
+    t = re.sub(r"сбой: RuntimeError: ", "", t)
+    return t.replace("кнопка «Сохранить» не нажимается — VK не принял введённое",
+                     "VK не дал сохранить — кнопка «Сохранить» неактивна")
+
+
 def _vk_edit_view(e: dict | None) -> dict | None:
     if not e:
         return None
@@ -3264,7 +3281,8 @@ def _vk_edit_view(e: dict | None) -> dict | None:
     want = {"fio": " ".join(x for x in (p.get("first"), p.get("last")) if x),
             "sex": {"m": "м", "f": "ж"}.get(p.get("sex") or "", ""),
             "bday": p.get("bday") or "", "city": p.get("city") or "",
-            "photo": p.get("photo_label") or os.path.basename(str(p.get("photo") or ""))}
+            "photo": p.get("photo_label") or os.path.basename(str(p.get("photo") or "")),
+            "private": "закрытый" if p.get("private") else ""}
     return {"status": e["status"],
             "want": {k: v for k, v in want.items() if v},
             "at": e.get("finished_at") or e.get("started_at") or e.get("created_at") or "",
@@ -3273,8 +3291,11 @@ def _vk_edit_view(e: dict | None) -> dict | None:
             "same": r.get("same") or [],
             # язык VK был не русский и его переключили перед правкой
             "lang": r.get("lang") is not None,
-            "failed": r.get("failed") or {}, "message": r.get("message") or "",
-            "stage": r.get("stage") or ""}
+            "failed": {k: _vk_edit_human(v) for k, v in (r.get("failed") or {}).items()},
+            "message": _vk_edit_human(r.get("message")),
+            "stage": r.get("stage") or "",
+            # профиль не закрылся в антике — показываем отдельно от причин по полям
+            "warn": r.get("warn") or ""}
 
 
 @app.post("/api/vk/edit")

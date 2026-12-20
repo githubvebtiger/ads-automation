@@ -50,6 +50,7 @@ PERSONAL_URL = "https://id.vk.ru/account/#/personal"
 CONTACTS_URL = "https://vk.ru/edit/contacts"
 PAGE_URL = "https://vk.ru/id{uid}"
 SETTINGS_URL = "https://vk.ru/settings"
+PRIVACY_URL = "https://vk.ru/settings?act=privacy"
 RU_LANG = 0          # window.vk.lang русского
 # подпись строки «Язык» в настройках на разных языках. Строка должна НАЧИНАТЬСЯ с этого
 # слова: «Фильтр нецензурной лексики» (во вьетнамском там тоже «ngôn ngữ») не подходит
@@ -77,13 +78,52 @@ FIND_RU = """() => { const a = [...document.querySelectorAll('[onclick*="changeL
   if (!a) return false;
   a.setAttribute('data-vke-ru', '1');
   return true; }"""
+# Строка «Закрытый профиль» в Настройках → Приватность: подпись, а после неё — значение
+# «Открытый»/«Закрытый», по нему жмут. Помечаем значение data-vke-priv.
+FIND_PRIV = """() => { const own = e => [...e.childNodes].filter(n => n.nodeType === 3)
+    .map(n => n.textContent).join(' ').replace(/\\s+/g, ' ').trim();
+  const shown = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  // подпись строки: «Закрытый профиль» (так сейчас), раньше VK писал «Тип профиля»
+  const el = [...document.querySelectorAll('body *')].find(e => shown(e) &&
+    /^(закрытый профиль|тип профиля)$/i.test(own(e)));
+  if (!el) return {why: 'нет строки «Закрытый профиль»'};
+  const is = x => /^(открытый|закрытый)$/i.test((x.innerText || '').trim());
+  let row = el.parentElement, val = null;
+  while (row && row !== document.body) {
+    const c = [...row.querySelectorAll('*')].filter(x => shown(x) && is(x) &&
+      (el.compareDocumentPosition(x) & Node.DOCUMENT_POSITION_FOLLOWING));
+    // жмём саму ссылку/кнопку, а не широкий блок вокруг: середина блока может быть пустой
+    val = c.find(x => x.matches('a, button, [role=button], [onclick], [tabindex]')) ||
+      c.find(x => ![...x.children].some(is));
+    if (val) break;
+    row = row.parentElement; }
+  if (!val) return {why: 'у строки «Закрытый профиль» нет значения'};
+  if ((row.innerText || '').trim().length > 200) return {why: 'строка «Закрытый профиль» не узнана'};
+  document.querySelectorAll('[data-vke-priv]').forEach(e => e.removeAttribute('data-vke-priv'));
+  val.setAttribute('data-vke-priv', '1');
+  return {why: '', value: val.innerText.trim().toLowerCase()}; }"""
+# Пункт «Закрытый» в открывшемся списке: единственный видимый элемент с этим текстом,
+# кроме самого значения строки. Помечаем data-vke-privopt; ответ — сколько нашли.
+FIND_PRIV_OPT = """() => { const mark = document.querySelector('[data-vke-priv]');
+  const shown = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const is = e => (e.innerText || '').trim().toLowerCase() === 'закрытый';
+  const c = [...document.querySelectorAll('body *')].filter(e => shown(e) && is(e) &&
+    !(mark && (mark === e || mark.contains(e) || e.contains(mark))) && ![...e.children].some(is));
+  if (c.length === 1) c[0].setAttribute('data-vke-privopt', '1');
+  return c.length; }"""
+# Подтверждение в окне VK после выбора «Закрытый» (если VK его покажет)
+# голое «Закрыть» не берём: так подписан крестик окна
+PRIV_OK = re.compile(r"^\s*(да\b.*|закрыть профиль|сделать закрытым|подтвердить|продолжить|"
+                     r"сохранить)\s*$", re.I)
+# вопрос браузера (confirm) после выбора «Закрытый»: соглашаемся только на него
+PRIV_ASK = ("закрыт", "приватн")
 DIAG_DIR = ROOT / "logs" / "vk_edit"
 HOLD_MIN = 20
 WAIT_MS = 20000
 
-STEPS = ("name", "sex", "bday", "city", "photo")
+STEPS = ("name", "sex", "bday", "city", "photo", "private")
 STEP_TEXT = {"name": "имя", "sex": "пол", "bday": "дата рождения", "city": "город",
-             "photo": "фото"}
+             "photo": "фото", "private": "закрытый профиль"}
 PREFLIGHT_TEXT = {
     check_vk.LOGGED_OUT: "разлогинен — сначала обычный вход",
     check_vk.BANNED: "страница в бане",
@@ -276,21 +316,68 @@ def value_of(el) -> str:
             return ""
 
 
-def choose(page, el, ok) -> bool:
-    """Выбрать пункт выпадающего списка VK (combobox → option) по условию ok(текст)."""
-    el.click()
+def is_locked(el) -> bool:
+    """Поле закрыто для правки (disabled / aria-disabled). readonly не считаем: списки VK
+    так и рисуются — в них не печатают, а выбирают."""
+    try:
+        return bool(el.evaluate(
+            "e => e.disabled || e.getAttribute('aria-disabled') === 'true' || "
+            "!!e.closest('[aria-disabled=true], fieldset[disabled]')"))
+    except Exception:
+        return False
+
+
+def choose(page, el, ok, what: str = "") -> str:
+    """Выбрать пункт выпадающего списка VK (combobox → option) по условию ok(текст).
+    '' — выбрали и VK показал выбранное, иначе почему нет — словами для админа."""
+    label = f"«{what}»" if what else "со значениями"
+    if is_locked(el):
+        return f"VK не даёт менять: список {label} закрыт"
+    try:
+        el.click(timeout=8000)
+    except Exception:
+        # список есть, но не нажимается: чаще всего его закрыло окно VK
+        dlg = dialog_text(page)
+        if dlg:
+            page.keyboard.press("Escape")
+            return f"мешает окно VK: «{dlg[:100]}»"
+        return f"список {label} не нажимается"
     pause(page, 600, 1200)
     for o in page.get_by_role("option").all():
         try:
             if ok(o.inner_text(timeout=2000)):
                 o.scroll_into_view_if_needed(timeout=3000)
-                o.click()
+                o.click(timeout=5000)
                 pause(page, 500, 1000)
-                return True
+                # VK показывает выбранное не сразу; не показал — всё равно сохраняем,
+                # а правду скажет проверка формы после перезагрузки
+                for _ in range(6):
+                    if ok(value_of(el)):
+                        break
+                    pause(page, 400, 600)
+                else:
+                    say(f"список {label}: VK пока не показал выбранное")
+                return ""
         except Exception:
             continue
     page.keyboard.press("Escape")
-    return False
+    return f"в списке {label} нет нужного значения"
+
+
+def human_error(exc: Exception) -> str:
+    """Исключение скрипта → понятная админу строка (полный текст — в логе). Свои
+    сообщения (RuntimeError из goto и т.п.) уже словами — их оставляем."""
+    text = str(exc)
+    pw = type(exc).__module__.startswith("playwright") or "Call log" in text
+    if "Timeout" in exc.__class__.__name__ or (pw and "Timeout" in text[:80]):
+        m = re.search(r'name="([^"]{1,40})"', text)
+        return ("VK не ответил вовремя" +
+                (f": «{m.group(1)}» не нажимается" if m else " — страница не отреагировала"))
+    if pw and "closed" in text[:160]:
+        return "окно профиля закрылось посреди правки"
+    if pw or not text.strip():
+        return f"сбой скрипта ({exc.__class__.__name__}) — подробности в логе"
+    return text.strip().splitlines()[0][:150]
 
 
 def dialog_text(page) -> str:
@@ -326,7 +413,7 @@ def press_save(page, btn) -> str:
             break
         pause(page, 400, 600)
     else:
-        return "error:кнопка «Сохранить» не нажимается — VK не принял введённое"
+        return "error:VK не дал сохранить — кнопка «Сохранить» неактивна"
     before, seen = body(page), notices(page)
     mark_notices(page)
     native = []                   # системное окно браузера (alert): его в странице не видно
@@ -565,19 +652,21 @@ def _personal_once(page, task: dict, res: dict) -> None:
         if not f["sex"].count():
             miss["sex"] = "список «Пол» не найден"
         elif norm(value_of(f["sex"].first)) != want_sex:
-            if choose(page, f["sex"].first, lambda t: norm(t) == want_sex):
-                changed.append("sex")
+            why = choose(page, f["sex"].first, lambda t: norm(t) == want_sex, "Пол")
+            if why:
+                miss["sex"] = why
             else:
-                miss["sex"] = "в списке нет нужного пола"
+                changed.append("sex")
     if "bday" in steps:
         if len(f["date"]) != 3:
             miss["bday"] = "списки даты рождения не найдены"
         else:
-            for el, ok in zip(f["date"], checks):
+            for el, ok, what in zip(f["date"], checks, ("день", "месяц", "год")):
                 if ok(value_of(el)):
                     continue
-                if not choose(page, el, ok):
-                    miss["bday"] = "в списке даты нет нужного значения"
+                why = choose(page, el, ok, what)
+                if why:
+                    miss["bday"] = why
                     break
                 changed.append("bday")
     if miss:
@@ -881,6 +970,75 @@ def edit_photo(page, task: dict, res: dict, uid: str) -> None:
         res["failed"]["photo"] = "фото не сменилось"
 
 
+def privacy_value(page) -> dict:
+    goto(page, PRIVACY_URL)
+    for _ in range(3):                    # настройки дорисовываются скриптом
+        got = page.evaluate(FIND_PRIV) or {}
+        if not got.get("why"):
+            return got
+        pause(page, 1500, 2500)
+    return got
+
+
+def edit_private(page, task: dict, res: dict) -> None:
+    """Закрытый профиль: Настройки → Приватность → «Закрытый профиль» → «Закрытый»."""
+    if "private" not in task["steps"]:
+        return
+    got = privacy_value(page)
+    if got.get("why"):
+        diag(page, task, "private")
+        res["failed"]["private"] = got["why"]
+        return
+    if got.get("value") == "закрытый":
+        res["done"].append("private")
+        res["same"].append("private")
+        return
+    before = notices(page)
+    page.locator("[data-vke-priv]").first.click(timeout=8000)
+    pause(page, 1000, 1800)
+    n = page.evaluate(FIND_PRIV_OPT)
+    if n != 1:
+        diag(page, task, "private_menu")
+        page.keyboard.press("Escape")
+        res["failed"]["private"] = ("в списке нет пункта «Закрытый»" if not n
+                                    else f"пунктов «Закрытый» {n} — не знаю, какой нажать")
+        return
+    asked = []
+
+    def on_dialog(d):            # системный вопрос браузера: Playwright сам бы отказал
+        asked.append(norm(d.message))
+        try:
+            ok = d.type != "alert" and any(m in norm(d.message) for m in PRIV_ASK)
+            d.accept() if ok or d.type == "alert" else d.dismiss()
+        except Exception:
+            pass
+    page.on("dialog", on_dialog)
+    try:
+        page.locator("[data-vke-privopt]").first.click(timeout=8000)
+        pause(page, 1500, 2500)
+    finally:
+        page.remove_listener("dialog", on_dialog)
+    if asked:
+        say("закрытый профиль: браузер спросил «" + asked[0][:120] + "»")
+    watch(page, before)
+    # VK может переспросить окном — подтверждаем только кнопкой внутри окна
+    dlg = page.get_by_role("dialog")
+    if dlg.count() and dlg.last.is_visible():
+        ok = [b for b in dlg.last.get_by_role("button", name=PRIV_OK).all() if b.is_visible()]
+        if ok:
+            ok[0].click(timeout=5000)
+            pause(page, 1500, 2500)
+            watch(page, before)
+    pause(page, 1000, 2000)
+    got = privacy_value(page)
+    if got.get("value") == "закрытый":
+        res["done"].append("private")
+    else:
+        diag(page, task, "private_check")
+        res["failed"]["private"] = "VK не закрыл профиль" + \
+            (f" — в настройках «{got['value']}»" if got.get("value") else "")
+
+
 # --- сборка -----------------------------------------------------------------
 
 def find_profile(task: dict) -> dict:
@@ -925,7 +1083,8 @@ def run(task: dict) -> dict:
             res["stage"] = "steps"
             jobs = ((edit_personal, ("name", "sex", "bday"), ()),
                     (edit_city, ("city",), ()),
-                    (edit_photo, ("photo",), (uid,)))
+                    (edit_photo, ("photo",), (uid,)),
+                    (edit_private, ("private",), ()))
             first = True
             for fn, owns, extra in jobs:
                 if not any(s in task["steps"] for s in owns):
@@ -950,7 +1109,7 @@ def run(task: dict) -> dict:
                     for s in owns:
                         if s in task["steps"] and s not in res["done"] \
                                 and s not in res["pending"] and s not in res["failed"]:
-                            res["failed"][s] = f"сбой: {exc.__class__.__name__}: {str(exc)[:100]}"
+                            res["failed"][s] = human_error(exc)
             return check_vk.ALIVE, ""
 
         verdict, detail = check_vk.check(prof, inspect=inspect, hold_min=HOLD_MIN)
@@ -971,7 +1130,7 @@ def run(task: dict) -> dict:
         res.update(message="антик не ответил", state="antik")
     except Exception as exc:
         say(traceback.format_exc())
-        res.update(message=f"сбой: {exc.__class__.__name__}: {str(exc)[:150]}")
+        res.update(message=human_error(exc))
     finally:
         if lock:
             lock.release()

@@ -346,7 +346,8 @@ a.fo:hover{color:var(--ink)}
 .vke-top{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px}
 .vke-top .mu{font-size:13px}
 .vke-top [hidden]{display:none}
-.vkr .r{display:grid;grid-template-columns:40px minmax(120px,1.2fr) minmax(0,1.3fr) 64px 112px minmax(0,1fr);gap:12px;align-items:center;padding:6px 22px;border-top:1px solid var(--line2);font-size:14px;line-height:20px}
+.vke-pv{display:flex;align-items:center;gap:8px;margin-left:auto;font-size:14px;cursor:pointer;white-space:nowrap}
+.vkr .r{display:grid;grid-template-columns:40px minmax(120px,1.2fr) minmax(0,1.3fr) 64px 112px minmax(0,1fr) 76px;gap:12px;align-items:center;padding:6px 22px;border-top:1px solid var(--line2);font-size:14px;line-height:20px}
 .vkr .r.h{position:sticky;top:0;z-index:1;background:var(--soft);border-top:0;border-bottom:1px solid var(--line);padding-top:8px;padding-bottom:8px;font-weight:500;color:var(--muted)}
 .vkr .r.h+.r{border-top:0}
 .vkr img{width:40px;height:40px;border-radius:8px;object-fit:cover;background:var(--wash);display:block}
@@ -365,6 +366,17 @@ a.fo:hover{color:var(--ink)}
 .vkr-rest .ls[hidden]{display:none}
 .vkr-rest .l{display:grid;grid-template-columns:minmax(120px,1fr) minmax(0,2.6fr);gap:12px;padding:3px 22px;font-size:14px;line-height:20px}
 .s2 .vke{flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.s2 .vkeb{padding:0;border:0;background:none;font:inherit;color:inherit;text-align:left;cursor:pointer;text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:3px}
+.s2 .vkeb:hover{color:var(--text);text-decoration-color:currentColor}
+.vki .r{display:grid;grid-template-columns:130px minmax(0,1fr) minmax(0,1.6fr);gap:12px;padding:10px 22px;border-top:1px solid var(--line2);font-size:14px;line-height:20px}
+.vki .r.h{position:sticky;top:0;background:var(--soft);border-top:0;border-bottom:1px solid var(--line);padding-top:8px;padding-bottom:8px;font-weight:500;color:var(--muted)}
+.vki .r.h+.r{border-top:0}
+.vki .fd{font-weight:500}
+.vki .v{min-width:0;overflow-wrap:anywhere}
+.vki .ok{color:var(--ok-text);font-weight:500}
+.vki .bad{color:var(--bad-text);font-weight:500}
+.vki .why{color:var(--sub);overflow-wrap:anywhere}
+.vki .n{padding:10px 22px;border-top:1px solid var(--line);color:var(--sub);font-size:14px;line-height:20px}
 .pg-w .l{display:flex;align-items:center;gap:12px;padding:8px 22px;border-top:1px solid var(--line);font-size:14px;line-height:20px}
 .pg-w .l.bad{color:var(--bad-text)}
 .pg-w .l.w{color:var(--warn-text)}
@@ -394,6 +406,10 @@ a.fo:hover{color:var(--ink)}
   .vkr-rest .t{flex-wrap:wrap}
   .vkr-rest .t b{white-space:nowrap}
   .vkr-rest .t span{order:3;flex:1 1 100%}
+  .vki .r{grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);padding-left:16px;padding-right:16px}
+  .vki .r>div:last-child{grid-column:1/-1}
+  .vki .r.h>div:last-child{display:none}
+  .vki .n{padding-left:16px;padding-right:16px}
 }
 .rq-names div{padding:3px 12px;font-size:14px;line-height:22px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tgp-r{display:flex;align-items:center;gap:8px;min-height:40px;font-size:14px}
@@ -1708,6 +1724,7 @@ function wireDetRows(box){
   box.querySelectorAll("[data-copy]").forEach(b=>b.onclick=()=>copyText(b.dataset.copy));
   // «Копировать ▾» у выданного — явно выбираем, ЧТО копируем (раньше кнопка «Копир.»
   // молча брала логин:пароль, а ⧉ у имени — имя+прокси; было не угадать)
+  box.querySelectorAll("[data-vkedet]").forEach(b=>b.onclick=()=>{ const a=(ACC||[]).find(x=>x.name===b.dataset.vkedet); if(a) openVkEditInfo(a); });
   box.querySelectorAll("[data-vkidedit]").forEach(b=>b.onclick=()=>{ const a=(ACC||[]).find(x=>x.name===b.dataset.vkidedit); if(a) editVkId(a); });
   box.querySelectorAll("[data-copymenu]").forEach(btn=>btn.onclick=()=>{
     const nm=btn.dataset.copymenu, a=(ACC||[]).find(x=>x.name===nm)||{name:nm};
@@ -1981,7 +1998,7 @@ const VKE_SLOT=new Map();       // фото из папки → название
 const VKE_REF=new Map();        // фото из папки → ссылка на файл: сервер возьмёт его с диска сам
 const VKE_PART=/^[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё'’\-]{0,31}$/;
 const VKE_CITY=/^[A-Za-zА-Яа-яЁё0-9][A-Za-zА-Яа-яЁё0-9 .,'’()\-]{0,59}$/;
-const VKE_T={name:"имя",sex:"пол",bday:"дата рождения",city:"город",photo:"фото"};
+const VKE_T={name:"имя",sex:"пол",bday:"дата рождения",city:"город",photo:"фото",private:"закрытый профиль"};
 function vkeFio(v){ const p=String(v||"").split(" "); return p.length===2&&p.every(x=>VKE_PART.test(x)); }
 function vkeWords(s){ return String(s||"").toLowerCase().replace(/ё/g,"е").match(/[a-zа-я]+/g)||[]; }
 const vkeMore=(a,n)=>a.slice(0,n).join("; ")+(a.length>n?" и ещё "+(a.length-n):"");
@@ -2009,12 +2026,12 @@ function vkeReview(go, head, warns, rest){ rest=rest||[]; return new Promise(res
   const cell=v=>'<div'+(v?"":' class="no"')+' title="'+esc(v||"не меняем")+'">'+esc(v||"—")+'</div>';
   const cnt=new Map(); rest.forEach(x=>cnt.set(x.kind,(cnt.get(x.kind)||0)+1));
   const restSum=[...cnt].map(([k,n])=>k+" "+n).join(", ");
-  ov.innerHTML='<div class="modal" style="width:900px"><div class="pg-h"><div class="t">Проверьте перед очередью</div>'+
+  ov.innerHTML='<div class="modal" style="width:980px"><div class="pg-h"><div class="t">Проверьте перед очередью</div>'+
     '<div class="s">'+head+'</div></div>'+
     (warns.length?'<div class="pg-w">'+warns.map(w=>'<div class="l w"><span>'+esc(w)+'</span></div>').join("")+'</div>':"")+
-    '<div class="pg-b vkr"><div class="r h"><div>Фото</div><div>Аккаунт</div><div>Имя Фамилия</div><div>Пол</div><div>Дата рождения</div><div>Город</div></div>'+
+    '<div class="pg-b vkr"><div class="r h"><div>Фото</div><div>Аккаунт</div><div>Имя Фамилия</div><div>Пол</div><div>Дата рождения</div><div>Город</div><div>Профиль</div></div>'+
       go.map(x=>'<div class="r">'+thumb(x)+'<div class="nm" title="'+esc(x.name)+'">'+esc(x.name)+'</div>'+
-        cell(x.fio)+cell(sx[x.sex]||"")+cell(x.bday)+cell(x.city)+'</div>').join("")+'</div>'+
+        cell(x.fio)+cell(sx[x.sex]||"")+cell(x.bday)+cell(x.city)+cell(x.private?"закрытый":"")+'</div>').join("")+'</div>'+
       // остальные — одной строкой-итогом, список по кнопке: при 60 аккаунтах он длинный
       (rest.length?'<div class="vkr-rest"><div class="t"><b>Не трогаем — '+rest.length+'</b><span>'+esc(restSum)+'</span>'+
         '<button id="vkrRest" aria-expanded="false">Показать</button></div><div class="ls" hidden>'+
@@ -2181,16 +2198,21 @@ function openVkEdit(items){
   // уже изменённых и стоящих в очереди по умолчанию не отмечаем: повторно — только по галочке
   const prev=a=>{ const s=(a.vk_edit||{}).status; return s==="ok"?"уже изменён":s==="queued"||s==="running"?"правка в очереди":""; };
   const done=rows.filter(prev).length;
+  let G=null, privBox=null;         // таблица и галочка «Закрыть профиль» — из mount
   pasteGrid({title:"Изменить профили VK", okText:"Поставить в очередь", cols:["fio","sex","bday","city","photo"],
     names:rows.map(a=>a.name), width:1160, spread:true, pick:i=>!prev(rows[i]), nameNote:i=>vkEditText(rows[i]),
+    extra:()=>!!(privBox&&privBox.checked),
     was:(k,i)=>((rows[i].vk_edit||{}).want||{})[k]||"",
     hint:"Имя, пол, дата (случайный день 1993 года), город и фото подставлены из заявки и настроек — проверьте. Пустая ячейка — не менять. "+
-      "Список вставляется в верхнюю ячейку и расходится вниз по отмеченным строкам; столбцы из таблицы (имя, пол, дата, город) встают рядом сами."+
+      "Список вставляется в верхнюю ячейку и расходится вниз по отмеченным строкам; столбцы из таблицы (имя, пол, дата, город) встают рядом сами. "+
+      "«Закрыть профиль» — для всех отмеченных строк."+
       (done?" Уже изменённые и стоящие в очереди ("+done+") не отмечены — в их строках бледно видно, что ставили в прошлый раз; отметьте, чтобы править повторно.":"")+
       (left?" Не вошедшие аккаунты заявки ("+left+") здесь не показаны.":""),
     top:'<div class="vke-top"><button class="b2" id="vkeFill" title="Заполнить пустые ячейки ещё раз: имя — из имени аккаунта, пол — мужской, дата — случайный день 1993 года, город и фото — по папке аккаунта в антике">'+
       ic("folder")+'Имя и фото из заявки</button><button class="b2" id="vkePick">'+ic("image")+'Загрузить фото</button>'+
       '<span class="mu" id="vkeNote"></span><button class="b2" id="vkeOrder" hidden>Раздать по порядку</button>'+
+      '<label class="vke-pv" title="Настройки → Приватность → «Закрытый профиль»: «Закрытый». Уже закрытый не трогаем">'+
+        '<input type="checkbox" id="vkePriv" checked>Закрыть профиль</label>'+
       '<input type="file" id="vkeFiles" multiple accept=".jpg,.jpeg,.png" hidden><datalist id="vkePhotos"></datalist></div>',
     notes(g){ const out=[], nid=rows.filter((a,i)=>g.rowHas(i)&&noId.has(a.name));
       if(nid.length) out.push({cls:"w",text:"Без ID ВК: "+nid.length+" — "+vkeMore(nid.map(a=>a.name),5)+" — их пропустим: не с чем сверить страницу. Впишите ID в заявке."});
@@ -2205,7 +2227,7 @@ function openVkEdit(items){
       vkeWarns(rows.map((a,i)=>({name:a.name, fio:g.val("fio",i), photo:g.val("photo",i)})))
         .forEach(text=>out.push({cls:"w",text}));
       return out; },
-    mount(ov, g){
+    mount(ov, g){ G=g; privBox=ov.querySelector("#vkePriv"); privBox.onchange=()=>g.sync();
       const q=s=>ov.querySelector(s), inp=q("#vkeFiles");
       const note=()=>{ const used=usedSet(g), n=VKE_FILES.size;
         q("#vkeNote").textContent=n?n+" "+plural(n,"фото","фото","фото")+", раздано "+[...VKE_FILES.keys()].filter(f=>used.has(f)).length:"JPG или PNG, до 10 МБ";
@@ -2282,11 +2304,14 @@ function openVkEdit(items){
       list.forEach(x=>{ if(["fio","city","photo"].some(k=>x[k])) return;
         if(x.bday&&VKE_BDAY.get(x.name)===x.bday) x.bday="";
         if(x.sex==="м"&&VKE_SEXAUTO.has(x.name)) x.sex=""; });
-      const take=list.filter(x=>["fio","sex","bday","city","photo"].some(k=>x[k]));
+      // закрыть профиль — всем отмеченным строкам, если галочка стоит
+      const priv=!!(privBox&&privBox.checked);
+      list.forEach((x,i)=>{ x.private=priv&&!!G&&G.on(i); });
+      const take=list.filter(x=>x.private||["fio","sex","bday","city","photo"].some(k=>x[k]));
       const go=take.filter(x=>!noId.has(x.name)), skipId=take.length-go.length;
       if(!go.length) return toast("Править некого: у заполненных строк нет ID ВК");
       const cnt=k=>go.filter(x=>x[k]).length;
-      const what=[["fio","имя"],["sex","пол"],["bday","дата рождения"],["city","город"],["photo","фото"]]
+      const what=[["fio","имя"],["sex","пол"],["bday","дата рождения"],["city","город"],["photo","фото"],["private","закрытый профиль"]]
         .filter(([k])=>cnt(k)).map(([k,t])=>t+" — "+cnt(k)).join(", ");
       if(!await vkeReview(go, "Аккаунтов: <b>"+go.length+"</b>. Меняем: "+esc(what)+"."+(skipId?" Без ID ВК пропустим: "+skipId+".":"")+
           " По одному, с паузой 1–2,5 мин — около "+Math.max(1,Math.round(go.length*4.5))+" мин. Перед правкой сайт проверит, "+
@@ -2294,7 +2319,7 @@ function openVkEdit(items){
           rows.filter(a=>!go.some(x=>x.name===a.name)).map(a=>({name:a.name, kind:vkeKind(a),
             note:vkEditText(a)||(noId.has(a.name)?"нет ID ВК":"профиль VK ещё не правили")})))) return;
       const fd=new FormData(), used=new Set(go.map(x=>x.photo).filter(Boolean));
-      fd.append("plan", JSON.stringify({items:go.map(x=>({name:x.name, fio:x.fio, sex:x.sex, bday:x.bday, city:x.city, photo:x.photo,
+      fd.append("plan", JSON.stringify({items:go.map(x=>({name:x.name, fio:x.fio, sex:x.sex, bday:x.bday, city:x.city, photo:x.photo, private:!!x.private,
         photo_ref:VKE_REF.get(x.photo)||"", bday_auto:!!x.bday&&VKE_BDAY.get(x.name)===x.bday}))}));
       used.forEach(f=>{ if(!VKE_REF.has(f)) fd.append("photos", VKE_FILES.get(f), f); });   // из папки сервер берёт сам
       const h={}; if(tg&&tg.initData) h["X-Telegram-Init-Data"]=tg.initData;
@@ -2312,25 +2337,57 @@ async function vkEditCancel(names){
 // итог правки профиля под статусом аккаунта (только у админа: сервер шлёт vk_edit ему одному)
 function vkEditParts(a){ const e=a.vk_edit; if(!e) return null;
   const L=k=>(k||[]).map(s=>VKE_T[s]||s).join(", ");
+  // Коротко: что с правкой и что не вышло. Причины по каждому полю — в окне по нажатию (openVkEditInfo).
   // same — на странице уже было как просили: не меняли
-  const same=e.same||[], ch=(e.done||[]).filter(s=>!same.includes(s));
-  const got=[L(ch), e.pending&&e.pending.length?"на проверке у VK — "+L(e.pending):"",
-    same.length?"уже было — "+L(same):"", e.lang?"язык VK переключён на русский":""].filter(Boolean).join(" · ");
+  const same=e.same||[], ch=(e.done||[]).filter(s=>!same.includes(s)), pend=e.pending||[];
+  const miss=(e.steps||[]).filter(s=>!(e.done||[]).includes(s)&&!pend.includes(s));
   let pre, post="", when=true;
   if(e.status==="queued"){ pre="правка профиля VK в очереди: "+L(e.steps); when=false; }
   else if(e.status==="running"){ pre="правится профиль VK: "+L(e.steps); when=false; }
   else if(e.status==="cancelled"){ pre="правка профиля VK снята "; post=e.message?": "+e.message:""; }
-  else if(e.status==="ok"&&!ch.length&&!(e.pending||[]).length&&same.length&&!e.lang){ pre="профиль VK уже такой "; post=": "+L(same); }
-  else if(e.status==="ok"){ pre="профиль VK изменён "; post=got?": "+got:""; }
-  else if(e.status==="partial"){ pre="профиль VK изменён частично "; post=": "+got+" · не вышло — "+e.message; }
+  else if(e.status==="ok"&&!ch.length&&!pend.length&&same.length&&!e.lang){ pre="профиль VK уже такой "; }
+  else if(e.status==="ok"){ pre="профиль VK изменён "; post=pend.length?" · на проверке у VK: "+L(pend):""; }
+  else if(e.status==="partial"){ pre="профиль VK изменён частично "; post=miss.length?" · не вышло: "+L(miss):""; }
   else if(e.status==="skipped"||e.stage==="preflight"){ pre="профиль VK не изменён "; post=e.message?": "+e.message:""; }
   else { pre="правка профиля VK не удалась "; post=e.message?": "+e.message:""; }
+  if(e.warn&&when&&!post.includes(e.warn)) post+=" · "+e.warn;
   return {pre, post, when, at:e.at}; }
 const vkEditText=a=>{ const p=vkEditParts(a); return p?p.pre+(p.when?agoFmt(p.at,"text"):"")+p.post:""; };
 function vkEditLine(a){ const p=vkEditParts(a); if(!p) return "";
-  // одной строкой; целиком — в подсказке
-  return '<div class="s2"><span class="vke" title="'+esc(vkEditText(a))+'">'+
-    esc(p.pre)+(p.when?agoHtml(p.at,"text"):"")+esc(p.post)+'</span></div>'; }
+  const txt=esc(p.pre)+(p.when?agoHtml(p.at,"text"):"")+esc(p.post);
+  // одной строкой; правка закончилась — по нажатию окно с разбором по полям
+  return '<div class="s2">'+(p.when
+    ? '<button class="vke vkeb" data-vkedet="'+esc(a.name)+'" title="Что вышло по каждому полю">'+txt+'</button>'
+    : '<span class="vke" title="'+esc(vkEditText(a))+'">'+txt+'</span>')+'</div>'; }
+// Окно «Правка профиля VK»: по каждому полю — что ставили и чем кончилось
+function openVkEditInfo(a){ const e=a.vk_edit; if(!e) return;
+  const fail=e.failed||{}, done=e.done||[], same=e.same||[], pend=e.pending||[], w=e.want||{};
+  const asked={name:w.fio, sex:{"м":"мужской","ж":"женский"}[w.sex]||w.sex, bday:w.bday, city:w.city, photo:w.photo, private:w.private};
+  const out=s=>fail[s]?{c:"bad",t:"Не вышло",why:fail[s]}
+    : pend.includes(s)?{c:"",t:"На проверке у VK",why:"VK принял заявку и проверяет её"}
+    : same.includes(s)?{c:"",t:"Уже было",why:"на странице уже стояло это — не меняли"}
+    : done.includes(s)?{c:"ok",t:"Изменено",why:""}
+    : {c:"",t:"Не делали",why:e.message||""};
+  const steps=e.steps||[];
+  // сообщение о правке целиком — только если оно не повторяет причины по полям
+  const msg=e.message&&!steps.some(s=>fail[s]&&e.message.includes(fail[s]))&&e.message!==e.warn?e.message:"";
+  const ov=document.createElement("div"); ov.className="over";
+  ov.innerHTML='<div class="modal" style="width:720px"><div class="pg-h"><div class="t">Правка профиля VK</div>'+
+    '<div class="s">'+esc(a.name)+' · '+esc(vkEditParts(a).pre.trim())+' '+agoHtml(e.at,"text")+'</div></div>'+
+    '<div class="pg-b vki"><div class="r h"><div>Поле</div><div>Что ставили</div><div>Итог</div></div>'+
+      steps.map(s=>{ const o=out(s);
+        return '<div class="r"><div class="fd">'+esc((t=>t.charAt(0).toUpperCase()+t.slice(1))(VKE_T[s]||s))+'</div><div class="v">'+esc(asked[s]||"—")+'</div>'+
+          '<div><span class="'+o.c+'">'+esc(o.t)+'</span>'+(o.why?'<div class="why">'+esc(o.why)+'</div>':"")+'</div></div>'; }).join("")+
+      (e.lang?'<div class="n">Язык VK был не русский — перед правкой переключили на русский.</div>':"")+
+      (msg?'<div class="n">'+esc(msg)+'</div>':"")+
+      (e.warn?'<div class="n bad">'+esc(e.warn)+'</div>':"")+'</div>'+
+    '<div class="pg-f"><button class="btn" id="vkiClose">Закрыть</button></div></div>';
+  const done_=()=>{ document.removeEventListener("keydown",onKey); ov.remove(); };
+  const onKey=ev=>{ if(ev.key==="Escape") done_(); };
+  ov.onclick=ev=>{ if(ev.target===ov) done_(); };
+  ov.querySelector("#vkiClose").onclick=done_;
+  document.addEventListener("keydown",onKey);
+  document.body.appendChild(ov); ov.querySelector("#vkiClose").focus(); }
 const PG_COLON="в конце стоит двоеточие. Обычно это разделитель из файла, а не часть пароля — с ним вход не пройдёт.";
 function pgNotes(box, notes){
   box.innerHTML=notes.map(x=>'<div class="l '+x.cls+'"><span>'+esc(x.text)+'</span>'+
@@ -2422,7 +2479,8 @@ function pasteGrid(o){
     if(o.notes) notes.push(...o.notes(pgApi));
     notes.sort((a,b)=>(a.cls==="bad"?0:1)-(b.cls==="bad"?0:1));     // сначала то, что мешает отправить
     pgNotes(warnBox, notes);
-    const rowsN=names.filter((_,i)=>cols.some(c=>val(c.key,i))).length;
+    // o.extra(i) — строка уйдёт и без значений в ячейках (правка VK: «Закрыть профиль»)
+    const rowsN=names.filter((_,i)=>cols.some(c=>val(c.key,i))||(o.extra&&on(i)&&o.extra(i))).length;
     okBtn.textContent=o.okText+(rowsN?" "+rowsN:""); okBtn.disabled=busy||!rowsN||!!badAll;
     okBtn.title=badAll?"Сначала исправьте отмеченные ячейки":"";
     if(pick){ const all=ov.querySelector("#pgPkAll"), n=pick.filter(Boolean).length;
