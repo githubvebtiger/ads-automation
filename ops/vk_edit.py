@@ -1363,6 +1363,7 @@ def _personal_try(page, task: dict, res: dict, steps: list, tries: int):
     # VK проверяет поля, пока их меняют: даём ему договорить, и если он подписал под
     # полем, что так нельзя, — не жмём «Сохранить» вслепую (ответом было бы «Что-то
     # пошло не так»), а пишем его же слова
+    leave_field(page)
     settle(page)
     step, bad = form_errors(page, seen)
     if bad:
@@ -1392,6 +1393,18 @@ def form_value(f: dict, s: str) -> str:
     except Exception:
         pass
     return "?"
+
+
+def leave_field(page) -> None:
+    """Уйти из последнего поля, как человек кликом мимо: пока фокус в списке (год), VK
+    может не засчитать выбор, и «Сохранить» остаётся бледной (пользователь, 2026-12)."""
+    try:
+        page.evaluate("() => { const a = document.activeElement;"
+                      " if (a && a !== document.body && a.blur) a.blur(); }")
+    except Exception:
+        pass
+    # мышью мимо не кликаем: слева меню id.vk.ru, клик мог бы увести со страницы
+    pause(page, 500, 900)
 
 
 def settle(page) -> None:

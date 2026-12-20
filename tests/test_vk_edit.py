@@ -1837,3 +1837,18 @@ def test_lang_russian_already_ticked_goes_through_english(monkeypatch):
     assert "[data-vke-en]" in page.clicks and page.clicks[-1] == "[data-vke-ru]"
     assert page.clicks.index("[data-vke-en]") < page.clicks.index("[data-vke-ru]")
     assert page.lang == 0 and res["lang"] == 3
+
+
+def test_personal_leaves_last_field_before_save(monkeypatch):
+    """Перед «Сохранить» фокус уходит из поля: пока он в списке, кнопка бывает бледной."""
+    form = {"first": _El("Илья"), "last": _El("Васильев"), "sex": _El("Женский"),
+            "date": [], "save": _El("")}
+    order = []
+    _personal(monkeypatch, form)
+    monkeypatch.setattr(script, "SAVE_PARTS", (("name", "sex", "bday"),))
+    monkeypatch.setattr(script, "choose", lambda page, el, ok, what="": setattr(el, "value", "Мужской") or "")
+    monkeypatch.setattr(script, "leave_field", lambda page: order.append("leave"))
+    monkeypatch.setattr(script, "press_save", lambda page, el, **k: order.append("save") or "ok")
+    script._personal_once(None, {"steps": ["sex"], "sex": "m"}, {"done": [], "pending": [],
+                                                                  "failed": {}, "same": []})
+    assert order[:2] == ["leave", "save"]
