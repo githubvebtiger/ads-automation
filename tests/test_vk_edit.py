@@ -2027,3 +2027,24 @@ def test_personal_name_typed_after_lists(monkeypatch):
     script._personal_once(None, {"steps": ["name", "sex"], "first": "Илья", "last": "Борисович",
                                  "sex": "m"}, {"done": [], "pending": [], "failed": {}, "same": []})
     assert order[:3] == ["pick", "type", "type"]
+
+
+def test_lang_row_waits_for_settings_to_render(monkeypatch):
+    """Строка «Язык» появляется не сразу — ждём, а не бросаем правку."""
+    monkeypatch.setattr(script, "pause", lambda *a: None)
+    monkeypatch.setattr(script, "say", lambda *a: None)
+    gone = []
+    monkeypatch.setattr(script, "goto", lambda page, url: gone.append(url))
+    answers = ["нет строки «Язык»"] * 5 + [""]
+
+    class P:
+        def evaluate(self, js, *a):
+            return answers.pop(0)
+    assert script.find_lang_btn(P()) == "" and not gone
+    # не появилась вовсе — перезагрузили настройки и сказали почему
+    answers[:] = ["нет строки «Язык»"] * 24
+
+    class Q:
+        def evaluate(self, js, *a):
+            return answers.pop(0)
+    assert script.find_lang_btn(Q()) == "нет строки «Язык»" and gone == [script.SETTINGS_URL]

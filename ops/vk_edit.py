@@ -984,6 +984,23 @@ def open_lang_box(page) -> bool:
     return False
 
 
+def find_lang_btn(page) -> str:
+    """FIND_LANG_BTN, но с ожиданием: настройки VK дорисовываются скриптом, на
+    медленном прокси строки «Язык» через 2–3 с ещё нет (4.1.1, 5.1.2, 7.1.4, 2026-12).
+    Ждём до ~15 с, не появилась — перезагружаем настройки и ждём ещё раз."""
+    why = ""
+    for attempt in range(2):
+        if attempt:
+            say("язык: строки «Язык» нет — перезагружаю настройки")
+            goto(page, SETTINGS_URL)
+        for _ in range(12):
+            why = page.evaluate(FIND_LANG_BTN, LANG_HEAD)
+            if not why:
+                return ""
+            pause(page, 1000, 1500)
+    return why
+
+
 def ensure_russian(page, task: dict, res: dict) -> None:
     """VK не на русском — переключаем, как человек: Настройки → Язык → «Изменить» →
     «Русский». Один раз: дальше аккаунт так и остаётся на русском. Не вышло — правку
@@ -997,7 +1014,7 @@ def ensure_russian(page, task: dict, res: dict) -> None:
     say(f"язык VK {lang} — переключаю на русский")
     fail = f"VK не на русском (код языка {lang}) и переключить не вышло: "
     goto(page, SETTINGS_URL)
-    why = page.evaluate(FIND_LANG_BTN, LANG_HEAD)
+    why = find_lang_btn(page)
     if why:
         say("язык: " + why)
         diag(page, task, "lang")
@@ -1011,7 +1028,7 @@ def ensure_russian(page, task: dict, res: dict) -> None:
         if attempt:
             say(f"язык всё ещё {now} — выбираю «Русский» ещё раз")
             goto(page, SETTINGS_URL)
-            if page.evaluate(FIND_LANG_BTN, LANG_HEAD):
+            if find_lang_btn(page):
                 break
             open_lang_box(page)
         if page.evaluate(FIND_RU) == "selected":
@@ -1027,7 +1044,7 @@ def ensure_russian(page, task: dict, res: dict) -> None:
                 say(f"после выбора English перезагрузки не дождался: {exc.__class__.__name__}")
             pause(page, 3000, 5000)
             goto(page, SETTINGS_URL)
-            if page.evaluate(FIND_LANG_BTN, LANG_HEAD):
+            if find_lang_btn(page):
                 break
             open_lang_box(page)
         if page.evaluate(FIND_RU) is not True:
