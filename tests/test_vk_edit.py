@@ -817,8 +817,13 @@ def test_random_bday_keeps_date_of_same_year(monkeypatch):
     task = {"steps": ["bday"], "bday": "05.07.1993", "bday_keep_year": True}
     script.edit_personal(None, task, res)
     assert not saved and res["same"] == ["bday"]
-    # год другой — ставим выбранную дату
+    # год другой, но дата нормальная (взрослый) — тоже не трогаем
     form["date"][2].value = "2001"
+    res = {"done": [], "pending": [], "failed": {}, "same": []}
+    script.edit_personal(None, task, res)
+    assert not saved and res["same"] == ["bday"]
+    # возраст не тот (ребёнок) — ставим выбранную дату
+    form["date"][2].value = "2015"
     picked = []
     monkeypatch.setattr(script, "choose", lambda page, el, ok, what="": picked.append(1) or "")
     res = {"done": [], "pending": [], "failed": {}, "same": []}
