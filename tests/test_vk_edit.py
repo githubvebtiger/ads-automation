@@ -1399,6 +1399,7 @@ def test_personal_name_retried_only_if_not_sent(monkeypatch):
 
 def test_personal_glitch_reload_and_save_again(monkeypatch):
     """«Что-то пошло не так» — страницу перезагружаем и сохраняем ещё раз (как человек)."""
+    monkeypatch.setattr(script, "SAME_PAGE_RESAVES", 0)  # здесь — повтор с перезагрузкой
     form = {"first": _El("Илья"), "last": _El("Васильев"), "sex": _El("Женский"),
             "date": [], "save": _El("")}
     _personal(monkeypatch, form)
@@ -1424,6 +1425,7 @@ def test_personal_glitch_reload_and_save_again(monkeypatch):
 
 
 def test_personal_glitch_but_vk_saved_counts_done(monkeypatch):
+    monkeypatch.setattr(script, "SAME_PAGE_RESAVES", 0)  # здесь — повтор с перезагрузкой
     form = {"first": _El("Илья"), "last": _El("Васильев"), "sex": _El("Женский"),
             "date": [], "save": _El("")}
     _personal(monkeypatch, form)
@@ -1493,6 +1495,7 @@ def test_personal_glitch_does_not_resend_name(monkeypatch):
 
 
 def test_personal_glitch_retry_respects_deadline(monkeypatch):
+    monkeypatch.setattr(script, "SAME_PAGE_RESAVES", 0)  # здесь — повтор с перезагрузкой
     form = {"first": _El("Илья"), "last": _El("Васильев"), "sex": _El("Женский"),
             "date": [], "save": _El("")}
     _personal(monkeypatch, form)
@@ -1856,6 +1859,7 @@ def test_personal_leaves_last_field_before_save(monkeypatch):
 
 def test_personal_glitch_with_vk_error_retypes_name(monkeypatch):
     """VK ответил на сохранение ошибкой — имя он не принял: после перезагрузки набираем снова."""
+    monkeypatch.setattr(script, "SAME_PAGE_RESAVES", 0)  # здесь — повтор с перезагрузкой
     monkeypatch.setattr(script, "SAVE_PARTS", (("name", "sex"),))
     form = {"first": _El("Sharmin"), "last": _El("Islam"), "sex": _El("Женский"),
             "date": [], "save": _El("")}
@@ -1886,3 +1890,55 @@ def test_personal_glitch_with_vk_error_retypes_name(monkeypatch):
     assert typed == ["Илья", "Васильев", "Илья", "Васильев"]      # после ошибки VK — снова
     assert sorted(res["done"]) == ["name", "sex"] and not res["failed"]
     script.LAST_SAVE["text"] = None
+
+
+def test_accept_cookies_clicks_only_found_banner(monkeypatch):
+    monkeypatch.setattr(script, "pause", lambda *a: None)
+    monkeypatch.setattr(script, "say", lambda *a: None)
+    clicks = []
+
+    class P:
+        def __init__(self, found):
+            self.found = found
+
+        def evaluate(self, js):
+            assert js is script.FIND_COOKIE_OK
+            return self.found
+
+        def locator(self, sel):
+            class L:
+                first = None
+
+                def click(self, timeout=0):
+                    clicks.append(sel)
+            L.first = L()
+            return L()
+    script.accept_cookies(P(False))
+    assert clicks == []
+    script.accept_cookies(P(True))
+    assert clicks == ["[data-vke-cookie]"]
+
+
+def test_personal_glitch_resaves_on_same_page(monkeypatch):
+    """«Что-то пошло не так» — закрыли окно, пауза, «Сохранить» ещё раз без перезагрузки."""
+    monkeypatch.setattr(script, "SAVE_PARTS", (("name", "sex", "bday"),))
+    form = {"first": _El("Илья"), "last": _El("Васильев"), "sex": _El("Женский"),
+            "date": [], "save": _El("")}
+    _personal(monkeypatch, form)
+    stored = {"sex": "Женский"}
+    loads = []
+    monkeypatch.setattr(script, "open_personal", lambda *a: loads.append(1) or
+                        setattr(form["sex"], "value", stored["sex"]))
+    answers = ["error:" + script.GLITCH_TEXT, "saved"]
+
+    def save(page, el, **k):
+        a = answers.pop(0)
+        if a == "saved":
+            stored["sex"] = form["sex"].value
+        return a
+    monkeypatch.setattr(script, "press_save", save)
+    monkeypatch.setattr(script, "choose", lambda page, el, ok, what="": setattr(el, "value", "Мужской") or "")
+    res = {"done": [], "pending": [], "failed": {}, "same": []}
+    script._personal_once(None, {"steps": ["sex"], "sex": "m"}, res)
+    assert not answers and res["done"] == ["sex"] and not res["failed"]
+    assert len(loads) == 2              # форма и перепроверка — без лишней перезагрузки

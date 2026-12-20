@@ -161,6 +161,7 @@ GLITCH_TEXT = "VK ответил «Что-то пошло не так»"
 SAVE_OFF = "VK не дал сохранить — кнопка «Сохранить» неактивна"
 # после сбоя сохранения «Моих данных» — перезагрузить страницу и сохранить ещё раз, раз
 SAVE_RETRIES = 2
+SAME_PAGE_RESAVES = 2     # после сбоя — ещё раз «Сохранить» на той же странице
 NOT_SET = "на форме не выставилось то, что просили — не сохраняли"
 AGAIN_TEXT = ", и после перезагрузки страницы"
 # где VK пишет о запретах: окна, всплывашки, предупреждения — не текст постов на стене
@@ -297,7 +298,35 @@ def goto(page, url: str) -> None:
         raise RuntimeError("страница не открылась: " + (code.group(0) if code else
                                                        exc.__class__.__name__)) from None
     pause(page, 2000, 3000)
+    accept_cookies(page)
     watch(page)
+
+
+# Плашка VK про куки внизу страницы («By tapping Accept, you consent to our use of
+# cookies» / «…файлы cookie»): по просьбе пользователя принимаем. Кнопку ищем только
+# рядом с текстом про cookie — чужое «Принять» на странице не нажмём
+FIND_COOKIE_OK = r"""() => {
+  document.querySelectorAll('[data-vke-cookie]').forEach(e => e.removeAttribute('data-vke-cookie'));
+  const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const own = e => [...e.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join(' ');
+  const txt = [...document.querySelectorAll('body *')].find(e => vis(e) && /cookie|куки/i.test(own(e)));
+  if (!txt) return false;
+  let box = txt;
+  for (let i = 0; i < 5 && box; i++, box = box.parentElement) {
+    const btn = [...box.querySelectorAll('button, [role=button], a')].find(b => vis(b) &&
+      /^\s*(accept|принять|ок|ok|понятно|хорошо)\s*$/i.test(b.innerText || ''));
+    if (btn) { btn.setAttribute('data-vke-cookie', '1'); return true; } }
+  return false; }"""
+
+
+def accept_cookies(page) -> None:
+    try:
+        if page.evaluate(FIND_COOKIE_OK):
+            page.locator("[data-vke-cookie]").first.click(timeout=3000)
+            say("плашка про cookie — принял")
+            pause(page, 500, 900)
+    except Exception:
+        pass
 
 
 def appear(loc, ms: int = WAIT_MS) -> bool:
@@ -1045,6 +1074,7 @@ def open_personal(page) -> None:
         except Exception as exc:
             raise RuntimeError(f"«Мои данные» не перезагрузились: {exc.__class__.__name__}") from None
     pause(page, 2000, 3000)
+    accept_cookies(page)
     watch(page)
 
 
@@ -1392,7 +1422,17 @@ def _personal_try(page, task: dict, res: dict, steps: list, tries: int):
         diag(page, task, "personal_unset")
         return "error:" + NOT_SET, set(changed), checks, False
     res.setdefault("_pressed", set()).update(s for s in steps if s in changed)
-    return press_save(page, f["save"].first, grey_ok=True), set(changed), checks, True
+    outcome = press_save(page, f["save"].first, grey_ok=True)
+    # «Что-то пошло не так» — как человек: окно закрыли (press_save уже), пару секунд
+    # подождали и нажали «Сохранить» ещё раз на той же странице (пользователь, 2026-12).
+    # Имя — только если VK ответил ошибкой (не принял): иначе оно могло уйти на проверку
+    for again in range(SAME_PAGE_RESAVES):
+        if outcome != "error:" + GLITCH_TEXT or ("name" in changed and not save_refused()):
+            break
+        say(f"«Мои данные»: {GLITCH_TEXT} — закрыл окно, жму «Сохранить» ещё раз ({again + 1})")
+        pause(page, 2500, 4000)
+        outcome = press_save(page, f["save"].first, grey_ok=True)
+    return outcome, set(changed), checks, True
 
 
 def form_value(f: dict, s: str) -> str:
