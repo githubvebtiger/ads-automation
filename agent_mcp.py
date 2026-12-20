@@ -3,7 +3,9 @@
 Агент работает как выдающий: создаёт заявки, видит те, что ждут выдачи, заполняет
 их (логин:пароль), правит прокси и ID VK, повторяет вход и меняет данные упавшим
 аккаунтам. Плюс правка страниц VK вошедшим аккаунтам (как у админа на сайте; фото —
-только из папки на сервере). Удалять и отменять он не может — этого здесь просто нет. Каждое его
+только из папки на сервере). Видит итоги проверки аккаунтов, ищет по папке и сотруднику,
+смотрит ленту событий и сводку. Удалять не может, отменять — только свои заявки, пока
+их не выдали. Каждое его
 действие пишется в журнал аккаунта с пометкой «агент».
 
 Вход — ключом из «Доступов» (выпускает админ, ключ виден один раз, отзывается там же):
@@ -16,11 +18,13 @@
 Пароли, логины и прокси агент отправляет, но обратно не получает: в ответах их нет.
 """
 
+import csv
 import json
 import random
 import re
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
@@ -48,8 +52,12 @@ INSTRUCTIONS = (
     "или логин — replace_credentials, мёртвый прокси — set_proxy, затем retry_login; "
     "капча и 2FA решаются только человеком. Страницу VK (имя, пол, дата, город, фото, "
     "закрытый профиль) меняет vk_profile_edit, итог — vk_profile_edit_status. "
-    "За один вызов — не больше 80 аккаунтов. "
-    "Удалять и отменять заявки нельзя: попроси человека.")
+    "Обзор: итоги проверки аккаунтов — vk_check_results, поиск по папке, сотруднику и "
+    "состоянию — find_accounts, что произошло за часы — recent_events, сводка по папкам "
+    "и сотрудникам — summary. "
+    "За один вызов — не больше 80 аккаунтов. Отменить можно только свои заявки, пока их "
+    "не выдали (cancel_my_requests); удалять и отменять чужие нельзя: попроси человека. "
+    "Всё время в ответах — местное время сервера.")
 
 
 def _w():
@@ -96,12 +104,26 @@ def _status(st) -> str:
     return st
 
 
+def _local(ts) -> str:
+    """Время базы (UTC) → местное время сервера «ГГГГ-ММ-ДД ЧЧ:ММ»: в нём же пишет
+    проверка аккаунтов, так агент сравнивает одно с другим."""
+    try:
+        d = datetime.fromisoformat(str(ts or ""))
+    except ValueError:
+        return str(ts or "")[:16]
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=timezone.utc)
+    return d.astimezone().strftime("%Y-%m-%d %H:%M")
+
+
 def _plain(a: dict, names: dict, req: dict) -> dict:
     """Аккаунт для агента: статус, заявка, папка — без логина, пароля и прокси."""
     v = _w()._acc_view(a, names, req, with_creds=False, with_proxy=False)
     keep = ("name", "label", "cls", "requested_by", "requested_at", "reason_label", "folder",
             "new_profile", "has_proxy", "updated_at")
     out = {k: v.get(k) for k in keep}
+    for k in ("requested_at", "updated_at"):
+        out[k] = _local(out[k]) if out[k] else ""
     out["status"] = _status(v.get("status"))
     out["has_credentials"] = bool((a.get("vk_login") or "").strip())
     out["has_vk_id"] = bool((a.get("vk_id") or "").strip())
@@ -115,7 +137,7 @@ def _log(conn, name: str, n: int = LOG_LINES) -> list[str]:
         d = it.get("detail") or ""
         if it.get("kind") == "status":
             d = bot.status_label(d) + (f" ({_status(d)})" if d.startswith("error") else "")
-        lines.append(f"{(it.get('ts') or '')[:16].replace('T', ' ')} {it.get('kind')}: {_scrub(d)[:300]}")
+        lines.append(f"{_local(it.get('ts'))} {it.get('kind')}: {_scrub(d)[:300]}")
     return lines
 
 
@@ -204,6 +226,12 @@ def t_employees(agent, args):
                              for p in ppl), key=lambda x: x["name"].casefold())}
 
 
+_MADE = "оформил заявку на"     # отметка в журнале: по ней агент узнаёт свои заявки
+
+
+def _own_tag(agent, ticket) -> str:
+    return f"[{ticket or ''}|{agent['chat_id']}]"
+
 _REASONS = {"ban_hook": "ban_hook", "бан": "ban_hook", "бан за хук": "ban_hook",
             "suspicious": "suspicious", "подозрительный": "suspicious", "подозрение": "suspicious"}
 
@@ -246,7 +274,8 @@ def t_create_request(agent, args):
     r = W.api_request(W.RequestBody(names="\n".join(lines), target=emp["chat"], reason=reason),
                       agent) if lines else {"created": 0, "names": [], "unknown": []}
     made = list(r.get("names") or [])
-    _mark(agent, made, f"оформил заявку на {emp['name']}")
+    # номер заявки и ключа — чтобы потом отменить только свою (подписи ключей бывают одинаковые)
+    _mark(agent, made, f"{_MADE} {emp['name']} {_own_tag(agent, r.get('ticket'))}")
     return {"employee": emp["name"], "created": r["created"], "requested": made,
             "already_open_or_in_work": [n for n in asked if n not in made],
             "not_found_in_antik_check_spelling": r.get("unknown") or []}
@@ -558,6 +587,236 @@ def t_retry_login(agent, args):
             "refused_deletion_pending_ask_human": sorted(held)}
 
 
+# --- обзор: проверка аккаунтов, поиск, лента, сводка ---------------------------------
+
+CHECK_CSV = Path(__file__).resolve().parent / "data" / "vk_check.csv"   # пишет ops/check_vk.py
+MAX_LIST = 300                  # строк в ответе обзорных инструментов
+
+
+def _num(args, key, default, lo, hi):
+    try:
+        v = float(args.get(key) if args.get(key) not in (None, "") else default)
+    except (TypeError, ValueError):
+        v = default
+    return max(lo, min(v, hi))
+
+
+def _norm(s) -> str:
+    return " ".join(str(s or "").split()).casefold()
+
+
+def _folder_hit(folder, q: str) -> bool:
+    """«Альва 1» находит «[Нокс] Альва 1», но не «Альва 10»."""
+    return bool(q) and re.search(r"(?<!\w)" + re.escape(q) + r"(?!\w)", _norm(folder)) is not None
+
+
+def t_vk_check_results(agent, args):
+    hours = _num(args, "hours", 72, 1, 24 * 30)
+    want = _norm(args.get("result"))
+    q = _norm(args.get("folder"))
+    limit = int(_num(args, "limit", 200, 1, MAX_LIST))
+    if not CHECK_CSV.exists():
+        return {"error": "проверку аккаунтов ещё не запускали (на сервере ops/check_vk.py)"}
+    since = datetime.now() - timedelta(hours=hours)        # check_vk пишет местное время
+    last: dict = {}
+    with CHECK_CSV.open(encoding="utf-8-sig", newline="") as f:
+        for r in csv.DictReader(f, delimiter=";"):
+            try:
+                at = datetime.fromisoformat(r.get("проверен") or "")
+            except ValueError:
+                continue
+            if at >= since:                 # файл дописывается по порядку: последняя строка — итог
+                # по имени, а не id профиля: после замены у аккаунта новый профиль,
+                # и бан старого не должен висеть рядом со свежим «активен»
+                last[_norm(r.get("аккаунт")) or r.get("id профиля") or ""] = r
+    rows = list(last.values())
+    counts: dict = {}
+    for r in rows:
+        counts[r.get("итог") or ""] = counts.get(r.get("итог") or "", 0) + 1
+    rows = [r for r in rows if (not want or _norm(r.get("итог")) == want)
+            and (not q or _folder_hit(r.get("папка"), q))]
+    rows.sort(key=lambda r: (r.get("папка") or "", r.get("аккаунт") or ""))
+    with db.connect() as conn:
+        req, items = db.latest_requests(conn), []
+        for r in rows[:limit]:
+            a = db.get_account(conn, (r.get("аккаунт") or "").strip()) or {}
+            checked = datetime.fromisoformat(r["проверен"]).astimezone(timezone.utc)
+            asked = (req.get(a.get("name")) or {}).get("at") or ""
+            items.append({"name": r.get("аккаунт"), "folder": r.get("папка"),
+                          "result": r.get("итог"), "detail": _why(r.get("подробности")),
+                          "checked_at": r.get("проверен")[:16].replace("T", " "),
+                          # после проверки была заявка — итог про старый профиль, не действуй по нему
+                          "request_after_check": bool(asked) and asked > checked.isoformat(timespec="seconds"),
+                          "in_panel": bool(a),
+                          "panel_status": bot.status_label(a.get("status")) if a else "",
+                          "open_request": (a.get("request") or "") == "requested",
+                          "in_work": bool((a.get("action") or "").strip())})
+    return {"hours": hours, "counts_all_folders": counts, "count": len(rows),
+            "shown": len(items), "items": items}
+
+
+def _state(a) -> str:
+    """ok | wait | problem | cancelled | deleted. Отменённая заявка — живой аккаунт
+    (у бота это «deleted» для сводок), в обзоре его не прячем."""
+    return "cancelled" if (a.get("status") or "") == "cancelled" else bot._status_class(a.get("status"))
+
+
+def t_find_accounts(agent, args):
+    q = _norm(args.get("folder"))
+    name_q = _norm(args.get("name"))
+    cls = _norm(args.get("state"))
+    within = _num(args, "updated_within_hours", 0, 0, 24 * 90)
+    older = _num(args, "not_updated_hours", 0, 0, 24 * 90)
+    limit = int(_num(args, "limit", 200, 1, MAX_LIST))
+    now = datetime.now(timezone.utc)
+    with db.connect() as conn:
+        chat = None
+        if str(args.get("employee") or "").strip():
+            emp, options = _find_employee(conn, args.get("employee"))
+            if not emp:
+                return {"error": ("сотрудник не однозначен: " + ", ".join(options[:10])) if options
+                        else "сотрудника не нашёл — посмотри employees"}
+            chat = emp["chat"]
+        names, req = db.list_names(conn), db.latest_requests(conn)
+        hits = []
+        for a in db.list_accounts(conn):
+            c = _state(a)
+            if c == "deleted" and cls != "deleted":
+                continue
+            if cls and cls != c:
+                continue
+            if q and not _folder_hit(a.get("folder"), q):
+                continue
+            if name_q and not (_norm(a.get("name")).startswith(name_q) if name_q[0].isdigit()
+                               else name_q in _norm(a.get("name"))):
+                continue                    # «2.1.» — с начала имени, иначе нашлись бы 12.1.x
+            if chat is not None and str(a.get("requested_chat") or "") != str(chat):
+                continue
+            if args.get("in_work") is not None and bool((a.get("action") or "").strip()) != bool(args["in_work"]):
+                continue
+            if args.get("open_request") is not None and \
+                    ((a.get("request") or "") == "requested") != bool(args["open_request"]):
+                continue
+            if within or older:
+                try:
+                    up = datetime.fromisoformat(a.get("updated_at") or "")
+                    up = up if up.tzinfo else up.replace(tzinfo=timezone.utc)
+                except ValueError:
+                    continue
+                if within and up < now - timedelta(hours=within):
+                    continue
+                if older and up > now - timedelta(hours=older):
+                    continue
+            hits.append(a)
+        hits.sort(key=lambda a: a.get("updated_at") or "", reverse=True)
+        items = [_plain(a, names, req) for a in hits[:limit]]
+    counts: dict = {}
+    for a in hits:
+        k = bot.status_label(a.get("status"))
+        counts[k] = counts.get(k, 0) + 1
+    return {"count": len(hits), "shown": len(items), "by_status": counts, "items": items}
+
+
+_FEED_SKIP = ("tg_",)            # Telegram — отдельно, агенту пока не отдаём
+
+
+def t_recent_events(agent, args):
+    hours = _num(args, "hours", 24, 0.25, 24 * 14)
+    q = _norm(args.get("folder"))
+    limit = int(_num(args, "limit", 150, 1, MAX_LIST))
+    since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat(timespec="seconds")
+    with db.connect() as conn:
+        rows = conn.execute("SELECT name, ts, kind, detail FROM account_log WHERE ts >= ? "
+                            "ORDER BY id DESC", (since,)).fetchall()
+        folders = {a["name"]: a.get("folder") or "" for a in db.list_accounts(conn)} if q else {}
+    events, summary = [], {"logged_in": 0, "new_errors": {}, "requests": 0, "issued": 0,
+                           "cancelled": 0, "deleted": 0}
+    seen_ok, seen_err = set(), {}           # считаем аккаунты, а не события: повторы входа не раздувают
+    for r in rows:
+        kind, d, name = r["kind"] or "", r["detail"] or "", r["name"] or ""
+        if kind.startswith(_FEED_SKIP) or (q and not _folder_hit(folders.get(name), q)):
+            continue
+        if kind == "status":
+            c = bot._status_class(d)
+            text = bot.status_label(d) + (f" ({_status(d)})" if d.startswith("error") else "")
+            if c == "ok":
+                seen_ok.add(name)
+            elif c == "problem":
+                seen_err.setdefault(text, set()).add(name)
+        else:
+            text = _why(d)[:300]
+            summary["requests"] += kind == "request"
+            summary["issued"] += kind == "fulfilled"
+            summary["cancelled"] += kind == "cancelled"
+            summary["deleted"] += kind == "deleted"
+        events.append({"at": _local(r["ts"]), "name": name,
+                       "kind": kind, "what": text})
+    summary["logged_in"] = len(seen_ok)
+    summary["new_errors"] = {k: len(v) for k, v in seen_err.items()}
+    return {"hours": hours, "summary": summary, "count": len(events),
+            "shown": min(len(events), limit), "events": events[:limit]}
+
+
+def t_summary(agent, args):
+    by = _norm(args.get("by")) or "folder"
+    if by not in ("folder", "employee"):
+        return {"error": "by: folder или employee"}
+    with db.connect() as conn:
+        names = db.list_names(conn)
+        groups: dict = {}
+        for a in db.list_accounts(conn):
+            c = _state(a)
+            if c == "deleted":
+                continue
+            if by == "folder":
+                key = a.get("folder") or "(без папки)"
+            else:
+                ch = str(a.get("requested_chat") or "")
+                key = names.get(ch) or a.get("requested_by") or ("id " + ch if ch else "(без сотрудника)")
+            g = groups.setdefault(key, {"total": 0, "ok": 0, "wait": 0, "problem": 0,
+                                        "cancelled": 0, "in_work": 0, "open_requests": 0})
+            g["total"] += 1
+            g[c] += 1
+            g["in_work"] += bool((a.get("action") or "").strip())
+            g["open_requests"] += (a.get("request") or "") == "requested"
+    return {"by": by, "groups": [{"name": k, **v} for k, v in sorted(groups.items())]}
+
+
+# --- отмена своих заявок -------------------------------------------------------------
+
+
+def _made_by_agent(conn, name: str, agent, req: dict) -> bool:
+    """Последнюю заявку аккаунта оформил этот ключ: в его отметке — номер этой заявки."""
+    ticket = (req.get(name) or {}).get("ticket") or ""
+    return bool(ticket) and conn.execute(
+        "SELECT 1 FROM account_log WHERE name=? AND kind='agent' AND instr(detail, ?) > 0 LIMIT 1",
+        (name, _own_tag(agent, ticket))).fetchone() is not None
+
+
+def t_cancel_my_requests(agent, args):
+    names = _names(args)
+    if (bad := _too_many(len(names))):
+        return bad
+    done, refused = [], {}
+    with db.connect() as conn:
+        db.lock_writes(conn)                # состояние не сменится между проверкой и отменой
+        req = db.latest_requests(conn)
+        for n in names:
+            a = db.get_account(conn, n)
+            if not a or (a.get("request") or "") != "requested":
+                refused[n] = "открытой заявки нет"
+            elif (a.get("action") or "").strip():
+                refused[n] = "по заявке уже идёт работа"
+            elif not _made_by_agent(conn, n, agent, req):
+                refused[n] = "заявку оформлял не ты — отменяет человек на сайте"
+            elif db.cancel_request(conn, n):
+                done.append(n)
+            else:
+                refused[n] = "не отменилась"
+    _mark(agent, done, "отменил свою заявку")
+    return {"cancelled": done, "refused": refused}
+
+
 _ITEM = {"type": "object", "properties": {"name": {"type": "string",
                                                     "description": "имя аккаунта как в панели, например «1.1.3 Иван Петров»"}}}
 
@@ -635,6 +894,48 @@ TOOLS = {
                                 ["proxy"], "аккаунты и их прокси")),
     "set_vk_id": (t_set_vk_id, True, "Вписать ID страницы VK аккаунтам.",
                   _items_schema({"vk_id": {"type": "string"}}, ["vk_id"], "аккаунты и их ID VK")),
+    "vk_check_results": (t_vk_check_results, False,
+                         "Итоги проверки аккаунтов в антике (активен, в бане, разлогинен, прокси не "
+                         "работает, ошибка) за последние часы — по последней проверке каждого профиля; "
+                         "рядом — статус в панели, открыта ли заявка, в работе ли. Забаненным без "
+                         "заявки — create_request, с мёртвым прокси — set_proxy.",
+                         {"type": "object", "properties": {
+                             "hours": {"type": "number", "description": "за сколько часов (по умолчанию 72)"},
+                             "result": {"type": "string", "description": "только такой итог, например «в бане»"},
+                             "folder": {"type": "string", "description": "папка, например «Альва 1»"},
+                             "limit": {"type": "integer", "maximum": MAX_LIST}}}),
+    "find_accounts": (t_find_accounts, False,
+                      "Найти аккаунты по папке, сотруднику, состоянию и времени последнего изменения "
+                      "(например, вся пачка «Альва 2» или кто с ошибкой у Рикардо). Все условия "
+                      "необязательны и складываются.",
+                      {"type": "object", "properties": {
+                          "folder": {"type": "string", "description": "папка, например «Альва 1» (не «Альва 10»)"},
+                          "employee": {"type": "string", "description": "чьи заявки: имя, @ник или ник в антике"},
+                          "state": {"type": "string", "description": "ok — вошёл | wait — ждёт или идёт работа | problem — ошибка | cancelled — заявку отменили | deleted"},
+                          "name": {"type": "string", "description": "часть имени, например «2.1.» или «Никита»"},
+                          "in_work": {"type": "boolean", "description": "бот сейчас что-то делает"},
+                          "open_request": {"type": "boolean", "description": "заявка ждёт выдачи"},
+                          "updated_within_hours": {"type": "number", "description": "менялся не раньше, чем столько часов назад"},
+                          "not_updated_hours": {"type": "number", "description": "не менялся столько часов (зависшие)"},
+                          "limit": {"type": "integer", "maximum": MAX_LIST}}}),
+    "recent_events": (t_recent_events, False,
+                      "Что произошло за последние часы: кто вошёл, у кого какая ошибка, заявки, "
+                      "выдачи, отмены — сводкой и лентой (новые сверху).",
+                      {"type": "object", "properties": {
+                          "hours": {"type": "number", "description": "по умолчанию 24"},
+                          "folder": {"type": "string", "description": "только эта папка"},
+                          "limit": {"type": "integer", "maximum": MAX_LIST}}}),
+    "summary": (t_summary, False,
+                "Сводка по папкам или сотрудникам: сколько всего, вошли, ждут, с ошибкой, в работе, "
+                "с открытой заявкой.",
+                {"type": "object", "properties": {
+                    "by": {"type": "string", "enum": ["folder", "employee"]}}}),
+    "cancel_my_requests": (t_cancel_my_requests, True,
+                           "Отменить заявки, которые оформил ты сам (create_request), пока их не "
+                           "выдали и бот за них не взялся. Чужие отменяет человек на сайте.",
+                           {"type": "object", "properties": {"names": {
+                               "type": "array", "items": {"type": "string"}, "maxItems": MAX_ITEMS}},
+                            "required": ["names"]}),
     "retry_login": (t_retry_login, True,
                     "Повторить вход аккаунтам с ошибкой (после замены прокси или если VK сбоил).",
                     {"type": "object", "properties": {"names": {

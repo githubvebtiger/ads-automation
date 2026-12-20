@@ -99,9 +99,12 @@ def test_handshake_and_tool_list(client):
     assert note.status_code == 202
     names = {t["name"] for t in _rpc(client, key, "tools/list").json()["result"]["tools"]}
     assert names == {"vk_profile_edit", "vk_profile_edit_status", "employees", "create_request", "waiting_requests", "problems", "account_info", "fulfill_requests",
-                     "replace_credentials", "set_proxy", "set_vk_id", "retry_login"}
-    # удалять и отменять агенту нечем
-    assert not any(w in n for n in names for w in ("delete", "cancel", "remove"))
+                     "replace_credentials", "set_proxy", "set_vk_id", "retry_login",
+                     "vk_check_results", "find_accounts", "recent_events", "summary",
+                     "cancel_my_requests"}
+    # удалять агенту нечем, отменять — только свои заявки
+    assert not any(w in n for n in names for w in ("delete", "remove"))
+    assert [n for n in names if "cancel" in n] == ["cancel_my_requests"]
     assert client.get("/mcp", headers={"Authorization": f"Bearer {key}"}).status_code == 405
 
 
@@ -313,3 +316,126 @@ def test_vk_edit_rules_for_agent(client, monkeypatch):
 def test_agent_reasons_hide_url_tokens_and_paths():
     t = agent_mcp._why("см. https://oauth.vk.com/blank.html#access_token=abc123 и C:\\Program Files\\x\\y.png")
     assert "abc123" not in t and "Program" not in t and "https://oauth.vk.com/blank.html" in t
+
+
+def _acc(c, name, folder, status, chat=""):
+    db.upsert_account(c, {"name": name, "vk_login": "l" + name, "vk_password": "p"})
+    db.set_status(c, name, status)
+    c.execute("UPDATE accounts SET folder=?, requested_chat=? WHERE name=?", (folder, chat, name))
+
+
+def test_agent_overview_find_events_summary(client):
+    with db.connect() as c:
+        db.set_role(c, "901", "user")
+        db.set_name(c, "901", "Рикардо")
+        _acc(c, "1.1.1 Ия", "[Нокс] Альва 1", "logged_in", "901")
+        _acc(c, "1.1.2 Яна", "[Нокс] Альва 1", "wrong_password", "901")
+        _acc(c, "1.10.1 Ира", "[Нокс] Альва 10", "wrong_password")
+        db.log_event(c, "1.1.1 Ия", "tg_code", "код запросил 555")
+    key = _key(client)
+    r = _tool(client, key, "find_accounts", {"folder": "альва 1"})
+    assert {i["name"] for i in r["items"]} == {"1.1.1 Ия", "1.1.2 Яна"}       # не «Альва 10»
+    assert "vk_password" not in json.dumps(r) and "l1.1.1" not in json.dumps(r, ensure_ascii=False)
+    r = _tool(client, key, "find_accounts", {"state": "problem", "employee": "Рикардо"})
+    assert [i["name"] for i in r["items"]] == ["1.1.2 Яна"]
+    assert _tool(client, key, "find_accounts", {"not_updated_hours": 5})["count"] == 0
+    assert _tool(client, key, "find_accounts", {"updated_within_hours": 1})["count"] == 3
+    e = _tool(client, key, "recent_events", {"hours": 1})
+    assert e["summary"]["logged_in"] == 1 and sum(e["summary"]["new_errors"].values()) == 2
+    assert not any(x["kind"].startswith("tg_") for x in e["events"])
+    assert {x["name"] for x in _tool(client, key, "recent_events", {"folder": "Альва 10"})["events"]} \
+        == {"1.10.1 Ира"}
+    s = {g["name"]: g for g in _tool(client, key, "summary", {})["groups"]}
+    assert s["[Нокс] Альва 1"]["ok"] == 1 and s["[Нокс] Альва 1"]["problem"] == 1
+    s = {g["name"]: g for g in _tool(client, key, "summary", {"by": "employee"})["groups"]}
+    assert s["Рикардо"]["total"] == 2
+
+
+def test_agent_reads_vk_check_results(client, monkeypatch, tmp_path):
+    from datetime import datetime, timedelta
+    csv_path = tmp_path / "vk_check.csv"
+    monkeypatch.setattr(agent_mcp, "CHECK_CSV", csv_path)
+    key = _key(client)
+    assert "не запускали" in _tool(client, key, "vk_check_results", {})["error"]
+    now, old = datetime.now(), datetime.now() - timedelta(days=10)
+    rows = [(old, "[Нокс] Альва 1", "1.1.1 Ия", "в бане", "", "p1"),
+            (now - timedelta(hours=2), "[Нокс] Альва 1", "1.1.2 Яна", "ошибка", "UndetectableError", "p2"),
+            (now, "[Нокс] Альва 1", "1.1.2 Яна", "в бане", "", "p2"),
+            (now, "[Нокс] Альва 2", "1.2.1 Ира", "ошибка", "антик: cannot read C:\\Users\\x\\y", "p3")]
+    lines = ["проверен;папка;аккаунт;итог;подробности;id профиля"] + \
+        [";".join([r[0].isoformat(timespec="seconds"), *r[1:]]) for r in rows]
+    csv_path.write_text("\n".join(lines) + "\n", encoding="utf-8-sig")
+    with db.connect() as c:
+        _acc(c, "1.1.2 Яна", "[Нокс] Альва 1", "logged_in")
+    r = _tool(client, key, "vk_check_results", {})
+    assert r["counts_all_folders"] == {"в бане": 1, "ошибка": 1}           # старое и прежнее — не в счёт
+    yana = next(i for i in r["items"] if i["name"] == "1.1.2 Яна")
+    assert yana["result"] == "в бане" and yana["in_panel"] and not yana["open_request"]
+    assert "Users" not in json.dumps(r, ensure_ascii=False)
+    assert [i["name"] for i in _tool(client, key, "vk_check_results",
+                                     {"result": "в бане", "folder": "Альва 1"})["items"]] == ["1.1.2 Яна"]
+
+
+def test_agent_cancels_only_its_own_open_requests(client):
+    with db.connect() as c:
+        db.set_role(c, "901", "user")
+        db.set_name(c, "901", "Рикардо")
+    key = _key(client)
+    _tool(client, key, "create_request", {"accounts": [{"name": "3.1.1 Ия"}, {"name": "3.1.2 Яна"}],
+                                          "reason": "бан"})
+    client.post("/api/request", json={"names": "3.1.3 Ира", "target": "901", "reason": "ban_hook"},
+                headers=_admin())
+    with db.connect() as c:
+        assert db.get_account(c, "3.1.3 Ира")["request"] == "requested"
+        c.execute("UPDATE accounts SET action='replace' WHERE name='3.1.2 Яна'")
+    r = _tool(client, key, "cancel_my_requests", {"names": ["3.1.1 Ия", "3.1.2 Яна", "3.1.3 Ира", "нет"]})
+    assert r["cancelled"] == ["3.1.1 Ия"]
+    assert "работа" in r["refused"]["3.1.2 Яна"] and "не ты" in r["refused"]["3.1.3 Ира"]
+    assert "нет" in r["refused"]["нет"]
+    with db.connect() as c:
+        assert db.get_account(c, "3.1.1 Ия")["status"] == "cancelled"
+        assert db.get_account(c, "3.1.3 Ира")["request"] == "requested"
+    # заявку, оформленную агентом, переоформил человек — уже не его
+    _tool(client, key, "create_request", {"accounts": [{"name": "3.1.4 Ада"}], "reason": "бан"})
+    with db.connect() as c:
+        db.cancel_request(c, "3.1.4 Ада")
+    client.post("/api/request", json={"names": "3.1.4 Ада", "target": "901", "reason": "ban_hook"},
+                headers=_admin())
+    assert "не ты" in _tool(client, key, "cancel_my_requests", {"names": ["3.1.4 Ада"]})["refused"]["3.1.4 Ада"]
+
+
+def test_agent_review_fixes_for_overview(client, monkeypatch, tmp_path):
+    from datetime import datetime, timedelta
+    with db.connect() as c:
+        db.set_role(c, "901", "user")
+        db.set_name(c, "901", "Рикардо")
+        _acc(c, "2.1.1 Ия", "F", "logged_in")
+        _acc(c, "12.1.1 Яна", "F", "logged_in")
+        _acc(c, "2.1.2 Ира", "F", "error: UndetectableError: x")
+        db.set_status(c, "2.1.2 Ира", "wrong_password")
+        db.set_status(c, "2.1.2 Ира", "error: UndetectableError: y")
+    key = _key(client)
+    assert {i["name"] for i in _tool(client, key, "find_accounts", {"name": "2.1."})["items"]} == \
+        {"2.1.1 Ия", "2.1.2 Ира"}
+    errs = _tool(client, key, "recent_events", {})["summary"]["new_errors"]
+    assert any("UndetectableError" in k and v == 1 for k, v in errs.items())   # аккаунт, а не события
+    # ключ с той же подписью не отменит чужую заявку агента
+    other = _key(client)
+    _tool(client, key, "create_request", {"accounts": [{"name": "4.1.1 Ада"}], "reason": "бан"})
+    assert "не ты" in _tool(client, other, "cancel_my_requests", {"names": ["4.1.1 Ада"]})["refused"]["4.1.1 Ада"]
+    assert _tool(client, key, "cancel_my_requests", {"names": ["4.1.1 Ада"]})["cancelled"] == ["4.1.1 Ада"]
+    s = {g["name"]: g for g in _tool(client, key, "summary", {})["groups"]}
+    assert s["(без папки)"]["cancelled"] == 1                         # отменённый не пропал
+    assert _tool(client, key, "find_accounts", {"state": "cancelled"})["count"] == 1
+    # бан старого профиля не висит рядом со свежим итогом; заявка после проверки — помечена
+    csv_path = tmp_path / "vk_check.csv"
+    monkeypatch.setattr(agent_mcp, "CHECK_CSV", csv_path)
+    t0 = datetime.now() - timedelta(hours=3)
+    rows = [(t0, "F", "2.1.1 Ия", "в бане", "", "old"), (t0 + timedelta(hours=1), "F", "2.1.1 Ия", "активен", "", "new"),
+            (t0, "F", "4.1.1 Ада", "в бане", "", "p9")]
+    csv_path.write_text("\n".join(["проверен;папка;аккаунт;итог;подробности;id профиля"] +
+                                  [";".join([r[0].isoformat(timespec="seconds"), *r[1:]]) for r in rows]) + "\n",
+                        encoding="utf-8-sig")
+    r = {i["name"]: i for i in _tool(client, key, "vk_check_results", {})["items"]}
+    assert r["2.1.1 Ия"]["result"] == "активен" and not r["2.1.1 Ия"]["request_after_check"]
+    assert r["4.1.1 Ада"]["request_after_check"]
