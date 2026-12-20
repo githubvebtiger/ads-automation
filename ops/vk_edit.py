@@ -322,7 +322,7 @@ def is_locked(el) -> bool:
     try:
         return bool(el.evaluate(
             "e => e.disabled || e.getAttribute('aria-disabled') === 'true' || "
-            "!!e.closest('[aria-disabled=true], fieldset[disabled]')"))
+            "!!e.closest('[aria-disabled=true], fieldset[disabled]')", timeout=3000))
     except Exception:
         return False
 
@@ -572,12 +572,30 @@ def personal_fields(page) -> dict | None:
     if not appear(out["last"]):
         return None
     appear(sex, 5000)
+    # поля появляются раньше данных: пока VK их не заполнил, списки пустые и закрыты —
+    # прочитанное тогда было бы неправдой (1.1.1, 2026-12: «не вышло», а всё сохранилось)
+    for _ in range(20):
+        try:
+            if sex.count() and not is_locked(sex.first) and norm(value_of(sex.first)) \
+                    and norm(value_of(out["last"].first)):
+                break
+        except Exception:
+            pass
+        pause(page, 400, 600)
     try:
         labels = [b.get_attribute("aria-label") or "" for b in boxes.all()]
         i = labels.index("Пол")
         out["date"] = [boxes.nth(i + k) for k in (1, 2, 3)] if len(labels) >= i + 4 else []
     except ValueError:
         out["date"] = []
+    # и списки даты: пустые до заполнения — иначе «года нет» и лишняя правка
+    for _ in range(10):
+        try:
+            if all(norm(value_of(el)) for el in out["date"]):
+                break
+        except Exception:
+            pass
+        pause(page, 400, 600)
     return out
 
 
@@ -588,16 +606,118 @@ def bday_checks(bday: str):
             (lambda t: norm(t) == str(y)))
 
 
+def open_personal(page) -> None:
+    """«Мои данные» заново. Адрес с #/personal, по которому уже стоим, браузер не
+    перезагружает — тогда форма осталась бы в прежнем виде, поэтому перезагружаем сами."""
+    goto(page, PERSONAL_URL)
+    try:
+        page.reload(wait_until="domcontentloaded", timeout=45000)
+    except Exception as exc:
+        raise RuntimeError(f"«Мои данные» не перезагрузились: {exc.__class__.__name__}") from None
+    pause(page, 2000, 3000)
+    watch(page)
+
+
+def personal_checks(task: dict, f: dict, keep_year: bool):
+    """Проверки трёх списков даты. Случайную дату (keep_year) не трогаем, если на странице
+    уже полная дата того же года."""
+    checks = bday_checks(task["bday"])
+    if keep_year and len(f["date"]) == 3:
+        d0, m0, y0 = (norm(value_of(el)) for el in f["date"])
+        if checks[2](y0) and re.fullmatch(r"\d{1,2}", d0) and any(re.search(p, m0) for p in MONTHS):
+            return ((lambda t: True), (lambda t: True), checks[2])
+    return checks
+
+
+def personal_matches(task: dict, f: dict, s: str) -> bool:
+    """На форме уже то, что просили по шагу s."""
+    if s == "name":
+        return norm(value_of(f["first"].first)) == norm(task["first"]) and \
+            norm(value_of(f["last"].first)) == norm(task["last"])
+    if s == "sex":
+        return bool(f["sex"].count()) and \
+            norm(value_of(f["sex"].first)) == SEX_TEXT.get(task.get("sex"), "")
+    if s == "bday":
+        checks = personal_checks(task, f, bool(task.get("bday_keep_year")))
+        return len(f["date"]) == 3 and all(ok(value_of(el)) for el, ok in zip(f["date"], checks))
+    return False
+
+
+def _personal_guarded(page, task: dict, res: dict) -> None:
+    """Один заход; сбой страницы — причиной у несделанных шагов, а не падением всей правки:
+    дальше ещё перепроверка по форме."""
+    try:
+        _personal_once(page, task, res)
+    except (Halt, Skip):
+        raise
+    except Exception as exc:
+        say(traceback.format_exc())
+        diag(page, task, "personal_error")
+        for s in ("name", "sex", "bday"):
+            if s in task["steps"] and s not in res["done"] and s not in res["pending"] \
+                    and s not in res["failed"]:
+                res["failed"][s] = human_error(exc)
+
+
+def _personal_recheck(page, task: dict, res: dict, pressed: set) -> None:
+    """Что числится «не вышло», ещё раз смотрим на свежей форме: VK мог всё сохранить,
+    а мы — прочитать раньше времени или споткнуться о страницу. Совпало — засчитываем,
+    чтобы не гонять правку повторно."""
+    left = [s for s in ("name", "sex", "bday") if s in task["steps"] and s in res["failed"]]
+    if not left:
+        return
+    if time.monotonic() > task.get("deadline_at", float("inf")) - 90:
+        say("«Мои данные»: на перепроверку времени нет")
+        return
+    try:
+        open_personal(page)
+        f = personal_fields(page)
+    except (Halt, Skip):
+        raise
+    except Exception:
+        return
+    if not f:
+        return
+    for s in left:
+        try:
+            ok = personal_matches(task, f, s)
+        except Exception:
+            ok = False
+        if ok:
+            say(f"«Мои данные»: {STEP_TEXT[s]} на странице уже как надо — "
+                f"засчитываю (было: {res['failed'][s]})")
+            res["failed"].pop(s)
+            res["done"].append(s)
+            if s not in pressed:
+                res["same"].append(s)
+
+
 def edit_personal(page, task: dict, res: dict) -> None:
     """Имя, фамилия, пол, дата рождения — одна форма «Мои данные», одна кнопка.
     VK иногда отвечает на сохранение «Что-то пошло не так» или молча не сохраняет часть
-    полей — тогда ещё один заход, только по тому, что не сохранилось (как сделал бы человек)."""
-    _personal_once(page, task, res)
+    полей — тогда ещё один заход, только по тому, что не сохранилось (как сделал бы человек).
+    Перед вторым заходом и в конце — перепроверка по свежей форме."""
+    pressed = res.setdefault("_pressed", set())     # по каким шагам жали «Сохранить»
+    try:
+        _personal_flow(page, task, res, pressed)
+    finally:
+        res.pop("_pressed", None)
+
+
+def _personal_flow(page, task: dict, res: dict, pressed: set) -> None:
+    _personal_guarded(page, task, res)
+    _personal_recheck(page, task, res, pressed)
     # имя VK может молча отправить на проверку — повторная заявка на смену имени ни к чему,
     # поэтому его повторяем только после явного сбоя
-    again = [s for s in ("name", "sex", "bday") if s in task["steps"]
-             and (res["failed"].get(s) or "").startswith(
-                 (GLITCH_TEXT,) if s == "name" else ("VK не сохранил", GLITCH_TEXT))]
+    # пол и дату — ещё и после «не нажимается»: список мог быть занят, пока VK грузил форму
+    def retry(s):
+        why = res["failed"].get(s) or ""
+        # не дошли до отправки: сбой страницы или форму не сохраняли из-за соседнего поля
+        stuck = why.startswith(("VK не ответил вовремя", "не сохраняли")) or "не нажимается" in why
+        if s == "name":       # имя — только если его ещё не отправляли
+            return why.startswith(GLITCH_TEXT) or (stuck and "name" not in pressed)
+        return why.startswith(("VK не сохранил", GLITCH_TEXT)) or stuck
+    again = [s for s in ("name", "sex", "bday") if s in task["steps"] and retry(s)]
     if not again:
         return
     if time.monotonic() > task.get("deadline_at", float("inf")) - 150:
@@ -608,16 +728,17 @@ def edit_personal(page, task: dict, res: dict) -> None:
         res["failed"].pop(s)
     pause(page, 4000, 7000)
     n = len(res["same"])
-    _personal_once(page, dict(task, steps=again), res)
+    _personal_guarded(page, dict(task, steps=again), res)
     # в первый заход эти поля уже меняли: «уже было» про них было бы неправдой
-    res["same"][n:] = [s for s in res["same"][n:] if s not in again]
+    res["same"][n:] = [s for s in res["same"][n:] if s not in again or s not in pressed]
+    _personal_recheck(page, task, res, pressed)
 
 
 def _personal_once(page, task: dict, res: dict) -> None:
     steps = [s for s in ("name", "sex", "bday") if s in task["steps"]]
     if not steps:
         return
-    goto(page, PERSONAL_URL)
+    open_personal(page)
     f = personal_fields(page)
     if not f:
         diag(page, task, "personal")
@@ -632,12 +753,8 @@ def _personal_once(page, task: dict, res: dict) -> None:
             res["failed"][s] = why
         return
     want_sex = SEX_TEXT.get(task.get("sex"), "")
-    checks = bday_checks(task["bday"]) if "bday" in steps else ()
-    if checks and task.get("bday_keep_year") and len(f["date"]) == 3:
-        # дату выбрали наугад: если на странице уже полная дата этого года — оставляем её
-        d0, m0, y0 = (norm(value_of(el)) for el in f["date"])
-        if checks[2](y0) and re.fullmatch(r"\d{1,2}", d0) and any(re.search(p, m0) for p in MONTHS):
-            checks = ((lambda t: True), (lambda t: True), checks[2])
+    # дату выбрали наугад: если на странице уже полная дата этого года — оставляем её
+    checks = personal_checks(task, f, bool(task.get("bday_keep_year"))) if "bday" in steps else ()
     miss, changed = {}, []
     if "name" in steps:
         # оба поля — до первого ввода: иначе осталась бы новая фамилия со старым именем
@@ -685,15 +802,23 @@ def _personal_once(page, task: dict, res: dict) -> None:
         res["done"] += steps                      # всё уже так, как просили — не сохраняем
         res["same"] += steps
         return
+    res.setdefault("_pressed", set()).update(s for s in steps if s in changed)
     outcome = press_save(page, f["save"].first)
     if outcome.startswith("error:"):
         diag(page, task, "personal_save")
         for s in steps:
             res["failed"][s] = outcome[6:]
         return
-    # проверяем по самой форме после перезагрузки: ей верим больше, чем всплывашке
+    # проверяем по самой форме после перезагрузки: ей верим больше, чем всплывашке.
+    # VK не ответил — сначала даём запросу дойти: перезагрузка оборвала бы сохранение
     pause(page, 1500, 2500)
-    goto(page, PERSONAL_URL)
+    if outcome == "unknown":
+        try:
+            page.wait_for_load_state("networkidle", timeout=15000)
+        except Exception:
+            pass
+        pause(page, 3000, 5000)
+    open_personal(page)
     f = personal_fields(page)
     if not f:
         diag(page, task, "personal_check")

@@ -680,6 +680,7 @@ class _El:
 
 def _personal(monkeypatch, form):
     monkeypatch.setattr(script, "goto", lambda *a: None)
+    monkeypatch.setattr(script, "open_personal", lambda *a: None)
     monkeypatch.setattr(script, "pause", lambda *a: None)
     monkeypatch.setattr(script, "diag", lambda *a: None)
     monkeypatch.setattr(script, "body", lambda *a: "")
@@ -713,7 +714,7 @@ class _Combo:
     def __init__(self, value, locked=False, stuck=False, takes=True):
         self.value, self.locked, self.stuck, self.takes = value, locked, stuck, takes
 
-    def evaluate(self, js):
+    def evaluate(self, js, timeout=0):
         return self.locked
 
     def click(self, timeout=0):
@@ -1126,6 +1127,7 @@ def test_personal_second_try_only_for_unsaved(monkeypatch):
         calls.append(list(task["steps"]))
         if len(calls) == 1:
             res["done"].append("name")
+            res["_pressed"].update(["name", "sex", "bday"])     # «Сохранить» нажимали
             res["failed"].update(sex="VK не сохранил пол", bday=script.GLITCH_TEXT)
         else:
             res["done"] += task["steps"]
@@ -1296,3 +1298,64 @@ def test_plan_private_only_when_asked():
     assert vk_edit.steps_of({"private": True, "first": "А", "last": "Б"}) == ["name", "private"]
     with pytest.raises(ValueError):
         vk_edit.plan_item({"private": "false"}, set())      # только настоящее true
+
+
+def test_personal_recheck_counts_what_vk_actually_saved(monkeypatch):
+    # первый заход споткнулся о «Пол», а VK всё сохранил — засчитываем, второй заход не нужен
+    form = {"first": _El("Илья"), "last": _El("Михайлович"), "sex": _El("Мужской"),
+            "date": [_El("6"), _El("января"), _El("1993")], "save": _El("")}
+    _personal(monkeypatch, form)
+    calls = []
+
+    def once(page, task, res):
+        calls.append(list(task["steps"]))
+        res["_pressed"].update(["sex", "bday"])
+        raise RuntimeError("Timeout 30000ms exceeded. Call log: get_by_role(\"combobox\", name=\"Пол\")")
+    monkeypatch.setattr(script, "_personal_once", once)
+    res = {"done": [], "pending": [], "failed": {}, "same": []}
+    task = {"steps": ["sex", "bday"], "sex": "m", "bday": "06.01.1993"}
+    script.edit_personal(None, task, res)
+    assert calls == [["sex", "bday"]]                      # повтора не было
+    assert res["done"] == ["sex", "bday"] and not res["failed"] and not res["same"]
+    assert "_pressed" not in res                           # служебное в итог не уходит
+    # «Сохранить» не жали, а на странице уже так — это «уже было»
+    def once2(page, task, res):
+        raise RuntimeError("Timeout 30000ms exceeded. Call log: x")
+    monkeypatch.setattr(script, "_personal_once", once2)
+    res = {"done": [], "pending": [], "failed": {}, "same": []}
+    script.edit_personal(None, task, res)
+    assert res["same"] == ["sex", "bday"]
+    # на странице не то — остаётся «не вышло» с понятной причиной
+    form["sex"].value = "Женский"
+    calls.clear()
+    res = {"done": [], "pending": [], "failed": {}, "same": []}
+    monkeypatch.setattr(script, "_personal_once", once2)
+    script.edit_personal(None, {"steps": ["sex"], "sex": "m"}, res)
+    assert res["failed"]["sex"] == "VK не ответил вовремя — страница не отреагировала"
+
+
+def test_personal_name_retried_only_if_not_sent(monkeypatch):
+    calls = []
+
+    def once(page, task, res):
+        calls.append(list(task["steps"]))
+        if len(calls) == 1:
+            res["failed"]["name"] = "VK не ответил вовремя: «Введите имя» не нажимается"
+        else:
+            res["done"] += task["steps"]
+    monkeypatch.setattr(script, "_personal_once", once)
+    monkeypatch.setattr(script, "pause", lambda *a: None)
+    monkeypatch.setattr(script, "_personal_recheck", lambda *a: None)
+    res = {"done": [], "pending": [], "failed": {}, "same": []}
+    script.edit_personal(None, {"steps": ["name"]}, res)
+    assert calls == [["name"], ["name"]] and res["done"] == ["name"]     # не отправляли — повторили
+    calls.clear()
+
+    def once_sent(page, task, res):
+        calls.append(1)
+        res["_pressed"].add("name")
+        res["failed"]["name"] = "VK не ответил вовремя — страница не отреагировала"
+    monkeypatch.setattr(script, "_personal_once", once_sent)
+    res = {"done": [], "pending": [], "failed": {}, "same": []}
+    script.edit_personal(None, {"steps": ["name"]}, res)
+    assert calls == [1]                     # уже отправили — вторую заявку на имя не шлём
