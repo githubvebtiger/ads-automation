@@ -844,6 +844,8 @@ class _LangPage:
         self.keys.append(k)
 
     def evaluate(self, js, arg=None):
+        if "vke-ui-ru" in js:
+            return getattr(self, "ui", False)
         if "window.vk.lang" in js:
             return self.lang
         if "data-vke-lang" in js:
@@ -1638,3 +1640,30 @@ def test_log_save_hides_tokens(monkeypatch):
     script.log_save([])
     assert "не ушёл" in said[0]
 
+
+
+def test_lang_code_stale_but_page_russian(monkeypatch):
+    """Код языка старый, а страница уже на русском — не переключаем и не бросаем правку."""
+    page = _LangPage(3)
+    page.ui = True
+    _lang(monkeypatch, page)
+    res = {}
+    script.ensure_russian(page, {"name": "A"}, res)
+    assert not page.clicks and "lang" not in res
+    page = _LangPage(3, after=3)            # после выбора код тот же, а лента уже русская
+    _lang(monkeypatch, page)
+    orig = page.locator
+
+    def locator(sel):
+        loc = orig(sel)
+        if sel == "[data-vke-ru]":
+            def click(timeout=0):
+                page.clicks.append(sel)
+                page.ui = True
+            loc.first.click = click
+        return loc
+    page.locator = locator
+    res = {}
+    script.ensure_russian(page, {"name": "A"}, res)
+    assert page.clicks.count("[data-vke-ru]") == 1 and res["lang"] == 3
+    assert page.urls.count(script.vk_login.VK_FEED_URL) == 1

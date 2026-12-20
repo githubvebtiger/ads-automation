@@ -805,12 +805,32 @@ def current_lang(page):
         (int(v) if isinstance(v, str) and v.isdigit() else None)
 
 
+# Интерфейс на русском — по самой странице: window.vk.lang бывает старым, когда страница
+# уже переведена (2.1.2, 2026-12: лента на русском, а код языка всё ещё 3)
+UI_RU_JS = r"""() => { /* vke-ui-ru */
+  if ((document.documentElement.lang || '').toLowerCase().startsWith('ru')) return true;
+  const menu = [...document.querySelectorAll('#side_bar, nav')].map(e => e.innerText || '').join('\n');
+  const words = ['Моя страница', 'Новости', 'Мессенджер', 'Друзья', 'Сообщества', 'Фотографии',
+                 'Музыка', 'Видео', 'Игры', 'Закладки'];
+  return words.filter(w => menu.includes(w)).length >= 3; }"""
+
+
+def ui_russian(page) -> bool:
+    try:
+        return page.evaluate(UI_RU_JS) is True
+    except Exception:
+        return False
+
+
 def ensure_russian(page, task: dict, res: dict) -> None:
     """VK не на русском — переключаем, как человек: Настройки → Язык → «Изменить» →
     «Русский». Один раз: дальше аккаунт так и остаётся на русском. Не вышло — правку
     не начинаем (по русским подписям поля всё равно не найдутся)."""
     lang = current_lang(page)
     if lang is None or lang == RU_LANG:
+        return
+    if ui_russian(page):
+        say(f"код языка VK {lang}, но страница на русском — не переключаю")
         return
     say(f"язык VK {lang} — переключаю на русский")
     fail = f"VK не на русском (код языка {lang}) и переключить не вышло: "
@@ -860,6 +880,10 @@ def ensure_russian(page, task: dict, res: dict) -> None:
             goto(page, vk_login.VK_FEED_URL)
             now = current_lang(page)
             if now == RU_LANG:
+                break
+            if ui_russian(page):
+                say(f"код языка VK {now}, но страница уже на русском — продолжаю")
+                now = RU_LANG
                 break
             pause(page, 5000, 8000)
         if now == RU_LANG:
