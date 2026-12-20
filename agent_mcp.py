@@ -373,8 +373,6 @@ def t_vk_profile_edit(agent, args):
                 photo_of.setdefault(m["label"], []).append(n)
         elif ph:
             notes.setdefault(n, []).append("фото только «auto» — из папки по аккаунту")
-        if it.get("private") is True:
-            row["private"] = True
         # пол и дату «auto» — только вместе с именем, городом или фото, как на сайте:
         # ради них одних профиль не открываем
         if any(k in row for k in ("fio", "city", "photo")):
@@ -382,6 +380,10 @@ def t_vk_profile_edit(agent, args):
                 row[k] = v
                 if k == "bday":
                     row["bday_auto"] = True
+        # закрыть профиль — вместе с любой правкой, как на сайте (там галка стоит сразу);
+        # false — не трогать, true без других полей — только закрыть
+        if it.get("private") is True or (it.get("private") is None and len(row) > 1):
+            row["private"] = True
         if len(row) > 1:
             plan.append(row)
         else:
@@ -895,7 +897,9 @@ TOOLS = {
                                        "bday": {"type": "string", "description": "ДД.ММ.ГГГГ или auto"},
                                        "city": {"type": "string", "description": "город или auto"},
                                        "photo": {"type": "string", "description": "auto — фото из папки"},
-                                       "private": {"type": "boolean", "description": "закрыть профиль"}},
+                                       "private": {"type": "boolean", "description": "закрыть профиль (Настройки → Приватность). "
+                                                   "Без поля — закрываем вместе с любой правкой, "
+                                                   "false — не трогать, true без других полей — только закрыть"}},
                                       [], "аккаунты и что поменять",
                                       {"replace_queued": {
                                           "type": "boolean",

@@ -519,3 +519,24 @@ def test_replace_keeps_old_edit_when_new_one_cannot_be_queued(client, monkeypatc
     assert (names[0], "Москва", agent) in q                          # не встала новая — осталась старая
     assert (names[2], "Москва", agent) in q and (names[2], "Омск", "555") in q
     assert (names[1], "Сочи", agent) in q
+
+
+def test_agent_edit_closes_profile_by_default(client, monkeypatch):
+    import vk_edit
+    monkeypatch.setattr(vk_edit.runner, "wake", lambda: None)
+    names = ("7.1.1 Ия Ким", "7.1.2 Яна Ли", "7.1.3 Ада Хо")
+    with db.connect() as c:
+        for n in names:
+            db.upsert_account(c, {"name": n, "vk_login": "l" + n[:5], "vk_password": "p"})
+            db.set_vk_id(c, n, "123456789")
+            db.set_status(c, n, "logged_in")
+    key = _key(client)
+    _tool(client, key, "vk_profile_edit", {"items": [
+        {"name": names[0], "city": "Москва"},
+        {"name": names[1], "city": "Москва", "private": False},
+        {"name": names[2], "private": True}]})
+    with db.connect() as c:
+        got = {r["name"]: json.loads(r["params"]) for r in c.execute("SELECT name, params FROM vk_edits")}
+    assert got[names[0]].get("private") is True
+    assert not got[names[1]].get("private")
+    assert got[names[2]] == {"private": True} or (got[names[2]].get("private") and "city" not in got[names[2]])

@@ -688,7 +688,7 @@ def _personal(monkeypatch, form):
     monkeypatch.setattr(script, "value_of", lambda el: el.value)
     monkeypatch.setattr(script, "type_into", lambda page, el, text: setattr(el, "value", text))
     saved = []
-    monkeypatch.setattr(script, "press_save", lambda page, el: saved.append(1) or "ok")
+    monkeypatch.setattr(script, "press_save", lambda page, el, **k: saved.append(1) or "ok")
     return saved
 
 
@@ -959,15 +959,21 @@ class _SavePage:
     def __init__(self, after="", alert=""):
         self.after, self.alert, self.clicked = after, alert, False
         self.alert_type, self.answer = "alert", None
-        self.handler, self.keys, self.ok_clicks = None, [], 0
+        self.handler, self.keys, self.ok_clicks, self.net = None, [], 0, {}
         self.keyboard = self
 
     def on(self, ev, fn):
-        self.handler = fn
+        if ev == "dialog":
+            self.handler = fn
+        else:
+            self.net[ev] = fn
 
     def remove_listener(self, ev, fn):
-        assert fn is self.handler
-        self.handler = None
+        if ev == "dialog":
+            assert fn is self.handler
+            self.handler = None
+        else:
+            assert self.net.pop(ev) is fn
 
     def press(self, k):
         self.keys.append(k)
@@ -992,7 +998,7 @@ class _Btn:
     def __init__(self, page):
         self.page = page
 
-    def is_enabled(self):
+    def is_enabled(self, timeout=0):
         return True
 
     def click(self):
@@ -1373,7 +1379,7 @@ def test_personal_glitch_reload_and_save_again(monkeypatch):
         form["sex"].value = stored["sex"]
     stored = {"sex": "Женский"}
 
-    def save(page, el):
+    def save(page, el, **k):
         a = answers.pop(0)
         if a == "saved":
             stored["sex"] = form["sex"].value
@@ -1392,7 +1398,7 @@ def test_personal_glitch_but_vk_saved_counts_done(monkeypatch):
             "date": [], "save": _El("")}
     _personal(monkeypatch, form)
     saves = []
-    monkeypatch.setattr(script, "press_save", lambda page, el: saves.append(1) or "error:" + script.GLITCH_TEXT)
+    monkeypatch.setattr(script, "press_save", lambda page, el, **k: saves.append(1) or "error:" + script.GLITCH_TEXT)
     monkeypatch.setattr(script, "choose", lambda page, el, ok, what="": setattr(el, "value", "Мужской") or "")
     res = {"done": [], "pending": [], "failed": {}, "same": []}
     script.edit_personal(None, {"steps": ["sex"], "sex": "m"}, res)   # форма не перезагружается: «сохранено»
@@ -1405,7 +1411,7 @@ def test_personal_glitch_every_time_gives_up_once(monkeypatch):
     _personal(monkeypatch, form)
     monkeypatch.setattr(script, "open_personal", lambda *a: setattr(form["sex"], "value", "Женский"))
     saves = []
-    monkeypatch.setattr(script, "press_save", lambda page, el: saves.append(1) or "error:" + script.SAVE_OFF)
+    monkeypatch.setattr(script, "press_save", lambda page, el, **k: saves.append(1) or "error:" + script.SAVE_OFF)
     monkeypatch.setattr(script, "choose", lambda page, el, ok, what="": setattr(el, "value", "Мужской") or "")
     res = {"done": [], "pending": [], "failed": {}, "same": []}
     script.edit_personal(None, {"steps": ["sex"], "sex": "m"}, res)
@@ -1439,7 +1445,7 @@ def test_personal_glitch_does_not_resend_name(monkeypatch):
     answers = ["error:" + script.GLITCH_TEXT, "saved"]
     typed = []
 
-    def save(page, el):
+    def save(page, el, **k):
         a = answers.pop(0)
         if a == "saved":
             stored["sex"] = form["sex"].value
@@ -1461,9 +1467,92 @@ def test_personal_glitch_retry_respects_deadline(monkeypatch):
     _personal(monkeypatch, form)
     monkeypatch.setattr(script, "open_personal", lambda *a: setattr(form["sex"], "value", "Женский"))
     saves = []
-    monkeypatch.setattr(script, "press_save", lambda page, el: saves.append(1) or "error:" + script.GLITCH_TEXT)
+    monkeypatch.setattr(script, "press_save", lambda page, el, **k: saves.append(1) or "error:" + script.GLITCH_TEXT)
     monkeypatch.setattr(script, "choose", lambda page, el, ok, what="": setattr(el, "value", "Мужской") or "")
     res = {"done": [], "pending": [], "failed": {}, "same": []}
     script._personal_once(None, {"steps": ["sex"], "sex": "m",
                                  "deadline_at": script.time.monotonic() + 200}, res)
     assert saves == [1] and res["failed"]["sex"] == script.GLITCH_TEXT
+
+
+def test_press_save_counts_button_going_grey_as_saved(monkeypatch):
+    """«Мои данные»: всплывашки нет, запрос вернулся, кнопка снова серая — VK принял."""
+    class Req:
+        method, resource_type = "POST", "xhr"
+
+    class Grey(_Btn):
+        def is_enabled(self, timeout=0):
+            return not self.page.clicked
+
+        def click(self):
+            super().click()
+            self.req = Req()
+            self.page.net["request"](self.req)
+
+    page = _SavePage(after="мои данные")
+    _save(monkeypatch, page)
+    btn = Grey(page)
+    ticks = []
+
+    def tick(*a):                         # запрос в пути первые три проверки
+        ticks.append(1)
+        if len(ticks) == 4:
+            page.net["request"](Req())    # фоновый запрос — не наш, его не ждём
+            page.net["requestfinished"](btn.req)
+    monkeypatch.setattr(script, "pause", tick)
+    assert script.press_save(page, btn, grey_ok=True) == "saved" and len(ticks) >= 5
+    assert not page.net                   # слушатели сняты
+    page = _SavePage(after="мои данные")
+    _save(monkeypatch, page)
+    btn = Grey(page)
+    assert script.press_save(page, btn) == "unknown"            # без grey_ok — как раньше
+    page = _SavePage(after="мои данные")
+    _save(monkeypatch, page)
+    btn = Grey(page)                      # запрос так и не вернулся — не «сохранено»
+    ticks.clear()
+    monkeypatch.setattr(script, "pause", lambda *a: ticks.append(1))
+    assert script.press_save(page, btn, grey_ok=True) == "unknown"
+    assert len(ticks) == 30 + 40          # и подождали его, прежде чем вернуть ответ
+
+
+def test_choose_closes_glitch_window(monkeypatch):
+    closed = []
+    monkeypatch.setattr(script, "is_locked", lambda el: False)
+    monkeypatch.setattr(script, "glitch_open", lambda page: True)
+    monkeypatch.setattr(script, "close_glitch", lambda page: closed.append(1) or True)
+
+    class El:
+        def click(self, **k):
+            raise RuntimeError("element intercepts pointer events")
+    assert script.choose(None, El(), lambda t: True, "день") == script.GLITCH_TEXT and closed
+
+
+def test_personal_glitch_while_choosing_reloads_and_retries(monkeypatch):
+    form = {"first": _El("Илья"), "last": _El("Васильев"), "sex": _El("Женский"),
+            "date": [], "save": _El("")}
+    saved = _personal(monkeypatch, form)
+    monkeypatch.setattr(script, "close_glitch", lambda page: True)
+    answers = [script.GLITCH_TEXT, ""]
+
+    def choose(page, el, ok, what=""):
+        a = answers.pop(0)
+        if not a:
+            el.value = "Мужской"
+        return a
+    monkeypatch.setattr(script, "choose", choose)
+    res = {"done": [], "pending": [], "failed": {}, "same": []}
+    script._personal_once(None, {"steps": ["sex"], "sex": "m"}, res)
+    assert saved == [1] and not answers                # после сбоя — заново и сохранили
+
+
+def test_personal_check_waits_for_form_to_fill(monkeypatch):
+    """После перезагрузки VK показывает старое, а через секунду — сохранённое."""
+    form = {"first": _El("Илья"), "last": _El("Васильев"), "sex": _El("Женский"),
+            "date": [], "save": _El("")}
+    _personal(monkeypatch, form)
+    monkeypatch.setattr(script, "choose", lambda page, el, ok, what="": setattr(el, "value", "Мужской") or "")
+    monkeypatch.setattr(script, "open_personal", lambda *a: setattr(form["sex"], "value", "Женский"))
+    monkeypatch.setattr(script, "pause", lambda *a: setattr(form["sex"], "value", "Мужской"))
+    res = {"done": [], "pending": [], "failed": {}, "same": []}
+    script.edit_personal(None, {"steps": ["sex"], "sex": "m"}, res)
+    assert res["done"] == ["sex"] and not res["failed"]

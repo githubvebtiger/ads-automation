@@ -341,6 +341,9 @@ def choose(page, el, ok, what: str = "") -> str:
         el.click(timeout=8000)
     except Exception:
         # список есть, но не нажимается: чаще всего его закрыло окно VK
+        if glitch_open(page):
+            close_glitch(page)
+            return GLITCH_TEXT
         dlg = dialog_text(page)
         if dlg:
             page.keyboard.press("Escape")
@@ -395,25 +398,76 @@ def dialog_text(page) -> str:
     return ""
 
 
-def close_glitch(page) -> None:
-    """Закрывает окно «Что-то пошло не так» его же кнопкой «ОК», иначе — Escape."""
+GLITCH_RX = re.compile("|".join(GLITCH), re.I)
+CLOSE_RX = re.compile(r"^\s*(закрыть|ок|ok)\s*$", re.I)
+
+
+def glitch_modal(page):
+    """Окно VK «Что-то пошло не так» (dialog/alertdialog с этим текстом) или None."""
     try:
-        ok = page.get_by_role("button", name=re.compile(r"^\s*(ок|ok|закрыть)\s*$", re.I))
-        for el in ok.all()[:5]:
+        for el in page.locator("[role=dialog], [role=alertdialog]").filter(
+                has_text=GLITCH_RX).all()[:5]:
             if el.is_visible():
-                el.click(timeout=3000)
-                pause(page, 600, 1000)
-                return
+                return el
     except Exception:
         pass
-    page.keyboard.press("Escape")
-    pause(page, 600, 1000)
+    return None
 
 
-def press_save(page, btn) -> str:
-    """Жмёт «Сохранить» и ждёт ответа VK: saved | moderation | error:<текст> | unknown."""
+def glitch_open(page) -> bool:
+    return glitch_modal(page) is not None or any(m in dialog_text(page) for m in GLITCH)
+
+
+def close_glitch(page) -> bool:
+    """Закрывает окно «Что-то пошло не так»: его кнопкой «Закрыть»/«ОК», крестиком, Escape.
+    True — окна больше нет. Не закрылось — дальше всё равно перезагрузка страницы."""
+    box = glitch_modal(page)
+    finds = []
+    if box is not None:           # сначала — внутри самого окна: за ним бывают свои «Закрыть»
+        finds += [lambda: box.get_by_role("button", name=CLOSE_RX),
+                  lambda: box.get_by_text(CLOSE_RX),
+                  lambda: box.locator("[aria-label*=акрыть], [aria-label*=lose]")]
+    finds += [lambda: page.get_by_role("button", name=CLOSE_RX),
+              lambda: page.locator("[aria-label*=акрыть], [aria-label*=lose]")]
+    for find in finds:
+        try:
+            found = find().all()[:5]
+        except Exception:
+            continue
+        for el in found:
+            try:
+                if not el.is_visible():
+                    continue
+                el.click(timeout=3000)
+                pause(page, 500, 900)
+            except Exception:
+                continue
+            if not glitch_open(page):
+                return True
+    try:
+        page.keyboard.press("Escape")
+        pause(page, 500, 900)
+    except Exception:
+        pass
+    return not glitch_open(page)
+
+
+def enabled(btn) -> bool | None:
+    """Кнопка активна? None — не нашлась за секунду (VK перерисовывает её, пока идёт запрос)."""
+    try:
+        return btn.is_enabled(timeout=1000)
+    except Exception:
+        return None
+
+
+def press_save(page, btn, grey_ok: bool = False) -> str:
+    """Жмёт «Сохранить» и ждёт ответа VK: saved | moderation | error:<текст> | unknown.
+    grey_ok — без всплывашки «сохранено» считать сохранённым, когда запрос сохранения (первый
+    POST после нажатия) вернулся, а кнопка снова серая и окна сбоя нет («Мои данные»).
+    Запрос сохранения ещё в пути — ждём его, прежде чем вернуть ответ: перезагрузка после
+    нас оборвала бы его."""
     for _ in range(10):
-        if btn.is_enabled():
+        if enabled(btn):
             break
         pause(page, 400, 600)
     else:
@@ -421,6 +475,7 @@ def press_save(page, btn) -> str:
     before, seen = body(page), notices(page)
     mark_notices(page)
     native = []                   # системное окно браузера (alert): его в странице не видно
+    sent, landed = [], []         # запрос сохранения — первый POST после нажатия: ушёл / вернулся
 
     def on_dialog(d):
         native.append(norm(d.message))
@@ -429,10 +484,28 @@ def press_save(page, btn) -> str:
             d.accept() if d.type == "alert" else d.dismiss()
         except Exception:
             pass
+
+    def on_request(r):
+        try:
+            if not sent and r.method == "POST" and r.resource_type in ("xhr", "fetch"):
+                sent.append(r)
+        except Exception:
+            pass
+
+    def on_done(r):
+        if sent and r is sent[0] and not landed:
+            landed.append(r)
+
+    def flying() -> bool:
+        return bool(sent) and not landed
     page.on("dialog", on_dialog)
+    page.on("request", on_request)
+    page.on("requestfinished", on_done)
+    page.on("requestfailed", on_done)
     try:
         btn.click()
-        for _ in range(14):
+        quiet = 0                 # проверок подряд: запросы вернулись, кнопка серая
+        for i in range(30):
             pause(page, 500, 700)
             if native:
                 return "error:" + (GLITCH_TEXT if any(m in native[0] for m in GLITCH)
@@ -445,18 +518,37 @@ def press_save(page, btn) -> str:
             if new(MODERATION):
                 return "moderation"
             # сбой — раньше «сохранено»: «изменения не сохранены» тоже содержит «сохранен»
-            if new(GLITCH):
+            dlg = dialog_text(page)
+            if new(GLITCH) or any(m in dlg for m in GLITCH):
                 close_glitch(page)
                 return "error:" + GLITCH_TEXT
             if new(SAVED) and not new(("не сохранен",)):
                 return "saved"
-            dlg = dialog_text(page)
             if dlg:
                 page.keyboard.press("Escape")
                 return "error:VK открыл окно: " + dlg
+            # пока запрос идёт, кнопка тоже серая — поэтому ждём, чтобы он вернулся, и ещё
+            # пару секунд: окно сбоя и всплывашка «на проверке» рисуются после ответа
+            if grey_ok and landed and enabled(btn) is False:
+                quiet += 1
+                if quiet >= 4:
+                    return "saved"
+            else:
+                quiet = 0
+            if i >= 13 and not flying():   # прежние ~8 с — и сохранение не в пути
+                break
+        for _ in range(40):               # запрос всё ещё идёт — не обрываем его
+            if not flying():
+                break
+            pause(page, 500, 700)
         return "unknown"
     finally:
-        page.remove_listener("dialog", on_dialog)
+        for ev, fn in (("dialog", on_dialog), ("request", on_request),
+                       ("requestfinished", on_done), ("requestfailed", on_done)):
+            try:
+                page.remove_listener(ev, fn)
+            except Exception:
+                pass
 
 
 # --- проверки до правок --------------------------------------------------------
@@ -613,11 +705,14 @@ def bday_checks(bday: str):
 def open_personal(page) -> None:
     """«Мои данные» заново. Адрес с #/personal, по которому уже стоим, браузер не
     перезагружает — тогда форма осталась бы в прежнем виде, поэтому перезагружаем сами."""
+    host, _ = vk_login._url_parts(page)
+    on_id = host in ("id.vk.ru", "id.vk.com")
     goto(page, PERSONAL_URL)
-    try:
-        page.reload(wait_until="domcontentloaded", timeout=45000)
-    except Exception as exc:
-        raise RuntimeError(f"«Мои данные» не перезагрузились: {exc.__class__.__name__}") from None
+    if on_id:                 # с другого сайта goto и так загрузил страницу заново
+        try:
+            page.reload(wait_until="domcontentloaded", timeout=45000)
+        except Exception as exc:
+            raise RuntimeError(f"«Мои данные» не перезагрузились: {exc.__class__.__name__}") from None
     pause(page, 2000, 3000)
     watch(page)
 
@@ -682,11 +777,18 @@ def _personal_recheck(page, task: dict, res: dict, pressed: set) -> None:
         return
     if not f:
         return
-    for s in left:
+
+    def same(s):
         try:
-            ok = personal_matches(task, f, s)
+            return personal_matches(task, f, s)
         except Exception:
-            ok = False
+            return False
+    for _ in range(6):            # VK заполняет форму не сразу
+        if all(same(s) for s in left):
+            break
+        pause(page, 800, 1200)
+    for s in left:
+        ok = same(s)
         if ok:
             say(f"«Мои данные»: {STEP_TEXT[s]} на странице уже как надо — "
                 f"засчитываю (было: {res['failed'][s]})")
@@ -748,7 +850,7 @@ def _personal_once(page, task: dict, res: dict) -> None:
         got = _personal_try(page, task, res, steps, tries)
         if not got:
             return
-        outcome, now, checks = got
+        outcome, now, checks, sent = got
         changed |= now                    # поля, которые меняли хоть в одной попытке
         why = outcome[6:] if outcome.startswith("error:") else ""
         # повтор — только с запасом: после «Моих данных» ещё город, фото и закрытость
@@ -756,7 +858,7 @@ def _personal_once(page, task: dict, res: dict) -> None:
                 time.monotonic() < task.get("deadline_at", float("inf")) - 240:
             # как сделал бы человек: окно закрыли, страницу перезагрузили, сохранили ещё раз
             tries += 1
-            if why == GLITCH_TEXT and "name" in now and "name" in steps:
+            if why == GLITCH_TEXT and sent and "name" in now and "name" in steps:
                 # имя могло уже уйти на проверку, хоть VK и ответил сбоем: вторую заявку
                 # не шлём — о нём решит перепроверка
                 steps.remove("name")
@@ -841,6 +943,10 @@ def _personal_try(page, task: dict, res: dict, steps: list, tries: int):
                     miss["bday"] = why
                     break
                 changed.append("bday")
+    # окно сбоя всплыло, пока выбирали, — сохранять нечего: перезагрузка и заново
+    if GLITCH_TEXT in miss.values() or (changed and glitch_open(page)):
+        close_glitch(page)
+        return "error:" + GLITCH_TEXT, set(changed), checks, False
     if miss:
         diag(page, task, "personal")
         res["failed"].update(miss)
@@ -859,21 +965,15 @@ def _personal_try(page, task: dict, res: dict, steps: list, tries: int):
             res["same"] += steps
         return None
     res.setdefault("_pressed", set()).update(s for s in steps if s in changed)
-    return press_save(page, f["save"].first), set(changed), checks
+    return press_save(page, f["save"].first, grey_ok=True), set(changed), checks, True
 
 
 def _personal_verify(page, task: dict, res: dict, steps: list, outcome: str,
                      changed: set, checks) -> None:
-    want_sex = SEX_TEXT.get(task.get("sex"), "")
-    # проверяем по самой форме после перезагрузки: ей верим больше, чем всплывашке.
-    # VK не ответил — сначала даём запросу дойти: перезагрузка оборвала бы сохранение
-    pause(page, 1500, 2500)
-    if outcome == "unknown":
-        try:
-            page.wait_for_load_state("networkidle", timeout=15000)
-        except Exception:
-            pass
-        pause(page, 3000, 5000)
+    # сверяем по форме после перезагрузки: на этой же странице в полях то, что выбрали
+    # мы сами, а не то, что VK сохранил (бывало, молча сохранял не всё). Запрос
+    # сохранения press_save дождался (или ждал его ~25 с) — перезагрузка его не оборвёт
+    pause(page, 800, 1400)
     open_personal(page)
     f = personal_fields(page)
     if not f:
@@ -882,27 +982,33 @@ def _personal_verify(page, task: dict, res: dict, steps: list, outcome: str,
             res["failed"][s] = "сохранили, но форма после перезагрузки не открылась — " \
                                "проверьте профиль"
         return
+
+    def matches(s):
+        if s == "bday":           # те же проверки, что при выборе (случайная дата — по году)
+            return len(f["date"]) == 3 and all(ok(value_of(el)) for el, ok in zip(f["date"], checks))
+        return personal_matches(task, f, s)
+    # VK заполняет форму не сразу: «не совпало» — ещё несколько секунд смотрим,
+    # прежде чем писать «не сохранил» (1.1.6, 2026-12: сохранилось, а мы прочли рано)
+    for _ in range(8):
+        try:
+            if all(matches(s) for s in steps):
+                break
+        except Exception:
+            pass
+        pause(page, 800, 1200)
     text = body(page)
     for s in steps:
-        if s == "name":
-            got = norm(value_of(f["first"].first)) == norm(task["first"]) and \
-                norm(value_of(f["last"].first)) == norm(task["last"])
-            if got:
-                res["done"].append(s)
-            elif outcome == "moderation" or any(m in text for m in MODERATION):
-                res["pending"].append(s)
-            else:
-                res["failed"][s] = "VK не сохранил имя"
-        elif s == "sex":
-            if f["sex"].count() and norm(value_of(f["sex"].first)) == want_sex:
-                res["done"].append(s)
-            else:
-                res["failed"][s] = "VK не сохранил пол"
-        elif s == "bday":
-            if len(f["date"]) == 3 and all(ok(value_of(el)) for el, ok in zip(f["date"], checks)):
-                res["done"].append(s)
-            else:
-                res["failed"][s] = "VK не сохранил дату рождения"
+        try:
+            got = matches(s)
+        except Exception:
+            got = False
+        if got:
+            res["done"].append(s)
+        elif s == "name" and (outcome == "moderation" or any(m in text for m in MODERATION)):
+            res["pending"].append(s)
+        else:
+            res["failed"][s] = {"name": "VK не сохранил имя", "sex": "VK не сохранил пол",
+                                "bday": "VK не сохранил дату рождения"}[s]
     res["same"] += [s for s in steps if s not in changed and s in res["done"]]
     if any(s in res["failed"] for s in steps):
         diag(page, task, "personal_check")
