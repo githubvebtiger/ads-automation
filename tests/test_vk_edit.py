@@ -1,6 +1,7 @@
 """Правка профилей VK: разбор таблицы, очередь, исполнитель, API и итог скрипта."""
 
 import json
+import re
 import os
 import subprocess
 from datetime import date
@@ -936,6 +937,8 @@ def _save(monkeypatch, page):
     monkeypatch.setattr(script, "notices", lambda p: "")
     monkeypatch.setattr(script, "dialog_text", lambda p: "")
     monkeypatch.setattr(script, "body", lambda p: p.after if p.clicked else "")
+    monkeypatch.setattr(script, "mark_notices", lambda p: None)
+    monkeypatch.setattr(script, "fresh_notices", lambda p: getattr(p, "fresh", "") if p.clicked else "")
 
 
 def test_save_glitch_window_is_closed_with_ok(monkeypatch):
@@ -961,6 +964,78 @@ def test_save_glitch_wins_over_not_saved_word(monkeypatch):
     page = _SavePage(after="что-то пошло не так. изменения не сохранены")
     _save(monkeypatch, page)
     assert script.press_save(page, _Btn(page)) == "error:" + script.GLITCH_TEXT
+
+
+def test_save_sees_fresh_toast_even_if_old_one_still_shown(monkeypatch):
+    # «Изменения сохранены» от прошлого сохранения ещё висит — новая такая же всплывашка
+    # всё равно считается ответом на это нажатие
+    page = _SavePage(after="изменения сохранены")
+    page.fresh = "изменения сохранены"
+    _save(monkeypatch, page)
+    monkeypatch.setattr(script, "body", lambda p: "изменения сохранены")
+    assert script.press_save(page, _Btn(page)) == "saved"
+    page = _SavePage(after="изменения сохранены")
+    _save(monkeypatch, page)
+    monkeypatch.setattr(script, "body", lambda p: "изменения сохранены")
+    assert script.press_save(page, _Btn(page)) == "unknown"     # только старая — не ответ
+    page = _SavePage(after="изменения не сохранены")
+    page.fresh = "изменения не сохранены"
+    _save(monkeypatch, page)
+    assert script.press_save(page, _Btn(page)) == "unknown"
+
+
+class _BoxBtn:
+    """Кнопка «Сохранить» в окне аватарки: рядом галки (подпись → включена ли)."""
+
+    def __init__(self, boxes, stuck=()):
+        self.boxes, self.stuck = dict(boxes), set(stuck)
+
+    def evaluate(self, js):
+        return [{"i": i, "on": on, "text": t} for i, (t, on) in enumerate(self.boxes.items())]
+
+
+class _BoxPage:
+    def __init__(self, btn, label_works=True):
+        self.btn, self.label_works, self.clicks = btn, label_works, []
+
+    def locator(self, sel):
+        page, i = self, int(re.search(r'"(\d+)"', sel).group(1))
+        name = list(self.btn.boxes)[i]
+
+        class L:
+            first = None
+
+            def click(self, timeout=0):
+                page.clicks.append(("label", name))
+                if page.label_works and name not in page.btn.stuck:
+                    page.btn.boxes[name] = False
+
+            def evaluate(self, js):
+                page.clicks.append(("box", name))
+                if name not in page.btn.stuck:
+                    page.btn.boxes[name] = False
+        loc = L()
+        loc.first = loc
+        return loc
+
+
+def test_photo_publish_boxes_are_unchecked(monkeypatch):
+    monkeypatch.setattr(script, "pause", lambda *a: None)
+    btn = _BoxBtn({"Опубликовать в посте": True, "Опубликовать в истории": True, "Другое": True})
+    page = _BoxPage(btn)
+    assert script.unpublish(page, btn) == ""
+    assert btn.boxes == {"Опубликовать в посте": False, "Опубликовать в истории": False,
+                         "Другое": True}                       # чужую галку не трогаем
+    btn = _BoxBtn({"Опубликовать в истории": True})
+    page = _BoxPage(btn, label_works=False)                   # подпись не переключила
+    assert script.unpublish(page, btn) == "" and ("box", "Опубликовать в истории") in page.clicks
+    btn = _BoxBtn({"Опубликовать в посте": True}, stuck={"Опубликовать в посте"})
+    assert script.unpublish(_BoxPage(btn), btn) == "опубликовать в посте"
+    assert script.unpublish(_BoxPage(_BoxBtn({})), _BoxBtn({})) == ""
+    assert script.PUBLISH.search("Опубликовать в посте") and script.PUBLISH.search("на стене")
+    assert not script.PUBLISH.search("Показывать записи")
+    btn = _BoxBtn({"": True})                                  # включена, подписи нет
+    assert script.unpublish(_BoxPage(btn), btn) == "без подписи"
 
 
 def test_personal_second_try_only_for_unsaved(monkeypatch):
@@ -1029,3 +1104,13 @@ def test_photo_menu_item_in_dropdown_not_only_dialog():
     assert script.photo_menu_item(Page([], [], [El(False), a])) is a      # выпадающий список
     assert script.photo_menu_item(Page([], [], [a, El()])) is None       # два таких — не гадаем
     assert script.photo_menu_item(Page([], [], [])) is None
+
+
+def test_edit_view_shows_what_was_asked(client):
+    import webapp
+    v = webapp._vk_edit_view({"status": "ok", "params": {
+        "first": "Илья", "last": "Петров", "sex": "m", "bday": "01.02.1993",
+        "photo": "001.jpg", "photo_label": "1.1.1.jpg"}, "result": {}})
+    assert v["want"] == {"fio": "Илья Петров", "sex": "м", "bday": "01.02.1993",
+                         "photo": "1.1.1.jpg"}          # города не было — его нет и тут
+    assert webapp._vk_edit_view({"status": "queued", "params": {}})["want"] == {}

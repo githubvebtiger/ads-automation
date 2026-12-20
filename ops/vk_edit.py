@@ -103,6 +103,37 @@ MONTHS = (r"^янв", r"^фев", r"^мар", r"^апр", r"^ма[йя]", r"^и�
           r"^сен", r"^окт", r"^ноя", r"^дек")
 SEX_TEXT = {"m": "мужской", "f": "женский"}
 SAVE = re.compile(r"^\s*Сохранить\s*$")
+# галки «рассказать в истории», «опубликовать на стене» в окне новой аватарки: снимаем —
+# фото меняем тихо, без поста и истории
+PUBLISH = re.compile(r"опубликова|поделиться|рассказать|в истори|на стен|в пост|story|wall", re.I)
+# Галки рядом с кнопкой подтверждения кадра: её окно, а без окна — ближайший предок кнопки,
+# где галки есть (не дальше 8 уровней, чтобы не снять чужое на странице). У каждой —
+# состояние и подпись; кликаем по подписи (сам input у VK скрыт).
+FIND_BOXES = """btn => {
+  const SEL = 'input[type=checkbox], [role=checkbox], [role=switch]';
+  document.querySelectorAll('[data-vke-box],[data-vke-boxc]').forEach(e => {
+    e.removeAttribute('data-vke-box'); e.removeAttribute('data-vke-boxc'); });
+  let root = btn.closest('[role=dialog]');
+  if (!root) { let p = btn; for (let k = 0; k < 8 && p; k++) { p = p.parentElement;
+    if (p && p.querySelector(SEL)) { root = p; break; } } }
+  if (!root) return [];
+  const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  return [...root.querySelectorAll(SEL)].map((el, i) => {
+    el.setAttribute('data-vke-box', String(i));
+    const lab = el.closest('label') ||
+      (el.id ? document.querySelector('label[for="' + CSS.escape(el.id) + '"]') : null);
+    const by = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
+      .map(id => { const x = document.getElementById(id); return x ? x.innerText : ''; }).join(' ');
+    let row = lab || el.parentElement;
+    for (let k = 0; k < 4 && row && !(row.innerText || '').trim(); k++) row = row.parentElement;
+    // жмём подпись или саму галку — не общий блок: в нём может быть соседняя галка
+    const tgt = lab && vis(lab) ? lab : el;
+    if (!tgt.hasAttribute('data-vke-boxc')) tgt.setAttribute('data-vke-boxc', String(i));
+    const own = (row && (row.innerText || '').length <= 200) ? row.innerText : '';
+    const on = el.tagName === 'INPUT' ? el.checked : el.getAttribute('aria-checked') === 'true';
+    return {i: i, on: on,
+            text: [el.getAttribute('aria-label') || '', by, lab ? lab.innerText : own].join(' ').trim()};
+  }); }"""
 PHOTO_OK = re.compile(r"^\s*(сохранить|сохранить и продолжить|сохранить изменения|готово|"
                       r"продолжить|применить)\s*$", re.I)
 
@@ -153,6 +184,32 @@ def notices(page) -> str:
     except Exception:
         pass
     return norm(" ".join(out))
+
+
+# Всплывашки, которые были до нажатия: помечаем, чтобы новой считать только свежую. Иначе
+# «Изменения сохранены» от прошлого сохранения (висит слева внизу) спрятала бы новую.
+# окна ([role=dialog]) сюда не берём: VK перерисовывает их, и старый текст выглядел бы новым
+TOASTS = "[role=alert], [role=status], [class*=Snackbar], [class*=snackbar]"
+MARK_NOTICES = """sel => document.querySelectorAll(sel).forEach(e => e.setAttribute('data-vke-seen', '1'))"""
+FRESH_NOTICES = """sel => [...document.querySelectorAll(sel)].filter(e => {
+  if (e.hasAttribute('data-vke-seen')) return false;
+  const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0;
+}).map(e => e.innerText || '').join(' ')"""
+
+
+def mark_notices(page) -> None:
+    try:
+        page.evaluate(MARK_NOTICES, TOASTS)
+    except Exception:
+        pass
+
+
+def fresh_notices(page) -> str:
+    """Текст всплывашек, появившихся после mark_notices."""
+    try:
+        return norm(page.evaluate(FRESH_NOTICES, TOASTS))
+    except Exception:
+        return ""
 
 
 def watch(page, before: str = "") -> None:
@@ -271,6 +328,7 @@ def press_save(page, btn) -> str:
     else:
         return "error:кнопка «Сохранить» не нажимается — VK не принял введённое"
     before, seen = body(page), notices(page)
+    mark_notices(page)
     native = []                   # системное окно браузера (alert): его в странице не видно
 
     def on_dialog(d):
@@ -289,14 +347,17 @@ def press_save(page, btn) -> str:
                 return "error:" + (GLITCH_TEXT if any(m in native[0] for m in GLITCH)
                                    else "VK открыл окно: " + native[0][:160])
             watch(page, seen)
-            text = body(page)
-            if any(m in text and m not in before for m in MODERATION):
+            text, fresh = body(page), fresh_notices(page)
+
+            def new(marks):      # появилось после нажатия: на странице или свежей всплывашкой
+                return any((m in text and m not in before) or m in fresh for m in marks)
+            if new(MODERATION):
                 return "moderation"
             # сбой — раньше «сохранено»: «изменения не сохранены» тоже содержит «сохранен»
-            if any(m in text and m not in before for m in GLITCH):
+            if new(GLITCH):
                 close_glitch(page)
                 return "error:" + GLITCH_TEXT
-            if any(m in text and m not in before for m in SAVED):
+            if new(SAVED) and not new(("не сохранен",)):
                 return "saved"
             dlg = dialog_text(page)
             if dlg:
@@ -700,6 +761,44 @@ def photo_menu_item(page):
     return found[0] if len(found) == 1 else None
 
 
+def unpublish(page, btn) -> str:
+    """Снимает галки «в историю» / «на стену» рядом с кнопкой btn. '' — снято или их нет,
+    иначе подпись галки, которая не снялась."""
+    def publish_on():
+        try:
+            boxes = btn.evaluate(FIND_BOXES) or []
+        except Exception:
+            return []
+        # включённая галка без подписи: не знаем, не публикация ли это — не подтверждаем
+        return [b for b in boxes if b.get("on") and
+                (PUBLISH.search(b.get("text") or "") or not norm(b.get("text")))]
+    for _ in range(6):
+        on = publish_on()
+        if not on:
+            return ""
+        b = on[0]
+        if not norm(b.get("text")):
+            return "без подписи"
+        say("фото: снимаю галку «" + norm(b["text"])[:60] + "»")
+        try:
+            page.locator(f'[data-vke-boxc="{b["i"]}"]').first.click(timeout=3000)
+        except Exception:
+            pass
+        pause(page, 400, 800)
+        if any(x["i"] == b["i"] for x in publish_on()):
+            # подпись не переключила — жмём саму галку
+            try:
+                page.locator(f'[data-vke-box="{b["i"]}"]').first.evaluate("e => e.click()")
+            except Exception:
+                pass
+            pause(page, 400, 800)
+            left = [x for x in publish_on() if x["i"] == b["i"]]
+            if left:
+                return norm(left[0]["text"])[:80]
+    on = publish_on()
+    return norm(on[0]["text"])[:80] if on else ""
+
+
 def edit_photo(page, task: dict, res: dict, uid: str) -> None:
     """Фото: своя страница → меню аватарки → «Изменить фото» → файл → подтвердить кадр."""
     if "photo" not in task["steps"]:
@@ -762,6 +861,13 @@ def edit_photo(page, task: dict, res: dict, uid: str) -> None:
         shown = [b for b in btn.all() if b.is_visible()]
         if not shown:
             break
+        left = unpublish(page, shown[-1])
+        if left:
+            diag(page, task, "photo_publish")
+            page.keyboard.press("Escape")
+            res["failed"]["photo"] = f"не снялась галка «{left}» — фото не сохраняли, " \
+                                     "чтобы не вышло поста"
+            return
         shown[-1].click()
         pause(page, 2500, 4000)
         watch(page)

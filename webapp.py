@@ -3259,7 +3259,14 @@ def _vk_edit_view(e: dict | None) -> dict | None:
     if not e:
         return None
     r = e.get("result") or {}
+    p = e.get("params") or {}
+    # что ставили в тот раз — окно правки показывает это у неотмеченных строк
+    want = {"fio": " ".join(x for x in (p.get("first"), p.get("last")) if x),
+            "sex": {"m": "м", "f": "ж"}.get(p.get("sex") or "", ""),
+            "bday": p.get("bday") or "", "city": p.get("city") or "",
+            "photo": p.get("photo_label") or os.path.basename(str(p.get("photo") or ""))}
     return {"status": e["status"],
+            "want": {k: v for k, v in want.items() if v},
             "at": e.get("finished_at") or e.get("started_at") or e.get("created_at") or "",
             "steps": vk_edit.steps_of(e.get("params") or {}),
             "done": r.get("done") or [], "pending": r.get("pending") or [],
@@ -3376,8 +3383,9 @@ def _vk_edit_add(plan: str, blobs: list[tuple[str, bytes]], u: dict) -> dict:
                 safe = f"{len(saved) + 1:03d}{ext}"
                 (folder / safe).write_bytes(blob)
                 saved[fname] = safe
-        take = [(n, {**p, "photo": saved[p["photo"]]} if p.get("photo") else p)
-                for n, p in take]
+        # photo_label — как фото звали в окне: на диске оно под номером, а показываем имя
+        take = [(n, {**p, "photo": saved[p["photo"]], "photo_label": p["photo"]}
+                 if p.get("photo") else p) for n, p in take]
         db.vk_edit_add(conn, batch, take, by=str(u["chat_id"]))
     vk_edit.runner.wake()
     return {"queued": len(take), "skipped": skipped}
