@@ -1541,7 +1541,7 @@ def test_press_save_counts_button_going_grey_as_saved(monkeypatch):
     ticks.clear()
     monkeypatch.setattr(script, "pause", lambda *a: ticks.append(1))
     assert script.press_save(page, btn, grey_ok=True) == "unknown"
-    assert len(ticks) == 30 + 40          # и подождали его, прежде чем вернуть ответ
+    assert len(ticks) == 1 + 30 + 40      # пауза после «стала активной», ждали и его
 
 
 def test_choose_closes_glitch_window(monkeypatch):
@@ -1667,3 +1667,93 @@ def test_lang_code_stale_but_page_russian(monkeypatch):
     script.ensure_russian(page, {"name": "A"}, res)
     assert page.clicks.count("[data-vke-ru]") == 1 and res["lang"] == 3
     assert page.urls.count(script.vk_login.VK_FEED_URL) == 1
+
+
+def test_choose_waits_for_list_to_draw(monkeypatch):
+    """Список дня рисуется не сразу — ждём пункты, а не говорим «нет значения»."""
+    monkeypatch.setattr(script, "pause", lambda *a: None)
+    monkeypatch.setattr(script, "value_of", lambda el: el.value)
+    c = _Combo("1")
+    page = _ComboPage(c, ["25", "26"])
+    real, calls = script.list_options, []
+
+    def late(p, el):
+        calls.append(1)
+        return [] if len(calls) < 4 else real(p, el)
+    monkeypatch.setattr(script, "list_options", late)
+    assert script.choose(page, c, lambda t: t == "26", "день") == ""
+    assert c.value == "26" and len(calls) == 4
+
+
+def test_personal_no_partial_save_when_pick_failed(monkeypatch):
+    """Список есть, а выбор не прошёл — имя одно не сохраняем: VK считает смены данных."""
+    form = {"first": _El("Пётр"), "last": _El("Петров"), "sex": _El("Женский"),
+            "date": [], "save": _El("")}
+    saved = _personal(monkeypatch, form)
+    monkeypatch.setattr(script, "choose", lambda *a, **k: "VK не принял выбор в списке «Пол»")
+    res = {"done": [], "pending": [], "failed": {}, "same": []}
+    script._personal_once(None, {"steps": ["name", "sex"], "first": "Илья", "last": "Васильев",
+                                 "sex": "m"}, res)
+    assert saved == [] and not res["done"]
+    assert res["failed"]["sex"] == "VK не принял выбор в списке «Пол»"
+    assert res["failed"]["name"].startswith("не сохраняли")
+
+
+def test_private_confirms_close_anyway_window(monkeypatch):
+    """VK переспрашивает окном «Закрытие профиля» — жмём «Всё равно закрыть профиль»."""
+    _priv(monkeypatch)
+    monkeypatch.setattr(script, "say", lambda *a: None)
+    page = _PrivPage(takes=False)
+    shown = []
+
+    class Btn:
+        def is_visible(self):
+            return True
+
+        def click(self, timeout=0):
+            page.clicks.append("anyway")
+            page.value = "закрытый"
+
+    def get_by_role(role, name=None):
+        class L:
+            def count(self):
+                return 0
+
+            def all(self):
+                shown.append(1)
+                ok = role == "button" and name is script.PRIV_ANYWAY and len(shown) >= 2
+                return [Btn()] if ok else []
+        return L()
+    page.get_by_role = get_by_role
+    res = {"done": [], "pending": [], "failed": {}, "same": []}
+    script.edit_private(page, {"steps": ["private"]}, res)
+    assert page.clicks == ["[data-vke-priv]", "[data-vke-privopt]", "anyway"]
+    assert res["done"] == ["private"] and not res["failed"]
+    assert script.PRIV_ANYWAY.match("Всё равно закрыть профиль")
+    assert script.PRIV_OK.match("Все равно закрыть профиль") and not script.PRIV_OK.match("Отмена")
+
+
+def test_press_save_waits_for_button_to_light_up(monkeypatch):
+    """«Сохранить» бледная (выключена классом) — ждём, пока станет яркой, потом жмём."""
+    monkeypatch.setattr(script, "pause", lambda *a: None)
+    monkeypatch.setattr(script, "say", lambda *a: None)
+    state = {"checks": 0}
+
+    class Pale:
+        def is_enabled(self, timeout=0):
+            return True
+
+        def evaluate(self, js, timeout=0):
+            state["checks"] += 1
+            return state["checks"] < 5            # 4 раза бледная, потом яркая
+    assert script.enabled(Pale()) is False
+    state["checks"] = 0
+    seen = []
+    monkeypatch.setattr(script, "enabled", lambda b: seen.append(1) or len(seen) >= 5)
+    page = _SavePage()
+    btn = _Btn(page)
+    script.press_save(page, btn)
+    assert page.clicked and len(seen) >= 5
+    seen.clear()
+    monkeypatch.setattr(script, "enabled", lambda b: False)
+    assert script.press_save(_SavePage(), _Btn(_SavePage())) == "error:" + script.SAVE_OFF

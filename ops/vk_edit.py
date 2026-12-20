@@ -113,8 +113,11 @@ FIND_PRIV_OPT = """() => { const mark = document.querySelector('[data-vke-priv]'
   return c.length; }"""
 # Подтверждение в окне VK после выбора «Закрытый» (если VK его покажет)
 # голое «Закрыть» не берём: так подписан крестик окна
-PRIV_OK = re.compile(r"^\s*(да\b.*|закрыть профиль|сделать закрытым|подтвердить|продолжить|"
-                     r"сохранить)\s*$", re.I)
+PRIV_OK = re.compile(r"^\s*(да\b.*|(вс[её] равно )?закрыть профиль|сделать закрытым|подтвердить|"
+                     r"продолжить|сохранить)\s*$", re.I)
+# окно «Закрытие профиля» VK (старое, без role=dialog): «Отмена» / «Всё равно закрыть профиль».
+# Подпись однозначная — ищем кнопку по всей странице
+PRIV_ANYWAY = re.compile(r"^\s*вс[её] равно закрыть профиль\s*$", re.I)
 # вопрос браузера (confirm) после выбора «Закрытый»: соглашаемся только на него
 PRIV_ASK = ("закрыт", "приватн")
 DIAG_DIR = ROOT / "logs" / "vk_edit"
@@ -426,16 +429,24 @@ def choose(page, el, ok, what: str = "") -> str:
             page.keyboard.press("Escape")
             return f"мешает окно VK: «{dlg[:100]}»"
         return f"список {label} не нажимается"
-    pause(page, 600, 1200)
+    pause(page, 900, 1500)
+    # список рисуется не сразу (у дня — 31 пункт): ждём его, а не считаем пустым
+    opts = []
+    for _ in range(10):
+        opts = list_options(page, el)
+        if opts:
+            break
+        pause(page, 400, 600)
     tried = False
-    for o in list_options(page, el):
+    for o in opts:
         try:
             if not o.is_visible() or not ok(o.inner_text(timeout=2000)):
                 continue
             tried = True
             o.scroll_into_view_if_needed(timeout=3000)
+            pause(page, 300, 600)
             o.click(timeout=5000)
-            pause(page, 500, 1000)
+            pause(page, 800, 1400)
             for _ in range(6):            # VK рисует выбранное не сразу
                 if ok(value_of(el)):
                     return ""
@@ -625,12 +636,24 @@ def confirm_in(page, box) -> bool:
     return False
 
 
+# «Сохранить» VK бледная, пока менять нечего: бывает, что выключена только классом/aria
+LOOKS_OFF_JS = r"""e => e.getAttribute('aria-disabled') === 'true' ||
+  /(^|[\s_-])disabled/i.test(e.className || '') || !!e.closest('[aria-disabled="true"]')"""
+
+
 def enabled(btn) -> bool | None:
-    """Кнопка активна? None — не нашлась за секунду (VK перерисовывает её, пока идёт запрос)."""
+    """Кнопка активна (яркая)? None — не нашлась за секунду (VK перерисовывает её, пока
+    идёт запрос)."""
     try:
-        return btn.is_enabled(timeout=1000)
+        on = btn.is_enabled(timeout=1000)
     except Exception:
         return None
+    if not on:
+        return False
+    try:
+        return not btn.evaluate(LOOKS_OFF_JS, timeout=1000)
+    except Exception:
+        return on
 
 
 def press_save(page, btn, grey_ok: bool = False) -> str:
@@ -639,8 +662,13 @@ def press_save(page, btn, grey_ok: bool = False) -> str:
     POST после нажатия) вернулся, а кнопка снова серая и окна сбоя нет («Мои данные»).
     Запрос сохранения ещё в пути — ждём его, прежде чем вернуть ответ: перезагрузка после
     нас оборвала бы его."""
-    for _ in range(10):
+    # жмём, когда кнопка стала яркой: VK включает её, проверив поля, — до этого
+    # нажатие либо ничего не даёт, либо кончается «Что-то пошло не так»
+    for i in range(25):               # до ~12 с
         if enabled(btn):
+            if i:
+                say(f"«Сохранить» стала активной через ~{i // 2 + 1} с")
+            pause(page, 800, 1500)
             break
         pause(page, 400, 600)
     else:
@@ -1214,12 +1242,15 @@ def _personal_try(page, task: dict, res: dict, steps: list, tries: int):
     if miss:
         diag(page, task, "personal")
         res["failed"].update(miss)
-        if "bday" in miss and "bday" in changed:
-            # дату поменяли наполовину (день есть, месяца нет) — такую форму не сохраняем
+        flaky = any("не найден" not in why for why in miss.values())
+        if ("bday" in miss and "bday" in changed) or (flaky and changed):
+            # дату поменяли наполовину (день есть, месяца нет) — такую форму не сохраняем.
+            # И вообще не сохраняем частично, если список был, но выбор не прошёл: VK
+            # считает смены личных данных, а лишнее сохранение тратит одну
             for s in steps:
                 res["failed"].setdefault(s, "не сохраняли: " + "; ".join(miss.values()))
             return
-        # не нашёлся один список — остальное сохраняем без него: пол не держит имя
+        # списка на странице нет вовсе — остальное сохраняем без него: пол не держит имя
         steps[:] = [s for s in steps if s not in miss]
         if not steps:
             return
@@ -1231,13 +1262,26 @@ def _personal_try(page, task: dict, res: dict, steps: list, tries: int):
     # VK проверяет поля, пока их меняют: даём ему договорить, и если он подписал под
     # полем, что так нельзя, — не жмём «Сохранить» вслепую (ответом было бы «Что-то
     # пошло не так»), а пишем его же слова
-    pause(page, 1000, 1800)
+    settle(page)
     step, bad = form_errors(page, seen)
     if bad:
         diag(page, task, "personal_invalid")
         return f"invalid:{step}:{bad}", set(changed), checks, False
     res.setdefault("_pressed", set()).update(s for s in steps if s in changed)
     return press_save(page, f["save"].first, grey_ok=True), set(changed), checks, True
+
+
+def settle(page) -> None:
+    """Пауза перед «Сохранить» на «Моих данных»: после каждого изменения VK шлёт проверку
+    полей (validateProfileInfo) — жмём, когда она вернулась, и ещё чуть-чуть, как человек.
+    Сразу после выбора VK отвечал «Что-то пошло не так», а то же самое руками
+    сохранялось (2026-12)."""
+    pause(page, 2000, 3000)
+    try:
+        page.wait_for_load_state("networkidle", timeout=6000)
+    except Exception:
+        pass                          # у VK бывают долгие фоновые запросы — не ждём их
+    pause(page, 1500, 2500)
 
 
 def _personal_verify(page, task: dict, res: dict, steps: list, outcome: str,
@@ -1539,6 +1583,21 @@ def privacy_value(page) -> dict:
     return got
 
 
+def priv_confirm_buttons(page) -> list:
+    """Видимые кнопки подтверждения закрытия профиля: в окне (role=dialog) или
+    «Всё равно закрыть профиль» где угодно на странице."""
+    found = []
+    try:
+        dlg = page.get_by_role("dialog")
+        if dlg.count() and dlg.last.is_visible():
+            found = [b for b in dlg.last.get_by_role("button", name=PRIV_OK).all() if b.is_visible()]
+        if not found:
+            found = [b for b in page.get_by_role("button", name=PRIV_ANYWAY).all() if b.is_visible()]
+    except Exception:
+        pass
+    return found
+
+
 def edit_private(page, task: dict, res: dict) -> None:
     """Закрытый профиль: Настройки → Приватность → «Закрытый профиль» → «Закрытый»."""
     if "private" not in task["steps"]:
@@ -1580,14 +1639,17 @@ def edit_private(page, task: dict, res: dict) -> None:
     if asked:
         say("закрытый профиль: браузер спросил «" + asked[0][:120] + "»")
     watch(page, before)
-    # VK может переспросить окном — подтверждаем только кнопкой внутри окна
-    dlg = page.get_by_role("dialog")
-    if dlg.count() and dlg.last.is_visible():
-        ok = [b for b in dlg.last.get_by_role("button", name=PRIV_OK).all() if b.is_visible()]
+    # VK переспрашивает окном «Закрытие профиля» — подтверждаем кнопкой этого окна.
+    # Окно появляется не сразу: ждём его несколько секунд
+    for _ in range(6):
+        ok = priv_confirm_buttons(page)
         if ok:
+            say("закрытый профиль: VK переспросил — подтверждаю")
             ok[0].click(timeout=5000)
             pause(page, 1500, 2500)
             watch(page, before)
+            break
+        pause(page, 600, 900)
     pause(page, 1000, 2000)
     got = privacy_value(page)
     if got.get("value") == "закрытый":
