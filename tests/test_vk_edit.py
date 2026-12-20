@@ -1802,12 +1802,12 @@ def test_personal_does_not_save_half_filled_form(monkeypatch):
 
 
 def test_personal_saved_in_two_parts(monkeypatch):
-    """Пол и дата — одним сохранением, имя — вторым."""
+    """Имя и пол — одним сохранением, дата — вторым."""
     parts = []
     monkeypatch.setattr(script, "_personal_part",
                         lambda page, task, res, steps: parts.append(list(steps)))
     script._personal_once(None, {"steps": ["bday", "sex", "name", "city"]}, {})
-    assert parts == [["sex", "bday"], ["name"]]
+    assert parts == [["name", "sex"], ["bday"]]
     parts.clear()
     script._personal_once(None, {"steps": ["bday"]}, {})
     assert parts == [["bday"]]
