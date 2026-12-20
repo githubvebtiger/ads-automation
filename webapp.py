@@ -3394,7 +3394,9 @@ def _vk_folder_photos(items: list[dict], have: set[str]) -> list[tuple[str, byte
     return out
 
 
-def _vk_edit_add(plan: str, blobs: list[tuple[str, bytes]], u: dict) -> dict:
+def _vk_edit_add(plan: str, blobs: list[tuple[str, bytes]], u: dict, allow=None) -> dict:
+    """allow(аккаунт) -> причина отказа ("" — можно): проверяется под блокировкой
+    записи вместе с постановкой в очередь (агент: только вошедшие и не занятые)."""
     try:
         items = json.loads(plan)["items"]
         assert isinstance(items, list) and all(isinstance(x, dict) for x in items)
@@ -3421,11 +3423,16 @@ def _vk_edit_add(plan: str, blobs: list[tuple[str, bytes]], u: dict) -> dict:
                             detail=f"Слишком много аккаунтов за раз (больше {VK_EDIT_MAX})")
     skipped, take = [], []
     with db.connect() as conn:
+        if allow is not None:
+            db.lock_writes(conn)            # состояние аккаунтов не сменится до записи очереди
         busy = db.vk_edit_busy(conn)
         for name, params in rows:
             acc = db.get_account(conn, name)
+            why = allow(acc) if allow is not None and acc else ""
             if not acc or (acc.get("status") or "") == "deleted":
                 skipped.append({"name": name, "why": "нет в панели"})
+            elif why:
+                skipped.append({"name": name, "why": why})
             elif name in busy:
                 skipped.append({"name": name, "why": "правка уже в очереди"})
             elif not vk_edit.norm_vk_id(acc.get("vk_id") or ""):

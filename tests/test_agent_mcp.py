@@ -98,7 +98,7 @@ def test_handshake_and_tool_list(client):
                        headers={"Authorization": f"Bearer {key}"})
     assert note.status_code == 202
     names = {t["name"] for t in _rpc(client, key, "tools/list").json()["result"]["tools"]}
-    assert names == {"employees", "create_request", "waiting_requests", "problems", "account_info", "fulfill_requests",
+    assert names == {"vk_profile_edit", "vk_profile_edit_status", "employees", "create_request", "waiting_requests", "problems", "account_info", "fulfill_requests",
                      "replace_credentials", "set_proxy", "set_vk_id", "retry_login"}
     # удалять и отменять агенту нечем
     assert not any(w in n for n in names for w in ("delete", "cancel", "remove"))
@@ -246,3 +246,65 @@ def test_existing_request_is_not_claimed_and_failed_with_request_goes_to_fulfill
     r = _tool(client, key, "replace_credentials",
               {"items": [{"name": "3.1.1 Ли", "login": "79990000077", "password": "z"}]})
     assert r["refused_not_in_error_busy_or_has_request"] == ["3.1.1 Ли"]
+
+
+def test_agent_edits_vk_profile_with_auto_fields(client, monkeypatch, tmp_path):
+    import vk_edit
+    from test_vk_edit import CITIES, JPG, _photos
+    monkeypatch.setattr(vk_edit.runner, "wake", lambda: None)
+    root = _photos(tmp_path)
+    with db.connect() as c:
+        db.set_setting(c, vk_edit.PHOTOS_SETTING, str(root))
+        db.set_setting(c, vk_edit.CITY_SETTING, CITIES)
+        for n, st in (("1.1.2 Илья Васильев", "logged_in"), ("1.1.5 Нет Входа", "wrong_password")):
+            db.upsert_account(c, {"name": n, "vk_login": "l" + n[-3:], "vk_password": "p"})
+            db.set_vk_id(c, n, "123456789")
+            db.set_folder(c, n, "[Нокс] Альва 1")
+            db.set_status(c, n, st)
+    key = _key(client)
+    r = _tool(client, key, "vk_profile_edit", {"items": [
+        {"name": "1.1.2 Илья Васильев", "fio": "auto", "sex": "auto", "bday": "auto", "city": "auto",
+         "photo": "auto", "private": True},
+        {"name": "1.1.5 Нет Входа", "city": "Москва"}]})
+    assert r["queued"] == ["1.1.2 Илья Васильев"] and "не вошёл" in r["refused"]["1.1.5 Нет Входа"]
+    w = r["what"]["1.1.2 Илья Васильев"]
+    assert w["fio"] == "Илья Васильев" and w["sex"] == "м" and w["bday"].endswith(".1993")
+    assert w["city"] == "Ростов-на-Дону" and w["photo"] == "Нокс (Альва) — 1. Илья.jpg" and w["private"]
+    with db.connect() as c:
+        row = db.vk_edit_latest(c)["1.1.2 Илья Васильев"]
+    p = row["params"]
+    assert p["first"] == "Илья" and p["sex"] == "m" and p["bday_keep_year"] and p["private"]
+    assert (vk_edit.files_root() / row["batch"] / p["photo"]).read_bytes() == JPG
+    # повторно — уже в очереди; итог читается
+    r = _tool(client, key, "vk_profile_edit", {"items": [{"name": "1.1.2 Илья Васильев", "city": "Москва"}]})
+    assert "уже в очереди" in r["error"]
+    s = _tool(client, key, "vk_profile_edit_status", {"names": ["1.1.2 Илья Васильев", "x"]})["items"]
+    assert s["1.1.2 Илья Васильев"]["status"] == "queued" and s["x"]["status"] == "правки не было"
+    # своё фото агент не подсунет: только из папки
+    r = _tool(client, key, "vk_profile_edit", {"items": [{"name": "1.1.5 Нет Входа", "photo": "C:/x.jpg"}]})
+    assert r["queued"] == 0
+
+
+def test_vk_edit_rules_for_agent(client, monkeypatch):
+    import vk_edit
+    monkeypatch.setattr(vk_edit.runner, "wake", lambda: None)
+    with db.connect() as c:
+        for n in ("3.1.1 Ли", "3.1.2 Анна Белова", "3.1.3 Вера Ким"):
+            db.upsert_account(c, {"name": n, "vk_login": "l" + n[-3:], "vk_password": "p"})
+            db.set_vk_id(c, n, "123456789")
+            db.set_status(c, n, "logged_in")
+        db.set_setting(c, vk_edit.PHOTOS_SETTING, "C:\\Секрет\\Фото")
+    key = _key(client)
+    r = _tool(client, key, "vk_profile_edit", {"items": [
+        {"name": "3.1.1 Ли", "fio": "auto", "city": "Москва"},          # имя не разобрать — город всё равно
+        {"name": "3.1.2 Анна Белова", "sex": "auto", "bday": "auto"},   # только пол и дата — не открываем
+        {"name": "3.1.3 Вера Ким", "city": "Сочи"}, {"name": "3.1.3 Вера Ким", "city": "Омск"},
+        {"name": "3.1.3 Вера Ким", "photo": "auto"}]})
+    assert sorted(r["queued"]) == ["3.1.1 Ли", "3.1.3 Вера Ким"]
+    assert r["what"]["3.1.3 Вера Ким"]["city"] == "Сочи" and "имя" in r["notes"]["3.1.1 Ли"][0]
+    assert r["refused"]["3.1.2 Анна Белова"] == "нечего менять"
+    assert any("повтор" in k for k in r["refused"])
+    r = _tool(client, key, "vk_profile_edit", {"items": [{"name": "3.1.2 Анна Белова", "photo": "auto",
+                                                         "city": "Тула"}]})
+    blob = json.dumps(r, ensure_ascii=False)
+    assert "фото не подобрано" in blob and "Секрет" not in blob      # путь на сервере не уходит

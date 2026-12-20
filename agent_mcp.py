@@ -1,8 +1,9 @@
 """Подключение ИИ-агента (Grok и другие) к панели по MCP: адрес /mcp на сайте.
 
-Агент работает как выдающий: видит заявки, которые ждут выдачи, заполняет их
-(логин:пароль), правит прокси и ID VK, повторяет вход и меняет данные упавшим
-аккаунтам. Удалять и отменять он не может — этого здесь просто нет. Каждое его
+Агент работает как выдающий: создаёт заявки, видит те, что ждут выдачи, заполняет
+их (логин:пароль), правит прокси и ID VK, повторяет вход и меняет данные упавшим
+аккаунтам. Плюс правка страниц VK вошедшим аккаунтам (как у админа на сайте; фото —
+только из папки на сервере). Удалять и отменять он не может — этого здесь просто нет. Каждое его
 действие пишется в журнал аккаунта с пометкой «агент».
 
 Вход — ключом из «Доступов» (выпускает админ, ключ виден один раз, отзывается там же):
@@ -16,8 +17,10 @@
 """
 
 import json
+import random
 import re
 import sys
+from datetime import date, timedelta
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
@@ -42,7 +45,9 @@ INSTRUCTIONS = (
     "waiting_requests; выдать — fulfill_requests (логин:пароль; прокси, если нужен, "
     "сначала set_proxy). Ошибки — problems и account_info. Исправить: неверный пароль "
     "или логин — replace_credentials, мёртвый прокси — set_proxy, затем retry_login; "
-    "капча и 2FA решаются только человеком. За один вызов — не больше 80 аккаунтов. "
+    "капча и 2FA решаются только человеком. Страницу VK (имя, пол, дата, город, фото, "
+    "закрытый профиль) меняет vk_profile_edit, итог — vk_profile_edit_status. "
+    "За один вызов — не больше 80 аккаунтов. "
     "Удалять и отменять заявки нельзя: попроси человека.")
 
 
@@ -255,6 +260,154 @@ def t_create_request(agent, args):
             "not_found_in_antik_check_spelling": r.get("unknown") or []}
 
 
+# --- правка страницы VK ------------------------------------------------------------
+
+AUTO = "auto"
+_NUM_PREFIX = re.compile(r"^\d+(?:\.\d+)*\s*")
+
+
+def _fio_of(name: str) -> str:
+    """«1.1.3 Иван Петров» → «Иван Петров» (как «Имя и фото из заявки» на сайте)."""
+    return " ".join(_NUM_PREFIX.sub("", name or "").split())
+
+
+def _rand_bday() -> str:
+    d = date(1993, 1, 1) + timedelta(days=random.randrange(365))
+    return d.strftime("%d.%m.%Y")
+
+
+_WIN_PATH = re.compile(r"(?:[A-Za-z]:[\\/]|\\\\)[^,;«»\n]*")
+
+
+def _why(text) -> str:
+    """Причина для агента: без путей на сервере и секретов."""
+    return _WIN_PATH.sub("[папка на сервере]", _scrub(text)).strip()
+
+
+def _edit_block(a) -> str:
+    """Почему этому аккаунту нельзя править страницу ('' — можно): правка открывает
+    профиль в антике, поэтому — только вошедшим и не занятым ботом."""
+    if not a:
+        return "нет в панели"
+    if bot._status_class(a.get("status")) != "ok":
+        return "аккаунт не вошёл: " + bot.status_label(a.get("status"))
+    if (a.get("action") or "").strip() or (a.get("request") or "") == "requested":
+        return "аккаунт в работе или по нему открыта заявка"
+    return ""
+
+
+def t_vk_profile_edit(agent, args):
+    raw = _items(args)
+    if (bad := _too_many(len(raw))):
+        return bad
+    W = _w()
+    refused, items, seen = {}, [], set()
+    for it in raw:                          # одно имя — одна строка, как в окне на сайте
+        n = str(it.get("name") or "").strip()
+        if n in seen:
+            refused.setdefault(n + " (повтор)", "аккаунт уже есть выше в этом запросе")
+            continue
+        seen.add(n)
+        items.append(it)
+    names = [str(it.get("name") or "").strip() for it in items]
+    with db.connect() as conn:
+        for n in names:
+            why = _edit_block(db.get_account(conn, n))
+            if why:
+                refused[n] = why
+    want_auto = [n for n, it in zip(names, items) if n not in refused and
+                 any(str(it.get(k) or "").strip().lower() == AUTO for k in ("photo", "city"))]
+    match = W.api_vk_photos_match(W.NamesBody(names=want_auto), agent)["items"] if want_auto else {}
+    import vk_edit
+    plan, notes, photo_of = [], {}, {}
+    for n, it in zip(names, items):
+        if n in refused:
+            continue
+        row, m = {"name": n}, match.get(n) or {}
+        auto_sb = {}
+        for k in ("fio", "sex", "bday", "city"):
+            v = " ".join(str(it.get(k) or "").split())
+            if v.lower() == AUTO:
+                if k == "fio":
+                    v = _fio_of(n)
+                    try:
+                        vk_edit.parse_fio(v)
+                    except ValueError:
+                        notes.setdefault(n, []).append("имя из имени аккаунта не разобрать — впишите «Имя Фамилия»")
+                        v = ""
+                elif k in ("sex", "bday"):
+                    auto_sb[k] = "м" if k == "sex" else _rand_bday()
+                    continue
+                else:
+                    v = m.get("city") or ""
+                    if not v:
+                        notes.setdefault(n, []).append("город не подобран: " + _why(m.get("city_why") or "нет правила"))
+            if v:
+                row[k] = v
+        ph = str(it.get("photo") or "").strip()
+        if ph.lower() == AUTO:
+            if not m.get("ref"):
+                notes.setdefault(n, []).append("фото не подобрано: " + _why(m.get("why") or "не задана папка"))
+            elif m["label"] in photo_of:    # одно фото на две страницы связало бы их
+                notes.setdefault(n, []).append(f"это фото уже у {photo_of[m['label']]} — не ставлю")
+            else:
+                row["photo"], row["photo_ref"] = m["label"], m["ref"]
+                photo_of[m["label"]] = n
+        elif ph:
+            notes.setdefault(n, []).append("фото только «auto» — из папки по аккаунту")
+        if it.get("private") is True:
+            row["private"] = True
+        # пол и дату «auto» — только вместе с именем, городом или фото, как на сайте:
+        # ради них одних профиль не открываем
+        if any(k in row for k in ("fio", "city", "photo")):
+            for k, v in auto_sb.items():
+                row[k] = v
+                if k == "bday":
+                    row["bday_auto"] = True
+        if len(row) > 1:
+            plan.append(row)
+        else:
+            refused.setdefault(n, "нечего менять")
+    if not plan:
+        return {"queued": 0, "refused": refused, "notes": notes}
+    try:
+        r = W._vk_edit_add(json.dumps({"items": plan}, ensure_ascii=False), [], agent,
+                           allow=_edit_block)
+    except Exception as exc:           # отказ по строкам — словами, как на сайте; сбой — классом
+        detail = getattr(exc, "detail", None)
+        return {"error": "правка не поставлена: " + (_why(detail) if isinstance(detail, str)
+                                                     else exc.__class__.__name__),
+                "refused": refused, "notes": notes}
+    queued = [p["name"] for p in plan if p["name"] not in {s["name"] for s in r["skipped"]}]
+    _mark(agent, queued, "поставил правку профиля VK")
+    return {"queued": queued,
+            "what": {p["name"]: {k: v for k, v in p.items()
+                                 if k not in ("name", "photo_ref", "bday_auto")} for p in plan
+                     if p["name"] in queued},
+            "skipped": {s["name"]: s["why"] for s in r["skipped"]},
+            "refused": refused, "notes": notes}
+
+
+def t_vk_profile_edit_status(agent, args):
+    names = _names(args)
+    if (bad := _too_many(len(names))):
+        return bad
+    W = _w()
+    with db.connect() as conn:
+        latest = db.vk_edit_latest(conn)
+    out = {}
+    for n in names:
+        v = W._vk_edit_view(latest.get(n))
+        if not v:
+            out[n] = {"status": "правки не было"}
+            continue
+        out[n] = {"status": v["status"], "at": v["at"], "wanted": v["want"],
+                  "done": v["done"], "on_vk_review": v["pending"], "already_so": v["same"],
+                  "failed": {k: _why(x) for k, x in v["failed"].items()},
+                  "message": _why(v["message"]), "warn": _why(v["warn"])}
+    return {"items": out}
+
+
 # --- что агент меняет ------------------------------------------------------------
 
 def _names(args, key="names") -> list[str]:
@@ -449,6 +602,25 @@ TOOLS = {
                            "employee": {"type": "string",
                                         "description": "на кого: имя, @ник или ник в антике; пусто — по умолчанию"}},
                         "required": ["accounts", "reason"]}),
+    "vk_profile_edit": (t_vk_profile_edit, True,
+                        "Поменять страницу VK вошедшим аккаунтам: имя и фамилия, пол (м/ж), дата "
+                        "рождения ДД.ММ.ГГГГ, город, фото, закрытый профиль. Пустое поле — не менять. "
+                        "«auto»: имя — из имени аккаунта, пол — м, дата — случайный день 1993 года, "
+                        "город и фото — по папке аккаунта (фото только так). Правка идёт в очередь, "
+                        "по одному аккаунту; итог — vk_profile_edit_status.",
+                        _items_schema({"fio": {"type": "string", "description": "«Имя Фамилия» или auto"},
+                                       "sex": {"type": "string", "description": "м | ж | auto"},
+                                       "bday": {"type": "string", "description": "ДД.ММ.ГГГГ или auto"},
+                                       "city": {"type": "string", "description": "город или auto"},
+                                       "photo": {"type": "string", "description": "auto — фото из папки"},
+                                       "private": {"type": "boolean", "description": "закрыть профиль"}},
+                                      [], "аккаунты и что поменять")),
+    "vk_profile_edit_status": (t_vk_profile_edit_status, False,
+                               "Итог последней правки страницы VK по аккаунтам: что сделано, что "
+                               "на проверке у VK, что не вышло и почему.",
+                               {"type": "object", "properties": {"names": {
+                                   "type": "array", "items": {"type": "string"}, "maxItems": MAX_ITEMS}},
+                                "required": ["names"]}),
     "waiting_requests": (t_waiting_requests, False,
                          "Заявки, которые ждут выдачи: имя аккаунта, кто просил, причина, папка, "
                          "есть ли прокси. Логинов и паролей тут нет.",
