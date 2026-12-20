@@ -1852,3 +1852,37 @@ def test_personal_leaves_last_field_before_save(monkeypatch):
     script._personal_once(None, {"steps": ["sex"], "sex": "m"}, {"done": [], "pending": [],
                                                                   "failed": {}, "same": []})
     assert order[:2] == ["leave", "save"]
+
+
+def test_personal_glitch_with_vk_error_retypes_name(monkeypatch):
+    """VK ответил на сохранение ошибкой — имя он не принял: после перезагрузки набираем снова."""
+    monkeypatch.setattr(script, "SAVE_PARTS", (("name", "sex"),))
+    form = {"first": _El("Sharmin"), "last": _El("Islam"), "sex": _El("Женский"),
+            "date": [], "save": _El("")}
+    _personal(monkeypatch, form)
+    stored = {"first": "Sharmin", "last": "Islam", "sex": "Женский"}
+
+    def reopen(*a):
+        form["first"].value, form["last"].value = stored["first"], stored["last"]
+        form["sex"].value = stored["sex"]
+    answers = ["error:" + script.GLITCH_TEXT, "saved"]
+    typed = []
+
+    def save(page, el, **k):
+        a = answers.pop(0)
+        if a == "saved":
+            stored.update(first=form["first"].value, last=form["last"].value, sex=form["sex"].value)
+            script.LAST_SAVE["text"] = '{"response":{"success":true}}'
+        else:
+            script.LAST_SAVE["text"] = '{"error":{"error_code":10,"error_msg":"Something went wrong"}}'
+        return a
+    monkeypatch.setattr(script, "open_personal", reopen)
+    monkeypatch.setattr(script, "press_save", save)
+    monkeypatch.setattr(script, "type_into", lambda page, el, text: typed.append(text) or setattr(el, "value", text))
+    monkeypatch.setattr(script, "choose", lambda page, el, ok, what="": setattr(el, "value", "Мужской") or "")
+    res = {"done": [], "pending": [], "failed": {}, "same": []}
+    script._personal_once(None, {"steps": ["name", "sex"], "first": "Илья", "last": "Васильев",
+                                 "sex": "m"}, res)
+    assert typed == ["Илья", "Васильев", "Илья", "Васильев"]      # после ошибки VK — снова
+    assert sorted(res["done"]) == ["name", "sex"] and not res["failed"]
+    script.LAST_SAVE["text"] = None

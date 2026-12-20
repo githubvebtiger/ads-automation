@@ -596,12 +596,22 @@ _SECRET_KV = re.compile(r"((?:access_)?token|hash|sign|auth|sid|key|csrf|cookie)
                         re.I)
 
 
-def log_save(sent: list) -> None:
+# ответ VK на последнее сохранение «Моих данных» (текст), None — не ушло или не прочитан
+LAST_SAVE = {"text": None}
+
+
+def save_refused() -> bool:
+    """VK ответил на сохранение ошибкой — значит, ничего не принял (и имя не ушло на
+    проверку): его можно отправить ещё раз."""
+    return '"error"' in (LAST_SAVE["text"] or "")
+
+
+def log_save(sent: list):
     """В журнал: что ушло в VK при сохранении и что он ответил (без токенов) — по этому
-    видно, почему VK пишет «Что-то пошло не так»."""
+    видно, почему VK пишет «Что-то пошло не так». Вернёт текст ответа или None."""
     if not sent:
         say("сохранение: запрос в VK не ушёл")
-        return
+        return None
     r = sent[0]
     try:
         body = r.post_data or ""
@@ -616,6 +626,7 @@ def log_save(sent: list) -> None:
     say(f"сохранение: {r.method} {url[:150]}")
     say("  ушло: " + _SECRET_KV.sub(r"\1\2\3***", body)[:800])
     say(f"  ответ {status}: " + _SECRET_KV.sub(r"\1\2\3***", text or "")[:800])
+    return text or None
 
 
 # окно VK о лимите смен личных данных: «это последняя попытка … до 20 января»
@@ -790,8 +801,9 @@ def press_save(page, btn, grey_ok: bool = False) -> str:
         return "unknown"
     finally:
         if grey_ok:               # «Мои данные»: ответ VK — в журнал правки
+            LAST_SAVE["text"] = None
             try:
-                log_save(sent)
+                LAST_SAVE["text"] = log_save(sent)
             except Exception:
                 pass
         for ev, fn in (("dialog", on_dialog), ("request", on_request),
@@ -1200,9 +1212,11 @@ def _personal_part(page, task: dict, res: dict, steps: list) -> None:
                 time.monotonic() < task.get("deadline_at", float("inf")) - 240:
             # как сделал бы человек: окно закрыли, страницу перезагрузили, сохранили ещё раз
             tries += 1
-            if why == GLITCH_TEXT and sent and "name" in now and "name" in steps:
+            if why == GLITCH_TEXT and sent and "name" in now and "name" in steps \
+                    and not save_refused():
                 # имя могло уже уйти на проверку, хоть VK и ответил сбоем: вторую заявку
-                # не шлём — о нём решит перепроверка
+                # не шлём — о нём решит перепроверка. Ответил VK ошибкой — он ничего не
+                # принял, и имя набираем заново (иначе оставалось старым, 2026-12)
                 steps.remove("name")
                 res["failed"]["name"] = GLITCH_TEXT
                 if not steps:
