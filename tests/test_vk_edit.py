@@ -1811,3 +1811,29 @@ def test_personal_saved_in_two_parts(monkeypatch):
     parts.clear()
     script._personal_once(None, {"steps": ["bday"]}, {})
     assert parts == [["bday"]]
+
+
+def test_lang_russian_already_ticked_goes_through_english(monkeypatch):
+    """В окне VK уже отмечен «Русский», а страница английская: English и снова «Русский»."""
+    page = _LangPage(3)
+    _lang(monkeypatch, page)
+    monkeypatch.setattr(script, "say", lambda *a: None)
+    answers = ["selected", "selected", True, True, True]
+
+    def evaluate(js, arg=None):
+        if "vke-ui-ru" in js:
+            return False
+        if "window.vk.lang" in js:
+            return page.lang
+        if "data-vke-lang" in js:
+            return ""
+        if "data-vke-ru" in js:
+            return answers.pop(0) if answers else True
+        raise AssertionError(js)
+    page.evaluate = evaluate
+    page.after = 0
+    res = {}
+    script.ensure_russian(page, {"name": "A"}, res)
+    assert "[data-vke-en]" in page.clicks and page.clicks[-1] == "[data-vke-ru]"
+    assert page.clicks.index("[data-vke-en]") < page.clicks.index("[data-vke-ru]")
+    assert page.lang == 0 and res["lang"] == 3

@@ -73,8 +73,27 @@ FIND_LANG_BTN = """(pat) => { const rx = new RegExp(pat, 'i');
   btn.setAttribute('data-vke-lang', '1');
   return ''; }"""
 # «Русский» в окне выбора: по коду языка 0, не по тексту
-FIND_RU = r"""() => { const a = [...document.querySelectorAll('[onclick*="changeLang"]')]
-  .find(e => e.offsetParent && /changeLang\(\s*this\s*,\s*0\s*[,)]/.test(e.getAttribute('onclick')));
+# В новом оформлении VK (2026-12) окно другое — тогда пункт с текстом ровно «Русский»
+# в открытом окне
+FIND_RU = r"""() => { document.querySelectorAll('[data-vke-ru],[data-vke-en]').forEach(e => {
+    e.removeAttribute('data-vke-ru'); e.removeAttribute('data-vke-en'); });
+  const langs = [...document.querySelectorAll('[onclick*="changeLang"]')].filter(e => e.offsetParent);
+  let a = langs.find(e => /changeLang\(\s*this\s*,\s*0\s*[,)]/.test(e.getAttribute('onclick')));
+  // «Русский» уже отмечен (у отмеченного нет onclick), а страница на другом языке
+  // (3.1.2, 2026-12): отмечаем English — через него и обратно
+  const sel = document.querySelector('.language_box_row_selected');
+  if (!a && sel && sel.offsetParent && (sel.innerText || '').trim() === 'Русский') {
+    const en = langs.find(e => /changeLang\(\s*this\s*,\s*3\s*[,)]/.test(e.getAttribute('onclick')));
+    if (!en) return false;
+    en.setAttribute('data-vke-en', '1');
+    return 'selected'; }
+  if (!a) {
+    const own = e => [...e.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join(' ').trim();
+    const boxes = [...document.querySelectorAll('[role=dialog], [role=listbox], [role=menu], [class*="popup" i], [class*="modal" i], [class*="box_layout"]')]
+      .filter(b => b.offsetParent || b.getClientRects().length);
+    for (const b of boxes) {
+      a = [b, ...b.querySelectorAll('*')].find(e => (e.offsetParent || e.getClientRects().length) && own(e) === 'Русский');
+      if (a) break; } }
   if (!a) return false;
   a.setAttribute('data-vke-ru', '1');
   return true; }"""
@@ -854,6 +873,24 @@ def ui_russian(page) -> bool:
         return False
 
 
+def open_lang_box(page) -> bool:
+    """Нажать «Изменить» у языка и дождаться окна с «Русским» (до ~12 с). Не открылось —
+    нажать ещё раз: в новом оформлении VK окно бывает медленным."""
+    for attempt in range(2):
+        try:
+            page.locator("[data-vke-lang]").first.click(timeout=5000)
+        except Exception:
+            pass
+        for _ in range(8):
+            pause(page, 600, 900)
+            try:
+                if page.evaluate(FIND_RU):
+                    return True
+            except Exception:
+                pass
+    return False
+
+
 def ensure_russian(page, task: dict, res: dict) -> None:
     """VK не на русском — переключаем, как человек: Настройки → Язык → «Изменить» →
     «Русский». Один раз: дальше аккаунт так и остаётся на русском. Не вышло — правку
@@ -869,13 +906,10 @@ def ensure_russian(page, task: dict, res: dict) -> None:
     goto(page, SETTINGS_URL)
     why = page.evaluate(FIND_LANG_BTN, LANG_HEAD)
     if why:
+        say("язык: " + why)
         diag(page, task, "lang")
         raise Skip(fail + why + " — переключите язык вручную")
-    page.locator("[data-vke-lang]").first.click(timeout=5000)
-    try:
-        page.wait_for_selector('[onclick*="changeLang"]', state="visible", timeout=10000)
-    except Exception:
-        pass
+    open_lang_box(page)
     # VK применяет язык не сразу: страница после выбора бывает ещё на старом. Ждём
     # подольше, а не вышло — выбираем «Русский» ещё раз (2.1.2, 2026-12: с первого раза
     # лента осталась на английском)
@@ -886,12 +920,25 @@ def ensure_russian(page, task: dict, res: dict) -> None:
             goto(page, SETTINGS_URL)
             if page.evaluate(FIND_LANG_BTN, LANG_HEAD):
                 break
-            page.locator("[data-vke-lang]").first.click(timeout=5000)
+            open_lang_box(page)
+        if page.evaluate(FIND_RU) == "selected":
+            # в окне VK «Русский» уже отмечен, а страница на английском: нажатие на
+            # отмеченный ничего не делает — выбираем English и сразу снова «Русский»
+            say("язык: в окне уже отмечен «Русский», а страница на другом — "
+                "выбираю English и снова «Русский»")
+            res["stage"], res["lang"] = "steps", lang
             try:
-                page.wait_for_selector('[onclick*="changeLang"]', state="visible", timeout=10000)
-            except Exception:
-                pass
-        if not page.evaluate(FIND_RU):
+                with page.expect_navigation(wait_until="domcontentloaded", timeout=20000):
+                    page.locator("[data-vke-en]").first.click(timeout=5000)
+            except Exception as exc:
+                say(f"после выбора English перезагрузки не дождался: {exc.__class__.__name__}")
+            pause(page, 3000, 5000)
+            goto(page, SETTINGS_URL)
+            if page.evaluate(FIND_LANG_BTN, LANG_HEAD):
+                break
+            open_lang_box(page)
+        if page.evaluate(FIND_RU) is not True:
+            say("язык: окно выбора не открылось или в нём нет «Русского»")
             diag(page, task, "lang")
             page.keyboard.press("Escape")
             raise Skip(fail + "в окне выбора нет «Русского» — переключите язык вручную")
