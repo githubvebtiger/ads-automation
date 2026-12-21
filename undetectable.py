@@ -538,14 +538,16 @@ MOVE_VERIFY_PAUSE = float(os.environ.get("UNDETECTABLE_MOVE_VERIFY_PAUSE", "1.5"
 
 
 def move_to_group(names, group: str, reasons: dict | None = None,
-                  unlocked: list | None = None, allow_unlock: bool = False) -> list[str]:
+                  unlocked: list | None = None, allow_unlock: bool = False,
+                  texts: dict | None = None) -> list[str]:
     """Переносит профили (по именам) в облачную группу антика и ПРОВЕРЯЕТ результат.
     Возвращает имена, чей профиль в группе так и не оказался (или антик не ответил).
     reasons (если передан) заполняется причинами: 'antik' (антик не ответил),
     'started' (профиль открыт на этом сервере и не переехал), 'locked' (залочен, замок
     не сняли), 'error' (антик отклонил перенос), 'not_moved' (ответил «успешно», но
     профиль остался в старой папке), 'dups' (профилей с этим именем несколько — какой
-    переносить, не угадываем). unlocked — имена, с которых сняли замок.
+    переносить, не угадываем). unlocked — имена, с которых сняли замок. texts — слова
+    антика, которыми он отклонил перенос.
 
     * одноимённых профилей несколько: один уже в этой группе — переносить нечего (замена
       удалит именно его, см. sync_profiles._old_profiles); иначе не переносим ни один:
@@ -625,6 +627,8 @@ def move_to_group(names, group: str, reasons: dict | None = None,
         if err is not None:
             failed.append(n)
             why[n] = "locked" if "lock" in str(err).lower() else ("started" if status == "started" else "error")
+            if texts is not None:
+                texts[n] = str(err)
             continue
         pending[n] = (pid, status)
     checked = False                                  # удалось ли хоть раз перечитать /list

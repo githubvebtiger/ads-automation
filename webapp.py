@@ -1830,34 +1830,44 @@ def api_assign_folder(body: FolderBody, u: dict = Depends(require("admin", "issu
     group = (body.group or "").strip()
     if not group:
         raise HTTPException(status_code=400, detail="Не указана папка.")
+    return assign_folder(body.names, group)
+
+
+def assign_folder(names, group: str, allow_unlock: bool = True) -> dict:
+    """Папка в БД и перенос живых профилей. allow_unlock — снять замок залоченного:
+    только когда папку назначает человек (агенту — нельзя)."""
     assigned, failed = [], []
     with db.connect() as conn:                             # сначала БД — коротко
-        for n in body.names:
+        for n in names:
             n = (n or "").strip()
             if not n:
                 continue
             db.set_folder(conn, n, group)                  # выбор папки — в БД всегда
             db.log_event(conn, n, "folder", "папка: " + group)
             assigned.append(n)
-    reasons, unlocked = {}, []
+    reasons, unlocked, texts = {}, [], {}
     failed = _move_to_folder(assigned, group, reasons, unlocked,   # сеть — уже без транзакции
-                             allow_unlock=True)
+                             allow_unlock=allow_unlock, texts=texts)
+    texts = {n: redact.clean(t)[:200] for n, t in texts.items() if n in failed}
     if failed:
         # выбор записан, а профиль в антике не переехал: помечаем, чтобы сверка папок его
         # не откатила и пересоздание положило профиль в выбранную папку
         with db.connect() as conn:
             for n in failed:
-                db.log_event(conn, n, "folder", f"{db.FOLDER_UNMOVED}: {group}")
+                db.log_event(conn, n, "folder", f"{db.FOLDER_UNMOVED}: {group}"
+                             + (f" — {texts[n]}" if texts.get(n) else ""))
     if unlocked:
         with db.connect() as conn:
             for n in unlocked:
                 db.log_event(conn, n, "note", "снят замок профиля (Locked) для переноса в папку")
     return {"assigned": assigned, "failed": failed, "group": group,
-            "reasons": {n: reasons.get(n, "error") for n in failed}, "unlocked": unlocked}
+            "reasons": {n: reasons.get(n, "error") for n in failed}, "unlocked": unlocked,
+            "texts": texts}
 
 
 def _move_to_folder(names, group: str, reasons: dict | None = None,
-                    unlocked: list | None = None, allow_unlock: bool = False) -> list[str]:
+                    unlocked: list | None = None, allow_unlock: bool = False,
+                    texts: dict | None = None) -> list[str]:
     """Переносит живые профили в облачную папку (группу антика) с проверкой — см.
     undetectable.move_to_group (allow_unlock — залоченные, сняв замок: только ручное
     назначение, где оператор видит, у кого снят замок). Вызывать ТОЛЬКО вне
@@ -1867,7 +1877,7 @@ def _move_to_folder(names, group: str, reasons: dict | None = None,
     if not names:
         return []
     failed = undetectable.move_to_group(names, group, reasons=reasons, unlocked=unlocked,
-                                        allow_unlock=allow_unlock)
+                                        allow_unlock=allow_unlock, texts=texts)
     moved = time.monotonic()                      # доска покажет новую папку сразу
     _folder_moves.update({n: (moved, group) for n in names if n not in failed})
     return failed

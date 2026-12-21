@@ -100,6 +100,7 @@ def test_handshake_and_tool_list(client):
     names = {t["name"] for t in _rpc(client, key, "tools/list").json()["result"]["tools"]}
     assert names == {"vk_profile_edit", "vk_profile_edit_status", "employees", "create_request", "waiting_requests", "problems", "account_info", "fulfill_requests",
                      "replace_credentials", "set_proxy", "set_vk_id", "retry_login",
+                     "folders", "move_to_folder",
                      "vk_check_results", "find_accounts", "recent_events", "summary",
                      "cancel_my_requests"}
     # удалять агенту нечем, отменять — только свои заявки
@@ -575,3 +576,72 @@ def test_set_proxy_answers_with_warnings_while_antik_is_slow(client, monkeypatch
     r = _tool(client, key, "set_proxy", args)
     assert r["saved_but_not_applied_to_profile"] == ["1.2.3 A"]
     assert r["still_applying_to_profiles"] == []
+
+
+def _antik(monkeypatch, profiles, refuse=()):
+    """Антик с папками: tocloud и update {group} переносят, refuse — отклоняет."""
+    import undetectable
+    moves = []
+
+    def put(pid, group):
+        if pid in refuse:
+            raise undetectable.UndetectableError("cloud limit reached")
+        moves.append((pid, group))
+        next(p for p in profiles if p["id"] == pid)["cloud_group"] = group
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: [dict(p) for p in profiles])
+    monkeypatch.setattr(undetectable, "list_group_names", lambda: ["[Рилликс] 2", "[Рилликс] 3"])
+    monkeypatch.setattr(undetectable, "to_cloud", lambda ids, group=None: put(ids[0], group))
+    monkeypatch.setattr(undetectable, "update_profile", lambda pid, cfg: put(pid, cfg["group"]))
+    return moves
+
+
+def test_agent_moves_local_profiles_to_their_folder(client, monkeypatch):
+    with db.connect() as c:
+        for n, f in (("1 A", "[Рилликс] 2"), ("2 B", "[Рилликс] 2"), ("3 C", "[Рилликс] два"),
+                     ("4 D", "[Рилликс] 2"), ("5 E", "[Рилликс] 2"), ("6 F", "[Рилликс] 2"),
+                     ("7 G", "[Рилликс] 2")):
+            db.upsert_account(c, {"name": n})
+            db.set_folder(c, n, f, guess=n == "6 F")
+        c.execute("UPDATE accounts SET action='replace' WHERE name='5 E'")
+    moves = _antik(monkeypatch, [
+        {"id": "P1", "name": "1 A"}, {"id": "P2", "name": "2 B"}, {"id": "P3", "name": "3 C"},
+        {"id": "P4", "name": "4 D", "cloud_id": "C4", "cloud_group": "[Фред] 1"},
+        {"id": "P5", "name": "5 E"}, {"id": "P6", "name": "6 F"}], refuse=("P2",))
+    key = _key(client)
+    args = {"names": ["1 A", "2 B", "3 C", "4 D", "5 E", "6 F", "7 G", "нет"]}
+    r = _tool(client, key, "move_to_folder", args)
+    assert r["moved"] == ["1 A"] and moves == [("P1", "[Рилликс] 2")]
+    assert "cloud limit reached" in r["failed"]["2 B"]                # слова антика
+    assert r["saved_for_future_profile"] == ["7 G"]                   # профиля ещё нет
+    assert "нет" in r["refused"]["3 C"] and "[Рилликс] 2" in r["refused"]["3 C"]     # похожая папка
+    assert "[Фред] 1" in r["refused"]["4 D"]                          # из чужой папки — не молча
+    assert set(r["refused"]) == {"3 C", "4 D", "5 E", "6 F", "нет"}
+    log = " ".join(_tool(client, key, "account_info", {"name": "2 B"})["log"])
+    assert "cloud limit reached" in log
+    # повтор безопасен; из названной папки — переносим
+    r = _tool(client, key, "move_to_folder", {"names": ["1 A", "4 D"], "from_folder": "[Фред] 1"})
+    assert r["already_there"] == ["1 A"] and r["moved"] == ["4 D"]
+    assert _tool(client, key, "folders", {"query": "рилликс"})["items"] == [
+        {"name": "[Рилликс] 2", "profiles": 2}, {"name": "[Рилликс] 3", "profiles": 0}]
+
+
+def test_agent_move_never_unlocks_and_does_not_hang(client, monkeypatch):
+    import threading
+    import undetectable
+    with db.connect() as c:
+        db.upsert_account(c, {"name": "1 A"})
+        db.set_folder(c, "1 A", "[Рилликс] 2")
+    moves = _antik(monkeypatch, [{"id": "P1", "name": "1 A", "status": "Locked"}])
+    monkeypatch.setattr(undetectable, "unlock_profile", lambda pid: pytest.fail("замок снимает человек"))
+    key, args = _key(client), {"names": ["1 A"]}
+    assert "залочен" in _tool(client, key, "move_to_folder", args)["failed"]["1 A"] and moves == []
+    go, listed = threading.Event(), undetectable.list_profiles
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: go.wait(10) and listed())
+    monkeypatch.setattr(agent_mcp, "MOVE_WAIT", 0.05)
+    assert _tool(client, key, "move_to_folder", args)["still_moving"] == ["1 A"]
+    assert "ещё идёт" in _tool(client, key, "move_to_folder", args)["error"]
+    go.set()
+    for t in threading.enumerate():
+        if t.name == "agent-move":
+            t.join(10)
+    assert not agent_mcp._moving.locked()

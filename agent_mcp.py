@@ -19,6 +19,7 @@
 """
 
 import csv
+import difflib
 import json
 import random
 import re
@@ -34,6 +35,7 @@ from starlette.concurrency import run_in_threadpool
 import bot
 import db
 import redact
+import undetectable
 
 router = APIRouter()
 
@@ -54,6 +56,7 @@ INSTRUCTIONS = (
     "капча и 2FA решаются только человеком. Страницу VK (имя, пол, дата, город, фото, "
     "закрытый профиль) меняет vk_profile_edit, итог и место в очереди — vk_profile_edit_status; "
     "свою ещё не начатую правку заменить новой — vk_profile_edit с replace_queued: true. "
+    "Профиль остался без папки — move_to_folder (не пересоздавай ради этого), папки — folders. "
     "Обзор: итоги проверки аккаунтов — vk_check_results, поиск по папке, сотруднику и "
     "состоянию — find_accounts, что произошло за часы — recent_events, сводка по папкам "
     "и сотрудникам — summary. "
@@ -646,6 +649,99 @@ def t_set_proxy(agent, args):
             "antik_not_answering": antik_down}
 
 
+def t_folders(agent, args):
+    q = _norm(args.get("query"))
+    f = undetectable.list_folders()
+    items = [{"name": n, "profiles": f[n]} for n in sorted(f) if n and q in _norm(n)]
+    return {"count": len(items), "items": items[:MAX_LIST], "profiles_without_folder": f.get("", 0)}
+
+
+# Перенос идёт по профилю за раз и проверяется по списку антика — на пачке это минуты.
+# Не дождались — отвечаем, а работа идёт дальше; второй вызов рядом с ней не пускаем
+MOVE_WAIT = 25
+_moving = threading.Lock()
+_MOVE_WHY = {"antik": "антик не ответил", "started": "профиль сейчас открыт",
+             "locked": "профиль залочен (открыт у кого-то) — замок снимает человек",
+             "error": "антик отклонил перенос", "not_moved": "антик ответил «успешно», но не перенёс",
+             "dups": "в антике несколько профилей с этим именем — решает человек"}
+
+
+def _move_profiles(agent, names, group: str, from_folder: str) -> dict:
+    W = _w()
+    out = {"moved": [], "already_there": [], "saved_for_future_profile": [], "failed": {}, "refused": {}}
+    profiles = [p for p in undetectable.list_profiles() if isinstance(p, dict)]
+    if not profiles:
+        return {"error": "антик вернул пустой список профилей — повтори позже"}
+    find, folder_of = W._index_profiles(profiles), undetectable._folder_of
+    real = {_norm(n): n for n in
+            (*undetectable.list_group_names(), *(folder_of(p) for p in profiles)) if n}
+    with db.connect() as conn:
+        accs = {n: db.get_account(conn, n) for n in names}
+    todo: dict = {}
+    for n in dict.fromkeys(names):
+        a, p = accs[n], find(n)
+        if not a:
+            out["refused"][n] = "нет в панели"
+            continue
+        if (a.get("action") or "").strip():
+            out["refused"][n] = "бот сейчас с ним работает — повтори позже"
+            continue
+        if not group and a.get("folder_guess"):
+            out["refused"][n] = f"папку «{a.get('folder')}» панель угадала сама — назови folder явно"
+            continue
+        want = group or (a.get("folder") or "").strip()
+        if not want:
+            out["refused"][n] = "в панели папка не записана — назови folder явно"
+            continue
+        target = real.get(_norm(want))
+        if not target:
+            near = [real[k] for k in difflib.get_close_matches(_norm(want), list(real), 3, 0.6)]
+            out["refused"][n] = f"папки «{want}» в антике нет" + \
+                (f"; похожие: {', '.join(near)}" if near else "")
+            continue
+        cur = folder_of(p) if p else ""
+        if p and cur == target:
+            out["already_there"].append(n)
+        elif cur and _norm(cur) != _norm(from_folder):
+            # папка = чей профиль: молча из одной в другую не перекладываем
+            out["refused"][n] = f"лежит в папке «{cur}» — если переносить оттуда, укажи её в from_folder"
+        else:
+            todo.setdefault(target, []).append((n, bool(p)))
+    for target, rows in todo.items():
+        r = W.assign_folder([n for n, _ in rows], target, allow_unlock=False)
+        _mark(agent, [n for n, _ in rows], f"перенос в папку «{target}»")
+        for n, alive in rows:
+            if n in r["failed"]:
+                out["failed"][n] = _MOVE_WHY.get(r["reasons"].get(n), _MOVE_WHY["error"]) + \
+                    (f": {r['texts'][n]}" if r["texts"].get(n) else "")
+            else:
+                out["moved" if alive else "saved_for_future_profile"].append(n)
+    return out
+
+
+def t_move_to_folder(agent, args):
+    names = _names(args)
+    if (bad := _too_many(len(names))):
+        return bad
+    if not _moving.acquire(blocking=False):
+        return {"error": "прошлый перенос ещё идёт — повтори через минуту"}
+    got = {}
+
+    def work():
+        try:
+            got["r"] = _move_profiles(agent, names, " ".join(str(args.get("folder") or "").split()),
+                                      str(args.get("from_folder") or ""))
+        except Exception as exc:
+            got["r"] = {"error": _why(str(exc))[:300]}
+        finally:
+            _moving.release()
+    t = threading.Thread(target=work, name="agent-move", daemon=True)
+    t.start()
+    t.join(MOVE_WAIT)
+    return got.get("r") or {"still_moving": names, "note": "антик отвечает долго, перенос идёт дальше. "
+                            "Через минуту повтори тот же вызов: уже перенесённые будут в already_there"}
+
+
 def t_set_vk_id(agent, args):
     items = _items(args)
     if (bad := _too_many(len(items))):
@@ -997,6 +1093,20 @@ TOOLS = {
                   "журнал в account_info. Ответ не пришёл — повтори тот же вызов, это безопасно.",
                   _items_schema({"proxy": {"type": "string", "description": "host:port:login:pass"}},
                                 ["proxy"], "аккаунты и их прокси")),
+    "folders": (t_folders, False, "Папки в антике, как они называются сейчас, и сколько в них профилей.",
+                {"type": "object", "properties": {
+                    "query": {"type": "string", "description": "часть названия, например «Рилликс»"}}}),
+    "move_to_folder": (t_move_to_folder, True,
+                       "Перенести профили в папку антика; профиль НЕ пересоздаётся, вход остаётся. "
+                       "Для профилей, которые остались без папки (replaced_no_cloud_id): folder можно "
+                       "не указывать — возьмётся записанная в панели. Папка должна уже быть в антике "
+                       "(folders). Профиль из другой папки переносится, только если назвать её в "
+                       "from_folder. failed — ответ антика. Повторять вызов безопасно.",
+                       {"type": "object", "properties": {
+                           "names": {"type": "array", "items": {"type": "string"}, "maxItems": MAX_ITEMS},
+                           "folder": {"type": "string", "description": "куда; пусто — папка из панели"},
+                           "from_folder": {"type": "string", "description": "откуда, если профиль уже в папке"}},
+                        "required": ["names"]}),
     "set_vk_id": (t_set_vk_id, True, "Вписать ID страницы VK аккаунтам.",
                   _items_schema({"vk_id": {"type": "string"}}, ["vk_id"], "аккаунты и их ID VK")),
     "vk_check_results": (t_vk_check_results, False,
@@ -1052,7 +1162,7 @@ TOOLS = {
 def _tools_list() -> list[dict]:
     # меняющие: пересоздают профиль или переписывают прокси — клиент пусть спрашивает
     return [{"name": n, "description": d, "inputSchema": s,
-             "annotations": {"readOnlyHint": not w, "destructiveHint": w and n != "set_vk_id",
+             "annotations": {"readOnlyHint": not w, "destructiveHint": w and n not in ("set_vk_id", "move_to_folder"),
                              "idempotentHint": not w}}
             for n, (_f, w, d, s) in TOOLS.items()]
 

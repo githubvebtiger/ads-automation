@@ -1930,7 +1930,7 @@ async function openFolderPicker(names){
           dups:"в антике несколько профилей с этим именем — какой переносить, сайт не угадывает: папка записана, при замене удалится профиль из неё"};
         const groups={}; bad.forEach(n=>{ const k=why[n]||"error"; (groups[k]=groups[k]||[]).push(n); });
         const lst=a=>a.slice(0,4).join(", ")+(a.length>4?" и ещё "+(a.length-4):"");
-        const parts=Object.keys(groups).map(k=>lst(groups[k])+" — "+(WHY[k]||WHY.error));
+        const parts=Object.keys(groups).map(k=>lst(groups[k])+" — "+(WHY[k]||WHY.error)+((t=>t?" («"+t+"»)":"")((r.texts||{})[groups[k][0]])));
         const msg=ok?("В папку «"+g+"»: "+ok+(unl.length?(" · снят замок: "+lst(unl)):"")+(parts.length?(" · не перенесли: "+parts.join("; ")):"")):"Не удалось назначить";
         toast(msg, (bad.length||unl.length)?10000:0); o.remove(); ASEL.clear(); refresh(); }catch(e){ toast(e.message); el.style.opacity="1"; } }; });
   document.body.appendChild(o);
