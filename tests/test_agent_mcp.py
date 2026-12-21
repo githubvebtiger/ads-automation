@@ -558,7 +558,11 @@ def test_set_proxy_answers_with_warnings_while_antik_is_slow(client, monkeypatch
     monkeypatch.setattr(agent_mcp, "PROXY_WAIT", 0.05)
     r = _tool(client, key, "set_proxy", args)
     assert r["done"] == ["1.2.3 A"] == r["still_applying_to_profiles"]
-    assert r["not_in_panel"] == ["нет"] and "4.5.6 B" in r["same_proxy_as_others"][0]
+    assert r["not_in_panel"] == ["нет"] 
+    same = r["same_proxy_as_others"]
+    assert [(s["name"], s["proxy"]) for s in same] == [("1.2.3 A", "9.9.9.9:80")]
+    assert same[0]["also_on"][0]["name"] == "4.5.6 B" and same[0]["also_on"][0]["same_login_password"]
+    assert "u:p" not in json.dumps(r)                        # логин и пароль прокси не отдаём
     assert r["saved_but_not_applied_to_profile"] == []
     go.set()
     for t in threading.enumerate():

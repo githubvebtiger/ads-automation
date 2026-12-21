@@ -601,6 +601,26 @@ def _apply_proxies(pairs) -> tuple[list[str], bool, bool]:
     return [], False, True
 
 
+def _same_proxy(shared) -> list[dict]:
+    """Совпадения прокси по-человечески: у какого аккаунта, какой ip:порт и у кого он ещё.
+    Раньше отдавали только имена держателей — не понять, какой прокси совпал (2026-12)."""
+    if not shared:
+        return []
+    W, out = _w(), []
+    with db.connect() as conn:
+        for s in shared:
+            mine = (db.get_account(conn, s["name"]) or {}).get("proxy")
+            also = []
+            for n in s["with"][:20]:
+                a = db.get_account(conn, n) or {}
+                also.append({"name": n, "folder": a.get("folder") or "",
+                             "status": _status(a.get("status")),
+                             "same_login_password": W._same_proxy(mine, a.get("proxy")),
+                             "guessed_not_confirmed": bool(a.get("proxy_guess"))})
+            out.append({"name": s["name"], "proxy": s["proxy"], "also_on": also})
+    return out
+
+
 def t_set_proxy(agent, args):
     items = _items(args)
     if (bad := _too_many(len(items))):
@@ -620,8 +640,7 @@ def t_set_proxy(agent, args):
     not_applied, antik_down, going = _apply_proxies(pairs)
     return {"done": r["done"], "bad_format": r["bad"], "incomplete": r["failed"],
             "not_in_panel": unknown,
-            "same_proxy_as_others": [", ".join(s.get("with") or [s.get("name", "")])
-                                     for s in r.get("shared") or []],
+            "same_proxy_as_others": _same_proxy(r["shared"]),
             "saved_but_not_applied_to_profile": not_applied,
             "still_applying_to_profiles": [n for n, _ in pairs] if going else [],
             "antik_not_answering": antik_down}
@@ -971,7 +990,9 @@ TOOLS = {
     "set_proxy": (t_set_proxy, True,
                   "Назначить прокси (host:port:login:pass): в панель и в живой профиль антика. "
                   "done — прокси записан в панель: выдавать (fulfill_requests) можно сразу, новый "
-                  "профиль возьмёт его сам. still_applying_to_profiles — антик отвечает долго, "
+                  "профиль возьмёт его сам. same_proxy_as_others — у кого в панели записан тот же "
+                  "ip:порт (логин и пароль не сравниваются, см. same_login_password; "
+                  "guessed_not_confirmed — панель подставила его сама, человек не подтвердил). still_applying_to_profiles — антик отвечает долго, "
                   "на живой профиль ещё ставится: перед retry_login подожди минуту и посмотри "
                   "журнал в account_info. Ответ не пришёл — повтори тот же вызов, это безопасно.",
                   _items_schema({"proxy": {"type": "string", "description": "host:port:login:pass"}},
