@@ -36,6 +36,7 @@ import bot
 import worker
 import db
 import login_schedule
+import redact
 import tg_code
 import tg_config
 import tg_jobs
@@ -1852,33 +1853,71 @@ def _move_to_folder(names, group: str, reasons: dict | None = None,
     return failed
 
 
+# Антик отказывает и на пару секунд (занят, профиль ещё синхронизируется): человек нажимал
+# «Повторить», и прокси вставал. Повторяем сами. Срок общий на пачку: ответ ждут панель и
+# ИИ-агент, а один запрос к зависшему антику и так тянется до 90 с
+PROXY_RETRY_PAUSES = (2, 4, 6)
+PROXY_RETRY_BUDGET = 30
+
+
+def _proxy_error(name: str, exc: Exception) -> None:
+    """Причина, по которой прокси не встал, — в logs\\bot.log (без логинов и паролей)."""
+    print(f"[proxy] {name}: на профиль не встал: {redact.clean(str(exc))[:300]}", flush=True)
+
+
 def _apply_profile_proxies(pairs, ptype: str) -> tuple[list[str], bool]:
     """Ставит прокси [(имя, прокси)] на живые профили в антике. Только вне транзакции
     (см. выше). Раньше ошибку глотали молча, и панель писала «сохранён», хотя профиль
-    ходил через прежний прокси, — теперь отдаём, у кого не вышло.
+    ходил через прежний прокси, — теперь отдаём, у кого не вышло. Не вышло сразу —
+    повторяем с паузами PROXY_RETRY_PAUSES, пока не вышел PROXY_RETRY_BUDGET.
     Возвращает (имена, у кого прокси на профиль не встал; антик не ответил на /list).
     Профиля нет — это не ошибка: прокси из базы возьмёт создание профиля. Не ответил
     /list — не знаем, есть ли профиль, поэтому считаем «не встал» у всех."""
     if not pairs:
         return [], False
-    try:
-        find = _index_profiles(undetectable.list_profiles())      # один /list на всю пачку
-    except Exception:
-        return [n for n, _ in pairs], True
-    failed = []
-    for name, proxy in pairs:
-        p = find(name)
-        if not p:
-            continue
-        plain = _proxy_plain(proxy)            # в базе бывают login:pass@host и со схемой
-        if not _valid_proxy(plain):            # не ставим мусор вида http://http://…
-            failed.append(name)
-            continue
+    start, pauses = time.monotonic(), list(PROXY_RETRY_PAUSES)
+
+    def wait() -> bool:
+        """Пауза перед повтором; False — повторов или времени больше нет."""
+        if not pauses or time.monotonic() - start + pauses[0] > PROXY_RETRY_BUDGET:
+            return False
+        time.sleep(pauses.pop(0))
+        return True
+
+    while True:
         try:
-            undetectable.update_profile(str(p.get("id")), {"proxy": f"{ptype}://{plain}"})
-        except Exception:
-            failed.append(name)
-    return failed, False
+            find = _index_profiles(undetectable.list_profiles())  # один /list на всю пачку
+            break
+        except Exception as exc:
+            # антик не запущен — за секунды не поднимется, ждать нечего
+            if getattr(exc, "not_sent", False) or not wait():
+                _proxy_error("список профилей", exc)
+                return [n for n, _ in pairs], True
+    bad, todo = [], list(pairs)
+    while True:
+        errors = {}
+        for name, proxy in todo:
+            p = find(name)
+            if not p:
+                continue
+            plain = _proxy_plain(proxy)        # в базе бывают login:pass@host и со схемой
+            if not _valid_proxy(plain):        # не ставим мусор вида http://http://…
+                bad.append(name)               # и не повторяем: сам он не исправится
+                continue
+            try:
+                undetectable.update_profile(str(p.get("id")), {"proxy": f"{ptype}://{plain}"})
+            except Exception as exc:
+                errors[name] = exc
+        if not errors or not wait():
+            break
+        # за паузу прокси могли сменить — ставим тот, что в базе сейчас, а не прежний
+        with db.connect() as conn:
+            now = {n: ((db.get_account(conn, n) or {}).get("proxy") or "").strip() for n in errors}
+        todo = [(n, now[n] or p) for n, p in todo if n in errors]
+    for name, exc in errors.items():
+        _proxy_error(name, exc)
+    failed = {*bad, *errors}
+    return [n for n, _ in pairs if n in failed], False
 
 
 @app.post("/api/profiles/reapply_proxy")

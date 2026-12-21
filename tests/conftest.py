@@ -38,6 +38,8 @@ def _no_shared_profile_list(monkeypatch):
     monkeypatch.setattr(webapp, "_list_job", None)
     monkeypatch.setattr(webapp, "_list_last", None)
     monkeypatch.setattr(webapp, "_folder_moves", {})
+    # повтор прокси на профиль — в тестах без пауз
+    monkeypatch.setattr(webapp, "PROXY_RETRY_PAUSES", (0, 0, 0))
 
 
 @pytest.fixture(autouse=True)

@@ -781,6 +781,54 @@ def test_proxy_autofill_reports_failed_profiles_and_normalizes(client, monkeypat
     assert sent == ["http://1.1.1.1:80:a:b"]
 
 
+def test_proxy_not_applied_is_retried_with_current_db_value(client, monkeypatch, capsys):
+    """Антик отказал на пару секунд — повторяем сами (раньше человек жал «Повторить»). За
+    паузу прокси сменили — ставим новый. Уже вставшим второй раз не ставим."""
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: [
+        {"id": "P1", "name": "a"}, {"id": "P2", "name": "b"}])
+    calls, naps = [], []
+
+    def upd(pid, cfg):
+        calls.append((pid, cfg["proxy"]))
+        if pid == "P2" and len([c for c in calls if c[0] == "P2"]) == 1:
+            raise undetectable.UndetectableError("busy")
+        return {}
+
+    def nap(s):
+        naps.append(s)
+        with db.connect() as c:
+            db.set_proxy(c, "b", "5.5.5.5:80:u:p")
+    monkeypatch.setattr(undetectable, "update_profile", upd)
+    monkeypatch.setattr(webapp, "PROXY_RETRY_PAUSES", (2, 4))
+    monkeypatch.setattr(webapp.time, "sleep", nap)
+    with db.connect() as c:
+        for n in ("a", "b"):
+            c.execute("INSERT INTO accounts(name, proxy) VALUES(?, '9.9.9.9:80:u:p')", (n,))
+    r = webapp._apply_profile_proxies([("a", "9.9.9.9:80:u:p"), ("b", "9.9.9.9:80:u:p")], "http")
+    assert r == ([], False) and naps == [2]
+    assert calls == [("P1", "http://9.9.9.9:80:u:p"), ("P2", "http://9.9.9.9:80:u:p"),
+                     ("P2", "http://5.5.5.5:80:u:p")]
+
+
+def test_proxy_retry_gives_up_and_logs_reason_without_secrets(client, monkeypatch, capsys):
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: [{"id": "P1", "name": "a"}])
+    calls = []
+
+    def upd(pid, cfg):
+        calls.append(pid)
+        raise undetectable.UndetectableError("Profile is locked " + cfg["proxy"])
+    monkeypatch.setattr(undetectable, "update_profile", upd)
+    monkeypatch.setattr(webapp, "PROXY_RETRY_PAUSES", (0, 0))
+    assert webapp._apply_profile_proxies([("a", "9.9.9.9:80:user1:secret1")], "http") == (["a"], False)
+    out = capsys.readouterr().out
+    assert len(calls) == 3 and "Profile is locked" in out and "secret1" not in out
+    # время вышло (антик висит) — больше не повторяем
+    calls.clear()
+    monkeypatch.setattr(webapp, "PROXY_RETRY_BUDGET", -1)
+    assert webapp._apply_profile_proxies([("a", "9.9.9.9:80:u:p")], "http")[0] == ["a"]
+    assert len(calls) == 1
+
+
 def test_reapply_proxy_uses_current_db_value_and_never_writes(client, monkeypatch):
     """«Повторить» ставит на профиль то, что в базе сейчас (его могли сменить, пока окно
     было открыто), и базу не трогает: пометка «догадка» остаётся."""
