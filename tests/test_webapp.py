@@ -810,7 +810,7 @@ def test_proxy_not_applied_is_retried_with_current_db_value(client, monkeypatch,
                      ("P2", "http://5.5.5.5:80:u:p")]
 
 
-def test_proxy_retry_gives_up_and_logs_reason_without_secrets(client, monkeypatch, capsys):
+def test_proxy_retry_gives_up_and_logs_reason_without_secrets(client, monkeypatch):
     monkeypatch.setattr(undetectable, "list_profiles", lambda **k: [{"id": "P1", "name": "a"}])
     calls = []
 
@@ -820,7 +820,7 @@ def test_proxy_retry_gives_up_and_logs_reason_without_secrets(client, monkeypatc
     monkeypatch.setattr(undetectable, "update_profile", upd)
     monkeypatch.setattr(webapp, "PROXY_RETRY_PAUSES", (0, 0))
     assert webapp._apply_profile_proxies([("a", "9.9.9.9:80:user1:secret1")], "http") == (["a"], False)
-    out = capsys.readouterr().out
+    out = webapp.LOG_FILE.read_text(encoding="utf-8")
     assert len(calls) == 3 and "Profile is locked" in out and "secret1" not in out
     # время вышло (антик висит) — больше не повторяем
     calls.clear()

@@ -1880,9 +1880,26 @@ PROXY_RETRY_PAUSES = (2, 4, 6)
 PROXY_RETRY_BUDGET = 30
 
 
+# Свой файл: сайт — отдельный процесс, bot.log ведёт бот, а вывод print на сервере никуда
+# не пишется (причины отказов по прокси так и терялись, 2026-12)
+LOG_FILE = Path(__file__).parent / "logs" / "webapp.log"
+
+
+def _wlog(text: str) -> None:
+    """Строка в logs\\webapp.log; больше 1 МБ — прежний файл в .1. Сбой записи не мешает."""
+    try:
+        LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        if LOG_FILE.exists() and LOG_FILE.stat().st_size > 1_000_000:
+            LOG_FILE.replace(LOG_FILE.with_suffix(".log.1"))
+        with LOG_FILE.open("a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + " ".join(text.split()) + "\n")
+    except OSError:
+        pass
+
+
 def _proxy_error(name: str, exc: Exception) -> None:
-    """Причина, по которой прокси не встал, — в logs\\bot.log (без логинов и паролей)."""
-    print(f"[proxy] {name}: на профиль не встал: {redact.clean(str(exc))[:300]}", flush=True)
+    """Причина, по которой прокси не встал, — в logs\\webapp.log (без логинов и паролей)."""
+    _wlog(f"[proxy] {name}: на профиль не встал: {redact.clean(str(exc))[:300]}")
 
 
 def _apply_profile_proxies(pairs, ptype: str) -> tuple[list[str], bool]:

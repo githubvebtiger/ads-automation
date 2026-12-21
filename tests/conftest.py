@@ -43,6 +43,12 @@ def _no_shared_profile_list(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _webapp_log_in_tmp(monkeypatch, tmp_path):
+    import webapp
+    monkeypatch.setattr(webapp, "LOG_FILE", tmp_path / "logs" / "webapp.log")
+
+
+@pytest.fixture(autouse=True)
 def _vk_edit_logs_in_tmp(monkeypatch, tmp_path):
     """Журналы правок профилей — в папку теста, а не в logs/ проекта."""
     import vk_edit

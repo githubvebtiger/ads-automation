@@ -1309,3 +1309,37 @@ def test_old_record_is_not_closed_without_a_proxy(conn, monkeypatch):
     conn.execute("UPDATE accounts SET proxy=''")
     assert a.run(conn)[0]["result"] == "no_profile" and a.deleted == []
     assert db.get_account(conn, old)["status"] == "logged_in"
+
+
+def test_profile_left_without_folder_is_reported_with_antik_words(conn, caplog):
+    """Антик не дал ни создать в папке, ни перенести — профиль остаётся локальным, но
+    причина видна: в журнале аккаунта, в bot.log и у админов, одним сообщением."""
+    for n in ("vk-1", "vk-2"):
+        db.upsert_account(conn, acc(n, action="create"), now="T1")
+
+    def create(cfg):
+        if cfg.get("type") == "cloud":
+            raise sp.undetectable.UndetectableError("cloud limit http://u:secret@1.2.3.4:80")
+        return "L-" + cfg["name"]
+
+    def refuse(ids, group=None):
+        raise sp.undetectable.UndetectableError("Unknown group")
+    with caplog.at_level("WARNING", logger="vkbot"):
+        sp.process_actions(
+            conn, apply=True, now="T2", cloud_group="GroupX", find_by_name=lambda n: [],
+            create_profile=create, to_cloud=refuse, get_profile=lambda pid: {"id": pid},
+            update_profile=lambda pid, cfg: None, delete_by_id=lambda pid: None,
+            stop_profile=lambda pid: None, get_info=lambda pid: {}, notify=["1"])
+    log = " ".join(str(e.get("detail")) for e in db.account_log(conn, "vk-1", 20))
+    assert "не в папке «GroupX»" in log and "cloud limit" in log and "Unknown group" in log
+    assert "secret" not in log and "secret" not in caplog.text and "[folder] vk-2" in caplog.text
+    texts = [r[0] for r in conn.execute("SELECT text FROM notifications")]
+    assert len(texts) == 1 and "vk-1" in texts[0] and "vk-2" in texts[0]
+    assert texts[0].count("Unknown group") == 1
+    assert db.get_account(conn, "vk-1")["profile_id"] == "L-vk-1"      # профиль не теряем
+
+
+def test_profile_in_its_folder_is_not_reported(conn):
+    _run_create(conn, lambda cfg: "PID",
+                get_profile=lambda pid: {"cloud_id": "CID", "cloud_group": "GroupX"})
+    assert not any("не в папке" in str(e.get("detail")) for e in db.account_log(conn, "vk-1", 20))

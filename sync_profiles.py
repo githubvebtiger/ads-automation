@@ -13,6 +13,7 @@
     python sync_profiles.py --apply    # выполнить
 """
 
+import logging
 import os
 import random
 import re
@@ -20,6 +21,7 @@ import sys
 import time
 
 import db
+import redact
 import sheets
 import undetectable
 
@@ -82,7 +84,8 @@ def _do_create(acc, create_profile, to_cloud, get_profile, proxy_type,
                proxy_override: str | None = None,
                cloud_group: str | None = None,
                on_created=None, update_profile=None,
-               find_by_name=None, old_ids=()) -> tuple[str | None, str | None]:
+               find_by_name=None, old_ids=(),
+               problems: list | None = None) -> tuple[str | None, str | None]:
     """Создаёт профиль с прокси; если задана cloud_group — СРАЗУ облачным в этой папке
     (/profile/create {type: cloud, group}), а не локальным с последующим «в облако»:
     так профиль ни секунды не локальный и не остаётся им, если второй шаг сорвался.
@@ -96,7 +99,17 @@ def _do_create(acc, create_profile, to_cloud, get_profile, proxy_type,
     on_created(pid) (опц.) вызывается СРАЗУ после создания профиля — чтобы записать
     profile_id в БД до облачных шагов: при падении посреди процесса не потеряем
     созданный профиль и не создадим дубль на следующем прогоне.
+
+    problems — сюда причины словами антика, если профиль НЕ оказался в cloud_group.
+    Раньше их глотали: профили оставались локальными без папки, а почему — не узнать.
     """
+    errors = []
+
+    def send_to_cloud():
+        try:
+            to_cloud([pid], group=cloud_group)
+        except Exception as exc:
+            errors.append(f"перенос в папку: {exc}")
     config = {"name": acc["name"], "os": "Windows", "browser": "Chrome"}
     _screen = pick_screen()
     if _screen:
@@ -127,6 +140,7 @@ def _do_create(acc, create_profile, to_cloud, get_profile, proxy_type,
             pid = create_profile({**config, "type": "cloud", "group": cloud_group})
             created_cloud = True
         except Exception as exc:
+            errors.append(f"создание в папке: {exc}")
             print(f"   ⚠ {acc['name']}: облачное создание не прошло ({exc}) — создаю локальный")
             # Ошибка могла прийти, когда профиль уже создан (таймаут ответа, 502, сбой
             # выгрузки) — антик дозавершает создание и после ответа. Не плодим дубль:
@@ -196,17 +210,18 @@ def _do_create(acc, create_profile, to_cloud, get_profile, proxy_type,
                 if undetectable._folder_of(info) != cloud_group:
                     try:
                         upd(pid, {"group": cloud_group})
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        errors.append(f"перенос в папку: {exc}")
+                    else:
+                        if undetectable.MOVE_VERIFY_PAUSE:      # облако применяет не сразу
+                            time.sleep(undetectable.MOVE_VERIFY_PAUSE)
+                        info = read_info() or info
                 decided = True
             elif info.get("cloud_id") and not created_cloud:
                 # облачный (тоcloud отката прошёл), папка ещё не заполнена — проверим позже
                 pass
             elif not created_cloud and not info.get("cloud_id"):
-                try:
-                    to_cloud([pid], group=cloud_group)
-                except Exception:
-                    pass
+                send_to_cloud()
                 decided = True
                 continue                       # перечитаем — за cloud_id
         if decided and info.get("cloud_id"):
@@ -214,16 +229,22 @@ def _do_create(acc, create_profile, to_cloud, get_profile, proxy_type,
     if not decided:
         if not info.get("cloud_id"):
             # облачные поля так и не появились (старый антик не понял type) — страхуемся
-            try:
-                to_cloud([pid], group=cloud_group)
-            except Exception:
-                pass
+            send_to_cloud()
         info = read_info() or info
     elif cloud_group and not info.get("cloud_id"):
         # tocloud отправили на последнем чтении — перечитываем за cloud_id
         if undetectable.MOVE_VERIFY_PAUSE:
             time.sleep(undetectable.MOVE_VERIFY_PAUSE)
         info = read_info() or info
+    if cloud_group and problems is not None:
+        now_in = undetectable._folder_of(info)
+        # облачный с ещё не заполненной папкой, если перенос не отклонён, — не тревога:
+        # поле приходит позже
+        refused = any(e.startswith("перенос") for e in errors)
+        if now_in != cloud_group and (now_in or refused or not info.get("cloud_id")):
+            problems.extend(dict.fromkeys(redact.clean(e)[:300] for e in errors)
+                            or [f"профиль оказался в папке «{now_in}»" if now_in else
+                                "антик ответил «успешно», но профиль остался без папки"])
     return pid, info.get("cloud_id")
 
 
@@ -415,6 +436,18 @@ def _conflict_text(conflicts: list[tuple[str, str]], limit: int = 15) -> str:
               "нужным прокси. Замена продолжится сама.")
 
 
+def _no_folder_text(items: list[tuple[str, str, str]], limit: int = 15) -> str:
+    """Сообщение админам: профили созданы, но не в своей папке. Причины — по разу."""
+    lines = [f"• {n} — «{g}»" for n, g, _ in items[:limit]]
+    if len(items) > limit:
+        lines.append(f"…и ещё {len(items) - limit}")
+    whys = list(dict.fromkeys(w for _, _, w in items))[:3]
+    return ("⚠ Профили созданы, но в папку не попали:\n" + "\n".join(lines)
+            + "\nОтвет антика: " + "\n".join(whys)
+            + "\nКогда причина устранена, назначьте папку на сайте: «Аккаунты» → отметить → "
+              "«В папку…».")
+
+
 def _set_status_unless_paused(conn, name: str, status: str, now=None) -> bool:
     """Пока шло пересоздание (десятки секунд), оператор мог нажать «Стоп» — не
     перетираем паузу результатом операции (иначе аккаунт снова уйдёт логиниться).
@@ -462,7 +495,7 @@ def process_actions(conn, *, apply: bool = False, now=None,
 
     Ошибка по одному аккаунту не роняет остальные (пишется в status).
     """
-    results, conflicts = [], []
+    results, conflicts, no_folder = [], [], []
     for acc in db.pending_actions(conn):
         name = acc["name"]
         if apply:
@@ -540,6 +573,7 @@ def process_actions(conn, *, apply: bool = False, now=None,
                 db.set_cloud_id(conn, name, None, now)
                 db.set_profile_id(conn, name, None, now)
                 conn.commit()                   # дальше сеть: не держим блокировку записи
+                problems = []
                 pid, cid = _do_create(
                     acc, create_profile, to_cloud, get_profile, proxy_type,
                     proxy_override=proxy_override, cloud_group=group,
@@ -547,7 +581,14 @@ def process_actions(conn, *, apply: bool = False, now=None,
                     update_profile=update_profile, find_by_name=find_by_name,
                     # одноимённый профиль из чужой папки — не «наш новый», даже если
                     # создание облачным сорвалось и мы ищем, не появился ли профиль
-                    old_ids=[m.get("id") for m in (*matches, *spared)])
+                    old_ids=[m.get("id") for m in (*matches, *spared)], problems=problems)
+                if problems:
+                    why = "; ".join(problems)
+                    db.log_event(conn, name, "note",
+                                 f"профиль создан, но не в папке «{group}»: {why}", now)
+                    logging.getLogger("vkbot").warning(          # logs\\bot.log: вывод print
+                        "[folder] %s: не в папке «%s»: %s", name, group, why)   # туда не идёт
+                    no_folder.append((name, group, why))
                 res = ("replaced" if action == "replace" else "created") + ("" if cid else "_no_cloud_id")
                 # нет cloud_id — стираем старый: он от удалённого профиля и сбивал бы
                 # сопоставление по cloud_id (сверка осколков, папок)
@@ -589,9 +630,12 @@ def process_actions(conn, *, apply: bool = False, now=None,
         results.append({"name": name, "action": action, "result": res})
         conn.commit()   # фиксируем каждый аккаунт: при сбое позже не теряем сделанное
 
-    if conflicts:
+    if conflicts or no_folder:
         for chat in sorted(notify or ()):
-            db.enqueue_notify(conn, chat, _conflict_text(conflicts))
+            if conflicts:
+                db.enqueue_notify(conn, chat, _conflict_text(conflicts))
+            if no_folder:
+                db.enqueue_notify(conn, chat, _no_folder_text(no_folder))
         conn.commit()
     return results
 
