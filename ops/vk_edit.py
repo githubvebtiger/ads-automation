@@ -36,6 +36,7 @@ import sys
 import time
 import traceback
 from pathlib import Path
+from urllib.parse import parse_qs
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -162,6 +163,7 @@ SAVE_OFF = "VK не дал сохранить — кнопка «Сохрани�
 # после сбоя сохранения «Моих данных» — перезагрузить страницу и сохранить ещё раз, раз
 SAVE_RETRIES = 2
 SAME_PAGE_RESAVES = 2     # после сбоя — ещё раз «Сохранить» на той же странице
+NAME_CRASH = "VK отвечает сбоем на проверку этого имени — не сохраняли"
 NOT_SET = "на форме не выставилось то, что просили — не сохраняли"
 AGAIN_TEXT = ", и после перезагрузки страницы"
 # где VK пишет о запретах: окна, всплывашки, предупреждения — не текст постов на стене
@@ -439,6 +441,30 @@ def form_errors(page, before) -> tuple[str, str]:
     return "", ""
 
 
+CHECKS = []          # ответы VK на проверку полей (validateProfileInfo) в текущей попытке
+
+
+def name_verdict(task: dict, typed: set) -> str:
+    """Что VK ответил на проверку имени целиком — того, что мы набрали (typed: first, last):
+    ok — принял, bad — отказал, crash — ответил сбоем (error_code 10), '' — ответа ещё нет.
+    Подписи под полем верить нельзя: «…на одном языке» VK пишет, когда новое имя уже
+    русское, а фамилия ещё старая, и она остаётся, если следующая проверка — та, что с
+    обоими полями, — кончилась сбоем (1.2.3, 6.2.3, 8.2.3, 2026-12)."""
+    for r in reversed(CHECKS):
+        try:
+            sent = parse_qs(r.request.post_data or "")
+            names = {k: sent[k + "_name"][0] for k in ("first", "last") if k + "_name" in sent}
+            if not typed <= set(names) or any(norm(v) != norm(task[k]) for k, v in names.items()):
+                continue
+            data = json.loads(r.text() or "")
+        except Exception:
+            continue
+        if data.get("error"):
+            return "crash"
+        return "ok" if (data.get("response") or {}).get("success") is True else "bad"
+    return ""
+
+
 def body_lines(page):
     try:
         return {" ".join(x.split()) for x in page.locator("body").inner_text(timeout=5000).splitlines()}
@@ -504,7 +530,8 @@ def choose(page, el, ok, what: str = "") -> str:
     """_choose_once, а не выбралось — ещё раз (окно сбоя закрыв): список VK бывает
     закрыт окном или не успевает (пол, 2026-12)."""
     why = _choose_once(page, el, ok, what)
-    if why.startswith("VK не принял выбор") or why == GLITCH_TEXT:
+    if why.startswith("VK не принял выбор") or why == GLITCH_TEXT or \
+            "не открылся" in why or "нет нужного значения" in why:
         if glitch_open(page):
             close_glitch(page)
         pause(page, 1500, 2500)
@@ -539,10 +566,13 @@ def _choose_once(page, el, ok, what: str = "") -> str:
         if opts:
             break
         pause(page, 400, 600)
-    tried = False
+    tried = shown = False
     for o in opts:
         try:
-            if not o.is_visible() or not ok(o.inner_text(timeout=2000)):
+            if not o.is_visible():
+                continue
+            shown = True
+            if not ok(o.inner_text(timeout=2000)):
                 continue
             tried = True
             o.scroll_into_view_if_needed(timeout=3000)
@@ -563,6 +593,8 @@ def _choose_once(page, el, ok, what: str = "") -> str:
     if tried:
         say(f"список {label}: нажали пункт, а VK его не выбрал")
         return f"VK не принял выбор в списке {label}"
+    if not shown:            # пунктов не видели вовсе — это не «нет значения» (8.2.3, 2026-12)
+        return f"список {label} не открылся"
     return f"в списке {label} нет нужного значения"
 
 
@@ -1252,7 +1284,8 @@ def _personal_flow(page, task: dict, res: dict, pressed: set) -> None:
     def retry(s):
         why = res["failed"].get(s) or ""
         # не дошли до отправки: сбой страницы или форму не сохраняли из-за соседнего поля
-        stuck = why.startswith(("VK не ответил вовремя", "не сохраняли")) or "не нажимается" in why
+        stuck = why.startswith(("VK не ответил вовремя", "не сохраняли")) or "не нажимается" in why \
+            or "не открылся" in why
         if s == "name":       # имя — только если его ещё не отправляли
             return (why.startswith(GLITCH_TEXT) and AGAIN_TEXT not in why) or \
                 (stuck and "name" not in pressed)
@@ -1310,7 +1343,7 @@ def _personal_part(page, task: dict, res: dict, steps: list) -> None:
         changed |= now                    # поля, которые меняли хоть в одной попытке
         why = outcome[6:] if outcome.startswith("error:") else ""
         # повтор — только с запасом: после «Моих данных» ещё город, фото и закрытость
-        if why in (GLITCH_TEXT, SAVE_OFF, NOT_SET) and tries < SAVE_RETRIES and \
+        if why in (GLITCH_TEXT, SAVE_OFF, NOT_SET, NAME_CRASH) and tries < SAVE_RETRIES and \
                 time.monotonic() < task.get("deadline_at", float("inf")) - 240:
             # как сделал бы человек: окно закрыли, страницу перезагрузили, сохранили ещё раз
             tries += 1
@@ -1327,6 +1360,16 @@ def _personal_part(page, task: dict, res: dict, steps: list) -> None:
             diag(page, task, f"personal_save{tries}")
             pause(page, 3000, 6000)
             continue
+        if why == NAME_CRASH:
+            # имя не идёт — остальное (пол) сохраняем без него
+            diag(page, task, "personal_name")
+            res["failed"]["name"] = why
+            steps.remove("name")
+            if not steps:
+                return
+            tries = 0
+            changed.discard("name")
+            continue
         break
     if why:
         diag(page, task, "personal_save")
@@ -1340,7 +1383,8 @@ def _personal_try_logged(page, task: dict, res: dict, steps: list, tries: int):
     """_personal_try, а ответы VK на проверку полей (accountPersonal.validate…) — в журнал,
     если VK в них отказал: «Что-то пошло не так» всплывает и до «Сохранить», сразу после
     выбора в списке (2026-12) — значит, ругается сама проверка."""
-    got_resp = []
+    CHECKS.clear()
+    got_resp = CHECKS
 
     def on_response(r):
         try:
@@ -1421,7 +1465,7 @@ def _personal_try(page, task: dict, res: dict, steps: list, tries: int):
     want_sex = SEX_TEXT.get(task.get("sex"), "")
     # дату выбрали наугад: если на странице уже полная дата этого года — оставляем её
     checks = personal_checks(task, f, bool(task.get("bday_keep_year"))) if "bday" in steps else ()
-    miss, changed = {}, []
+    miss, changed, typed = {}, [], set()
     if "sex" in steps:
         if not f["sex"].count():
             miss["sex"] = "список «Пол» не найден"
@@ -1455,6 +1499,7 @@ def _personal_try(page, task: dict, res: dict, steps: list, tries: int):
                 if norm(value_of(f[key].first)) != norm(task[key]):
                     type_into(page, f[key].first, task[key])
                     changed.append("name")
+                    typed.add(key)
     # окно сбоя всплыло, пока выбирали, — сохранять нечего: перезагрузка и заново
     if GLITCH_TEXT in miss.values() or (changed and glitch_open(page)):
         close_glitch(page)
@@ -1485,6 +1530,20 @@ def _personal_try(page, task: dict, res: dict, steps: list, tries: int):
     leave_field(page)
     settle(page)
     step, bad = form_errors(page, seen)
+    if bad and typed and NAME_BAD in bad.lower():
+        verdict = ""
+        for _ in range(12):                # на медленном прокси ответ идёт дольше
+            verdict = name_verdict(task, typed)
+            if verdict:
+                break
+            pause(page, 800, 1200)
+        if verdict == "ok":
+            say("имя: VK его принял, подпись «на одном языке» — от прошлой проверки")
+            bad = ""
+        elif verdict != "bad" and CHECKS:   # проверок не видели вовсе — верим подписи
+            say("имя: " + ("VK ответил сбоем на проверку имени" if verdict else
+                           "VK не ответил на проверку имени"))
+            return "error:" + NAME_CRASH, set(changed), checks, False
     if bad:
         diag(page, task, "personal_invalid")
         return f"invalid:{step}:{bad}", set(changed), checks, False

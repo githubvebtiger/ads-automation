@@ -2077,3 +2077,88 @@ def test_saved_toast_is_recognised_and_logged(monkeypatch):
     monkeypatch.setattr(script, "say", lambda *a: said.append(" ".join(map(str, a))))
     assert script.press_save(page, _Btn(page), grey_ok=True) == "saved"
     assert any("подтвердил сохранение" in s for s in said)
+
+
+def _check(sent, answer):
+    from types import SimpleNamespace as NS
+    from urllib.parse import urlencode
+    return NS(status=200, request=NS(post_data=urlencode(dict(sent, vkui=1))), text=lambda: json.dumps(answer))
+
+
+_LANG7 = {"response": {"success": False, "field_errors": [{"field": "first_name", "code": 7}]}}
+_CRASH10 = {"error": {"error_code": 10}}
+_GOOD = {"response": {"success": True}}
+_BOTH = {"first_name": "Сергей", "last_name": "Валентинович"}
+
+
+def test_name_verdict_reads_the_check_of_both_fields(monkeypatch):
+    task = {"first": "Сергей", "last": "Валентинович"}
+    half = _check({"first_name": "Сергей"}, _LANG7)
+    both = {"first", "last"}
+    for checks, want in (([half], ""), ([half, _check(_BOTH, _CRASH10)], "crash"),
+                         ([half, _check(_BOTH, _GOOD)], "ok"), ([half, _check(_BOTH, _LANG7)], "bad"),
+                         ([_check(_BOTH, _GOOD), half], "ok")):       # запоздалый ответ на половину
+        monkeypatch.setattr(script, "CHECKS", checks)
+        assert script.name_verdict(task, both) == want
+    # фамилия уже была та же — VK присылают только имя
+    monkeypatch.setattr(script, "CHECKS", [_check({"first_name": "Сергей"}, _GOOD)])
+    assert script.name_verdict(task, {"first"}) == "ok"
+
+
+def _stale_name(monkeypatch, answers):
+    """Форма, где под именем висит «на одном языке», а VK отвечает на оба поля answers."""
+    form = {"first": _El("Ivan"), "last": _El("Petrov"), "sex": _El("Женский"), "date": [],
+            "save": _El("")}
+    saved, opened = [], []
+    stored = {"first": "Ivan", "last": "Petrov", "sex": "Женский"}
+    _personal(monkeypatch, form)
+
+    def reopen(*a):
+        opened.append(1)
+        script.CHECKS[:] = [_check({"first_name": "Сергей"}, _LANG7)]
+        if answers:
+            script.CHECKS.append(_check(_BOTH, answers.pop(0)))
+        for k, v in stored.items():
+            form[k].value = v
+
+    def save(page, el, **k):
+        saved.append(1)
+        stored.update({k: form[k].value for k in stored})
+        return "ok"
+    monkeypatch.setattr(script, "open_personal", reopen)
+    monkeypatch.setattr(script, "press_save", save)
+    monkeypatch.setattr(script, "body_lines", lambda page: set())
+    monkeypatch.setattr(script, "choose", lambda page, el, ok, what="": setattr(el, "value", "Мужской") or "")
+    monkeypatch.setattr(script, "form_errors", lambda page, before:
+                        ("name", "Все поля должны быть заполнены на одном языке")
+                        if form["first"].value == "Сергей" else ("", ""))
+    res = {"done": [], "pending": [], "failed": {}, "same": []}
+    script.edit_personal(None, {"steps": ["name", "sex"], "first": "Сергей",
+                                "last": "Валентинович", "sex": "m"}, res)
+    return res, saved, opened
+
+
+def test_stale_language_label_does_not_stop_an_accepted_name(monkeypatch):
+    res, saved, _ = _stale_name(monkeypatch, [_GOOD])
+    assert not res["failed"] and sorted(res["done"]) == ["name", "sex"] and saved == [1]
+
+
+def test_name_check_crash_is_retried(monkeypatch):
+    res, saved, _ = _stale_name(monkeypatch, [_CRASH10, _GOOD])
+    assert not res["failed"] and saved == [1]
+
+
+def test_name_check_crash_every_time_keeps_the_sex(monkeypatch):
+    res, saved, opened = _stale_name(monkeypatch, [_CRASH10] * 9)
+    assert res["failed"] == {"name": script.NAME_CRASH} and res["done"] == ["sex"]
+    assert saved == [1] and len(opened) < 8
+
+
+def test_choose_reopens_a_list_that_did_not_open(monkeypatch):
+    monkeypatch.setattr(script, "pause", lambda *a: None)
+    monkeypatch.setattr(script, "glitch_open", lambda page: False)
+    c = _Combo("7")
+    assert script.choose(_ComboPage(c, []), c, lambda t: t == "20", "день") == "список «день» не открылся"
+    tries = iter(["список «день» не открылся", ""])
+    monkeypatch.setattr(script, "_choose_once", lambda *a: next(tries))
+    assert script.choose(None, c, lambda t: t == "20", "день") == ""
