@@ -859,6 +859,7 @@ def press_save(page, btn, grey_ok: bool = False) -> str:
                 close_glitch(page)
                 return "error:" + GLITCH_TEXT
             if new(SAVED) and not new(("не сохранен",)):
+                say("VK подтвердил сохранение: всплывашка «Изменения сохранены»")
                 return "saved"
             if dlg:
                 page.keyboard.press("Escape")
@@ -868,6 +869,8 @@ def press_save(page, btn, grey_ok: bool = False) -> str:
             if grey_ok and landed and enabled(btn) is False:
                 quiet += 1
                 if quiet >= 4:
+                    say("всплывашки «Изменения сохранены» не было: запрос вернулся, кнопка "
+                        "погасла — сверю по форме")
                     return "saved"
             else:
                 quiet = 0

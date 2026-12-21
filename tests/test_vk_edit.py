@@ -2065,3 +2065,15 @@ def test_lang_row_waits_for_settings_to_render(monkeypatch):
         def evaluate(self, js, *a):
             return answers.pop(0)
     assert script.find_lang_btn(Q()) == "нет строки «Язык»" and gone == [script.SETTINGS_URL]
+
+
+def test_saved_toast_is_recognised_and_logged(monkeypatch):
+    """«Изменения сохранены» слева внизу — подтверждение VK: и ответ, и строка в журнале."""
+    said = []
+    page = _SavePage(after="изменения сохранены")
+    _save(monkeypatch, page)
+    monkeypatch.setattr(script, "limit_ask", lambda p: None)
+    monkeypatch.setattr(script, "log_save", lambda sent: None)
+    monkeypatch.setattr(script, "say", lambda *a: said.append(" ".join(map(str, a))))
+    assert script.press_save(page, _Btn(page), grey_ok=True) == "saved"
+    assert any("подтвердил сохранение" in s for s in said)
