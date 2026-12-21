@@ -23,6 +23,7 @@ import json
 import random
 import re
 import sys
+import threading
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -565,6 +566,41 @@ def t_replace_credentials(agent, args):
             "old_credentials_of_replaced_account": old}
 
 
+# Сколько set_proxy ждёт антик. Дольше — отвечаем без него: у агента вызов отваливался по
+# тайм-ауту, и он не видел предупреждений, хотя прокси были записаны (2026-12)
+PROXY_WAIT = 15
+
+
+def _apply_proxies(pairs) -> tuple[list[str], bool, bool]:
+    """Прокси на живые профили, ждём не дольше PROXY_WAIT. (не встал, антик не ответил,
+    ещё ставится). Не дождались — работа идёт дальше, неудача попадёт в журнал аккаунта."""
+    W, got, late, lock = _w(), {}, [], threading.Lock()
+
+    def work():
+        try:
+            bad, down = W._apply_profile_proxies(pairs, W._proxy_type())
+        except Exception as exc:
+            W._proxy_error("назначение прокси", exc)
+            bad, down = [n for n, _ in pairs], False
+        with lock:
+            got["r"] = (bad, down)
+            if not late:
+                return
+        with db.connect() as conn:
+            for n in bad:
+                db.log_event(conn, n, "proxy", "прокси записан, но на живой профиль не встал")
+    if not pairs:
+        return [], False, False
+    t = threading.Thread(target=work, name="agent-proxy", daemon=True)
+    t.start()
+    t.join(PROXY_WAIT)
+    with lock:
+        if "r" in got:
+            return (*got["r"], False)
+        late.append(True)
+    return [], False, True
+
+
 def t_set_proxy(agent, args):
     items = _items(args)
     if (bad := _too_many(len(items))):
@@ -578,15 +614,17 @@ def t_set_proxy(agent, args):
                               for it in items if str(it.get("name") or "").strip() in known])
     unknown = [str(it.get("name") or "").strip() for it in items
                if str(it.get("name") or "").strip() not in known]
-    r = W.api_set_proxy(body, agent) if body.items else \
-        {"done": [], "bad": [], "failed": [], "shared": [], "profile_failed": [], "antik_down": False}
+    r, pairs = W.save_proxies(body) if body.items else \
+        ({"done": [], "bad": [], "failed": [], "shared": []}, [])
     _mark(agent, r["done"], "назначил прокси")
+    not_applied, antik_down, going = _apply_proxies(pairs)
     return {"done": r["done"], "bad_format": r["bad"], "incomplete": r["failed"],
             "not_in_panel": unknown,
             "same_proxy_as_others": [", ".join(s.get("with") or [s.get("name", "")])
                                      for s in r.get("shared") or []],
-            "saved_but_not_applied_to_profile": r.get("profile_failed") or [],
-            "antik_not_answering": bool(r.get("antik_down"))}
+            "saved_but_not_applied_to_profile": not_applied,
+            "still_applying_to_profiles": [n for n, _ in pairs] if going else [],
+            "antik_not_answering": antik_down}
 
 
 def t_set_vk_id(agent, args):
@@ -931,7 +969,11 @@ TOOLS = {
                             "найден, заблокирован): профиль пересоздастся, бот войдёт заново.",
                             _items_schema(_CREDS, ["login"], "аккаунты с новыми данными")),
     "set_proxy": (t_set_proxy, True,
-                  "Назначить прокси (host:port:login:pass): в панель и в живой профиль антика.",
+                  "Назначить прокси (host:port:login:pass): в панель и в живой профиль антика. "
+                  "done — прокси записан в панель: выдавать (fulfill_requests) можно сразу, новый "
+                  "профиль возьмёт его сам. still_applying_to_profiles — антик отвечает долго, "
+                  "на живой профиль ещё ставится: перед retry_login подожди минуту и посмотри "
+                  "журнал в account_info. Ответ не пришёл — повтори тот же вызов, это безопасно.",
                   _items_schema({"proxy": {"type": "string", "description": "host:port:login:pass"}},
                                 ["proxy"], "аккаунты и их прокси")),
     "set_vk_id": (t_set_vk_id, True, "Вписать ID страницы VK аккаунтам.",

@@ -540,3 +540,34 @@ def test_agent_edit_closes_profile_by_default(client, monkeypatch):
     assert got[names[0]].get("private") is True
     assert not got[names[1]].get("private")
     assert got[names[2]] == {"private": True} or (got[names[2]].get("private") and "city" not in got[names[2]])
+
+
+def test_set_proxy_answers_with_warnings_while_antik_is_slow(client, monkeypatch):
+    import threading
+    with db.connect() as c:
+        for n in ("1.2.3 A", "4.5.6 B"):
+            db.upsert_account(c, {"name": n})
+        db.set_proxy(c, "4.5.6 B", "9.9.9.9:80:u:p")
+    key, go, args = _key(client), threading.Event(), {"items": [
+        {"name": "1.2.3 A", "proxy": "9.9.9.9:80:u:p"}, {"name": "нет", "proxy": "1.1.1.1:80:u:p"}]}
+
+    def slow(pairs, ptype):
+        go.wait(10)
+        return [n for n, _ in pairs], False
+    monkeypatch.setattr(webapp, "_apply_profile_proxies", slow)
+    monkeypatch.setattr(agent_mcp, "PROXY_WAIT", 0.05)
+    r = _tool(client, key, "set_proxy", args)
+    assert r["done"] == ["1.2.3 A"] == r["still_applying_to_profiles"]
+    assert r["not_in_panel"] == ["нет"] and "4.5.6 B" in r["same_proxy_as_others"][0]
+    assert r["saved_but_not_applied_to_profile"] == []
+    go.set()
+    for t in threading.enumerate():
+        if t.name == "agent-proxy":
+            t.join(10)
+    log = _tool(client, key, "account_info", {"name": "1.2.3 A"})["log"]
+    assert any("не встал" in x for x in log)                  # опоздавшая неудача видна агенту
+    # антик ответил вовремя — итог сразу в ответе
+    monkeypatch.setattr(agent_mcp, "PROXY_WAIT", 10)
+    r = _tool(client, key, "set_proxy", args)
+    assert r["saved_but_not_applied_to_profile"] == ["1.2.3 A"]
+    assert r["still_applying_to_profiles"] == []

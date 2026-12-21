@@ -2077,7 +2077,19 @@ def api_set_proxy(body: ProxyBody, u: dict = Depends(require("admin", "issuer"))
     сохраняем в БД. proxy — строка host:port:login:pass. profile_failed — у кого
     профиль есть, а прокси на него не встал (в БД записан); antik_down — антик не
     ответил, и на профили не ставили вовсе."""
-    ptype = os.environ.get("VK_PROXY_TYPE", "http")
+    out, to_apply = save_proxies(body)
+    # и к живому профилю — без транзакции; у кого не встал, панель скажет и даст повторить
+    out["profile_failed"], out["antik_down"] = _apply_profile_proxies(to_apply, _proxy_type())
+    return out
+
+
+def _proxy_type() -> str:
+    return os.environ.get("VK_PROXY_TYPE", "http")
+
+
+def save_proxies(body: ProxyBody) -> tuple[dict, list]:
+    """Первая половина назначения прокси: проверки и запись в БД, без антика — отвечает
+    сразу. (итог с предупреждениями, [(имя, прокси)] для живых профилей)."""
     bad, failed, good = _split_proxy_items(body.items)
     done, to_apply = [], []
     with db.connect() as conn:
@@ -2093,10 +2105,8 @@ def api_set_proxy(body: ProxyBody, u: dict = Depends(require("admin", "issuer"))
             db.log_event(conn, name, "proxy", "назначен прокси")
             done.append(name)
             to_apply.append((name, proxy))
-    # и к живому профилю — без транзакции; у кого не встал, панель скажет и даст повторить
-    profile_failed, antik_down = _apply_profile_proxies(to_apply, ptype)
-    return {"done": done, "failed": failed, "bad": bad, "shared": shared, "changes": changes,
-            "profile_failed": profile_failed, "antik_down": antik_down}
+    return {"done": done, "failed": failed, "bad": bad, "shared": shared,
+            "changes": changes}, to_apply
 
 
 def _split_proxy_items(items):
