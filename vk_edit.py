@@ -203,6 +203,8 @@ def safe_file_name(name: str) -> str:
 # Папка сотрудника — та, в которой есть подпапки с фото («места»). Она подходит
 # аккаунту, если все её слова есть в его папке антика: «Дарси (Мисти)» ↔
 # «[Мисти] Дарси 1» (порядок не важен; «… — старые до 15.12» так не подойдёт).
+# Слова через дефис — варианты, хватит одного: «Гоблин (Эльвенто-Демвос)» — это и
+# «[Гоблин] Эльвенто 1», и «[Гоблин] Демвос 4».
 # Место ищем по имени аккаунта (без номера); одинаковых имён несколько — решает
 # номер. Фото остаются на месте: место переходит к аккаунту-замене вместе с ним.
 
@@ -214,6 +216,13 @@ PHOTO_DEPTH = 3                   # на сколько уровней вниз 
 def words(s) -> set[str]:
     """Слова названия: буквы, без регистра, ё = е; цифры и знаки не в счёт."""
     return set(re.findall(r"[a-zа-я]+", str(s or "").lower().replace("ё", "е")))
+
+
+def word_groups(s) -> list[set[str]]:
+    """Слова названия, где соединённые дефисом без пробелов — варианты одного места:
+    «Гоблин (Эльвенто-Демвос)» → [{гоблин}, {эльвенто, демвос}]."""
+    text = str(s or "").lower().replace("ё", "е")
+    return [set(g.split("-")) for g in re.findall(r"[a-zа-я]+(?:-[a-zа-я]+)*", text)]
 
 
 def lead_number(s) -> int | None:
@@ -239,7 +248,7 @@ def _subdirs(d: Path) -> list[Path]:
 
 
 def photo_people(root: Path) -> list[dict]:
-    """Папки сотрудников: [{dir, words, slots: [{dir, num, words, photo}]}]."""
+    """Папки сотрудников: [{dir, words, groups, slots: [{dir, num, words, photo}]}]."""
     out = []
 
     def walk(d: Path, depth: int):
@@ -250,7 +259,8 @@ def photo_people(root: Path) -> list[dict]:
                 slots.append({"dir": s, "num": lead_number(s.name), "words": words(s.name),
                               "photo": imgs[0]})
         if slots:
-            out.append({"dir": d, "words": words(d.name), "slots": slots})
+            out.append({"dir": d, "words": words(d.name), "groups": word_groups(d.name),
+                        "slots": slots})
         if depth < PHOTO_DEPTH:
             for s in _subdirs(d):
                 walk(s, depth + 1)
@@ -263,11 +273,18 @@ def match_photo(people: list[dict], name: str, folder: str) -> dict:
     if not (folder or "").strip():
         return {"why": "у аккаунта не указана папка в антике"}
     fw = words(folder)
-    fit = [p for p in people if p["words"] <= fw]
+    # сначала все слова точно; потом варианты через дефис; потом они же с опечаткой в
+    # одну букву («Эльвиенто»/«Эльвенто»). Нашлось на шаге — дальше не смягчаем
+    fit = [p for p in people if p["words"] <= fw] \
+        or [p for p in people if all(g & fw for g in p["groups"])] \
+        or [p for p in people if all(any(_near(k, w) for k in g for w in fw) for g in p["groups"])]
     if not fit:
         return {"why": f"нет папки фото для «{folder}»"}
-    best = max(len(p["words"]) for p in fit)
-    fit = [p for p in fit if len(p["words"]) == best]
+    best = max(len(p["groups"]) for p in fit)
+    fit = [p for p in fit if len(p["groups"]) == best]
+    if len(fit) > 1:                    # «Гоблин (Эльвенто-Демвос)» точнее, чем «… (Эльвенто)»
+        most = max(len(p["words"] & fw) for p in fit)
+        fit = [p for p in fit if len(p["words"] & fw) == most]
     if len(fit) > 1:
         return {"why": "подходят несколько папок фото: " +
                        ", ".join(p["dir"].name for p in fit[:3])}
