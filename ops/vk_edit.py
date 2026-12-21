@@ -36,7 +36,7 @@ import sys
 import time
 import traceback
 from pathlib import Path
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -143,6 +143,7 @@ PRIV_ASK = ("закрыт", "приватн")
 DIAG_DIR = ROOT / "logs" / "vk_edit"
 HOLD_MIN = 20
 WAIT_MS = 20000
+PHOTO_WAIT_MS = 45000       # столько ждём, пока VK загрузит фото и покажет кадр
 
 STEPS = ("name", "sex", "bday", "city", "photo", "private")
 STEP_TEXT = {"name": "имя", "sex": "пол", "bday": "дата рождения", "city": "город",
@@ -160,9 +161,12 @@ TOO_OFTEN = ("слишком часто", "слишком много попыт�
 GLITCH = ("что-то пошло не так", "что то пошло не так", "произошла ошибка")
 GLITCH_TEXT = "VK ответил «Что-то пошло не так»"
 SAVE_OFF = "VK не дал сохранить — кнопка «Сохранить» неактивна"
-# после сбоя сохранения «Моих данных» — перезагрузить страницу и сохранить ещё раз, раз
+# не сохранилось — перезагрузить страницу «Моих данных» и попробовать ещё раз, раз
 SAVE_RETRIES = 2
-SAME_PAGE_RESAVES = 2     # после сбоя — ещё раз «Сохранить» на той же странице
+# …но если «Сохранить» нажали и VK ответил сбоем — перезагрузок меньше: каждая отправка у
+# VK на счету. Было до 18 отправок за правку, стало до 8 (2 нажатия × 2 захода × 2 приёма)
+SENT_RETRIES = 1
+SAME_PAGE_RESAVES = 1     # после сбоя — ещё раз «Сохранить» на той же странице
 NAME_CRASH = "VK отвечает сбоем на проверку этого имени — не сохраняли"
 NOT_SET = "на форме не выставилось то, что просили — не сохраняли"
 AGAIN_TEXT = ", и после перезагрузки страницы"
@@ -406,7 +410,8 @@ def one_alphabet(word: str) -> str:
 
 # Поля «Моих данных», которые VK пометил ошибкой (aria-invalid), и подпись под ними;
 # плюс его известная подпись про имя — её он пишет и без пометки поля
-FORM_INVALID = """() => [...document.querySelectorAll('[aria-invalid="true"]')].filter(e => {
+FORM_INVALID = """() => [...document.querySelectorAll(
+    '[aria-invalid="true"]:not([data-vke-oldbad])')].filter(e => {
     const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; }).map(e => {
   const item = e.closest('[class*="FormItem"]') || e.parentElement;
   const low = item && item.querySelector('[class*="bottom"], [class*="Bottom"]');
@@ -414,6 +419,19 @@ FORM_INVALID = """() => [...document.querySelectorAll('[aria-invalid="true"]')].
           text: ((low && low.innerText) || '').trim()}; })"""
 NAME_BAD = "на одном языке"
 FIELD_STEP = {"введите имя": "name", "введите фамилию": "name", "пол": "sex"}
+# Чужие поля, помеченные ошибкой ещё до нас (пустая дата рождения, когда меняем имя):
+# это не ответ на нашу правку. own — подписи полей, которые правим ('' — списки даты)
+MARK_OLD_BAD = """own => document.querySelectorAll('[aria-invalid="true"]').forEach(e => {
+  const l = (e.getAttribute('aria-label') || '').trim().toLowerCase();
+  if (!own.includes(l)) e.setAttribute('data-vke-oldbad', '1'); })"""
+
+
+def mark_old_bad(page, steps) -> None:
+    own = [k for k, s in FIELD_STEP.items() if s in steps] + ([""] if "bday" in steps else [])
+    try:
+        page.evaluate(MARK_OLD_BAD, own)
+    except Exception:
+        pass
 
 
 def form_errors(page, before) -> tuple[str, str]:
@@ -1284,8 +1302,10 @@ def _personal_flow(page, task: dict, res: dict, pressed: set) -> None:
     def retry(s):
         why = res["failed"].get(s) or ""
         # не дошли до отправки: сбой страницы или форму не сохраняли из-за соседнего поля
-        stuck = why.startswith(("VK не ответил вовремя", "не сохраняли")) or "не нажимается" in why \
-            or "не открылся" in why
+        # и список, где выбор не прошёл: иначе повторялось одно имя, и VK получал новое имя
+        # со старым полом
+        stuck = why.startswith(("VK не ответил вовремя", "не сохраняли", "VK не принял выбор")) \
+            or any(x in why for x in ("не нажимается", "не открылся", "нет нужного значения"))
         if s == "name":       # имя — только если его ещё не отправляли
             return (why.startswith(GLITCH_TEXT) and AGAIN_TEXT not in why) or \
                 (stuck and "name" not in pressed)
@@ -1324,6 +1344,7 @@ def _personal_once(page, task: dict, res: dict) -> None:
 def _personal_part(page, task: dict, res: dict, steps: list) -> None:
     """Один приём: форма заново, выставили эти поля, «Сохранить», проверка."""
     tries, changed = 0, set()
+    refused = 0                       # заходов, где форму отправили, а VK ответил сбоем
     while True:
         got = _personal_try_logged(page, task, res, steps, tries)
         if not got:
@@ -1342,8 +1363,10 @@ def _personal_part(page, task: dict, res: dict, steps: list) -> None:
             continue
         changed |= now                    # поля, которые меняли хоть в одной попытке
         why = outcome[6:] if outcome.startswith("error:") else ""
+        refused += why == GLITCH_TEXT and sent
         # повтор — только с запасом: после «Моих данных» ещё город, фото и закрытость
         if why in (GLITCH_TEXT, SAVE_OFF, NOT_SET, NAME_CRASH) and tries < SAVE_RETRIES and \
+                refused <= SENT_RETRIES and \
                 time.monotonic() < task.get("deadline_at", float("inf")) - 240:
             # как сделал бы человек: окно закрыли, страницу перезагрузили, сохранили ещё раз
             tries += 1
@@ -1374,7 +1397,7 @@ def _personal_part(page, task: dict, res: dict, steps: list) -> None:
     if why:
         diag(page, task, "personal_save")
         for s in steps:
-            res["failed"][s] = why + (AGAIN_TEXT if tries else "")
+            res["failed"][s] = why + (AGAIN_TEXT if tries or refused > 1 else "")
         return
     _personal_verify(page, task, res, steps, outcome, changed, checks)
 
@@ -1462,6 +1485,7 @@ def _personal_try(page, task: dict, res: dict, steps: list, tries: int):
     if "name" in steps:
         task["first"], task["last"] = one_alphabet(task["first"]), one_alphabet(task["last"])
     seen = body_lines(page)
+    mark_old_bad(page, steps)
     want_sex = SEX_TEXT.get(task.get("sex"), "")
     # дату выбрали наугад: если на странице уже полная дата этого года — оставляем её
     checks = personal_checks(task, f, bool(task.get("bday_keep_year"))) if "bday" in steps else ()
@@ -1699,6 +1723,36 @@ def city_now(box) -> str:
     return next((x for x in lines if x and x != "город"), "")
 
 
+def city_loaded(page, box) -> str:
+    """city_now, но с ожиданием: поле появляется раньше своего значения (до ~6 с)."""
+    for _ in range(8):
+        got = city_now(box)
+        if got:
+            return got
+        pause(page, 600, 900)
+    return ""
+
+
+def pick_city(page, want: str, region: str) -> bool:
+    """Нажать подсказку с этим городом. Подсказки VK грузит с сервера — ждём до ~15 с.
+    Точное совпадение названия: «Киров» не должен стать «Кировском»; одноимённых без
+    области — первый, VK ставит выше самый крупный."""
+    for _ in range(12):
+        try:
+            opts = page.get_by_role("option").all()
+        except Exception:
+            opts = []
+        for o in opts:
+            if option_matches(o, want, region):
+                try:
+                    o.click(timeout=5000)
+                    return True
+                except Exception:
+                    continue
+        pause(page, 900, 1400)
+    return False
+
+
 def edit_city(page, task: dict, res: dict) -> None:
     """Город — в редактировании профиля на самом VK (в VK ID его нет)."""
     if "city" not in task["steps"]:
@@ -1714,30 +1768,26 @@ def edit_city(page, task: dict, res: dict) -> None:
         el = box.first.locator("input")
     want, region = city_want(task["city"])
     # в поле видно только название: с областью сверить нельзя — тогда выбираем заново
-    if city_now(box) == want and not region:
+    was = city_loaded(page, box)
+    if was == want and not region:
         res["done"].append("city")
         res["same"].append("city")
         return
     type_into(page, el.first, task["city"].split(",")[0].strip())
     pause(page, 1500, 2500)
-    picked = False
-    # точное совпадение названия: «Киров» не должен стать «Кировском»; одноимённых
-    # без области — первый, VK ставит выше самый крупный
-    for o in page.get_by_role("option").all():
-        if option_matches(o, want, region):
-            try:
-                o.click()
-                picked = True
-                break
-            except Exception:
-                continue
-    if not picked:
+    if not pick_city(page, want, region):
         diag(page, task, "city_pick")
         page.keyboard.press("Escape")
         res["failed"]["city"] = f"VK не предложил город «{task['city']}»"
         return
     pause(page, 600, 1200)
     outcome = press_save(page, page.locator("[data-testid=profile-edit-save-button]").first)
+    if outcome == "error:" + SAVE_OFF and was == want:
+        # выбрали тот же город с той же областью — менять VK нечего, кнопка не зажглась
+        say("город: «Сохранить» не зажглась, а город уже этот — засчитываю")
+        res["done"].append("city")
+        res["same"].append("city")
+        return
     if outcome.startswith("error:"):
         diag(page, task, "city_save")
         res["failed"]["city"] = outcome[6:]
@@ -1745,11 +1795,20 @@ def edit_city(page, task: dict, res: dict) -> None:
     pause(page, 1500, 2500)
     goto(page, CONTACTS_URL)
     box = page.locator("[data-testid=profile-edit-contacts-city]")
-    if appear(box) and city_now(box) == want:
+    if appear(box) and city_loaded(page, box) == want:
         res["done"].append("city")
     else:
         diag(page, task, "city_check")
         res["failed"]["city"] = "VK не сохранил город"
+
+
+def avatar_now(page, uid: str) -> str:
+    """Адрес аватарки без ожидания ('' — её сейчас нет)."""
+    try:
+        img = page.locator(f"#profile_avatar_{uid} img")
+        return (img.first.get_attribute("src", timeout=1000) or "") if img.count() else ""
+    except Exception:
+        return ""
 
 
 def avatar_src(page, uid: str) -> str:
@@ -1758,6 +1817,30 @@ def avatar_src(page, uid: str) -> str:
             "src", timeout=3000) or ""
     except Exception:
         return ""
+
+
+def photo_key(src: str) -> str:
+    """Картинка без сервера и параметров: у того же фото VK отдаёт адрес с другим sun…
+    и ?quality=…, и по целому адресу старое фото сошло бы за новое."""
+    return urlsplit(src or "").path
+
+
+def photo_confirm(page, uid: str, before: str, ms: int):
+    """Кнопка подтверждения кадра; ждём до ms: большое фото на медленном прокси грузится
+    долго. None — не появилась или аватарка уже сменилась и без неё."""
+    waited = 0
+    while True:
+        dlg = page.get_by_role("dialog")
+        for b in reversed((dlg.last if dlg.count() else page).get_by_role(
+                "button", name=PHOTO_OK).all()):
+            if b.is_visible() and b.is_enabled():
+                return b
+        if waited >= ms:
+            return None
+        if before and photo_key(avatar_now(page, uid)) not in ("", photo_key(before)):
+            return None
+        pause(page, 900, 1100)
+        waited += 1000
 
 
 def photo_menu_item(page):
@@ -1871,39 +1954,50 @@ def edit_photo(page, task: dict, res: dict, uid: str) -> None:
     pause(page, 3000, 5000)
     watch(page)
     # кадр и миниатюра: VK просит подтвердить один-два раза
+    confirmed = False
     for _ in range(4):
-        dlg = page.get_by_role("dialog")
-        btn = (dlg.last if dlg.count() else page).get_by_role("button", name=PHOTO_OK)
-        shown = [b for b in btn.all() if b.is_visible()]
-        if not shown:
+        btn = photo_confirm(page, uid, before, 6000 if confirmed else PHOTO_WAIT_MS)
+        if btn is None:
             break
-        left = unpublish(page, shown[-1])
+        left = unpublish(page, btn)
         if left:
             diag(page, task, "photo_publish")
             page.keyboard.press("Escape")
             res["failed"]["photo"] = f"не снялась галка «{left}» — фото не сохраняли, " \
                                      "чтобы не вышло поста"
             return
-        shown[-1].click()
+        btn.click()
+        confirmed = True
         pause(page, 2500, 4000)
         watch(page)
     goto(page, PAGE_URL.format(uid=uid))
     appear(page.locator(f"#profile_avatar_{uid}"))
     after = avatar_src(page, uid)
-    if after and after != before:
+    # прежний адрес не прочитался — сравнить не с чем: верим, только если кадр подтвердили
+    if after and photo_key(after) != photo_key(before) and (before or confirmed):
         res["done"].append("photo")
     else:
         diag(page, task, "photo_check")
-        res["failed"]["photo"] = "фото не сменилось"
+        res["failed"]["photo"] = "фото не сменилось" + \
+            ("" if confirmed else " — кнопка сохранения кадра так и не появилась")
 
 
 def privacy_value(page) -> dict:
-    goto(page, PRIVACY_URL)
-    for _ in range(3):                    # настройки дорисовываются скриптом
-        got = page.evaluate(FIND_PRIV) or {}
-        if not got.get("why"):
-            return got
-        pause(page, 1500, 2500)
+    """Строка «Закрытый профиль». Настройки дорисовываются скриптом: ждём до ~15 с, нет —
+    перезагружаем и ждём ещё раз (как строку «Язык», см. find_lang_btn)."""
+    got = {}
+    for attempt in range(2):
+        if attempt:
+            say("приватность: строки нет — перезагружаю настройки")
+        goto(page, PRIVACY_URL)
+        for _ in range(12):
+            try:
+                got = page.evaluate(FIND_PRIV) or {}
+            except Exception:             # страница как раз перезагружается
+                got = {"why": "настройки приватности не прочитались"}
+            if not got.get("why"):
+                return got
+            pause(page, 1000, 1500)
     return got
 
 
@@ -2071,6 +2165,8 @@ def run(task: dict) -> dict:
         if isinstance(stop, Halt):
             # остановку VK не теряем, даже если окно потом не закрылось
             res.update(message=str(stop), halt=True, state="halt")
+        elif isinstance(stop, Skip):      # и причину «не трогали» (разлогинен и т.п.)
+            res.update(message=str(stop), state=stop.state)
     except undetectable.UndetectableTransportError:
         res.update(message="антик не ответил", state="antik")
     except Exception as exc:

@@ -2162,3 +2162,159 @@ def test_choose_reopens_a_list_that_did_not_open(monkeypatch):
     tries = iter(["список «день» не открылся", ""])
     monkeypatch.setattr(script, "_choose_once", lambda *a: next(tries))
     assert script.choose(None, c, lambda t: t == "20", "день") == ""
+
+
+# --- медленный VK и лишние отправки (проверка на стенде, 2026-12) ---------------------
+
+def _res():
+    return {"done": [], "pending": [], "failed": {}, "same": []}
+
+
+def test_name_is_not_saved_alone_when_sex_was_not_picked(monkeypatch):
+    form = {"first": _El("Анна"), "last": _El("Петрова"), "sex": _El("Женский"),
+            "date": [], "save": _El("")}
+    saved = _personal(monkeypatch, form)
+    stored = {"first": "Анна", "last": "Петрова", "sex": "Женский"}
+    monkeypatch.setattr(script, "open_personal",
+                        lambda *a: [setattr(form[k], "value", v) for k, v in stored.items()])
+    monkeypatch.setattr(script, "press_save", lambda page, el, **k: saved.append(form["sex"].value)
+                        or stored.update({k: form[k].value for k in stored}) or "saved")
+    left = [2]                                  # столько раз список пола не слушается
+
+    def choose(page, el, ok, what=""):
+        if left[0] > 0:
+            left[0] -= 1
+            return "VK не принял выбор в списке «Пол»"
+        el.value = "Мужской"
+        return ""
+    monkeypatch.setattr(script, "choose", choose)
+    task = {"steps": ["name", "sex"], "first": "Иван", "last": "Петров", "sex": "m"}
+    left[0] = 1
+    res = _res()
+    script.edit_personal(None, dict(task), res)
+    assert saved == ["Мужской"] and sorted(res["done"]) == ["name", "sex"]    # одно сохранение, целиком
+    # пол так и не выбрался — имя отдельно не шлём
+    saved.clear()
+    stored.update(first="Анна", last="Петрова", sex="Женский")
+    left[0] = 99
+    res = _res()
+    script.edit_personal(None, dict(task), res)
+    assert saved == [] and set(res["failed"]) == {"name", "sex"}
+
+
+def test_vk_always_glitching_is_not_flooded(monkeypatch):
+    monkeypatch.setattr(script, "glitch_open", lambda page: False)
+    form = {"first": _El("А"), "last": _El("Б"), "sex": _El("Женский"), "date": [], "save": _El("")}
+    _personal(monkeypatch, form)
+    monkeypatch.setattr(script, "open_personal", lambda *a: setattr(form["sex"], "value", "Женский"))
+    sent = []
+    monkeypatch.setattr(script, "press_save",
+                        lambda page, el, **k: sent.append(1) or "error:" + script.GLITCH_TEXT)
+    monkeypatch.setattr(script, "choose",
+                        lambda page, el, ok, what="": setattr(el, "value", "Мужской") or "")
+    res = _res()
+    script.edit_personal(None, {"steps": ["sex"], "sex": "m"}, res)
+    assert len(sent) == 4 and script.GLITCH_TEXT in res["failed"]["sex"]
+
+
+def test_run_keeps_skip_reason_when_profile_left_open(monkeypatch):
+    _open(monkeypatch, close_fails=True)
+
+    def out(*a):
+        raise script.Skip("разлогинен — сначала обычный вход")
+    monkeypatch.setattr(script, "preflight", out)
+    res = script.run({"name": "A", "vk_id": "42", "steps": ["city"], "city": "X"})
+    assert res["status"] == "skipped"
+    assert "разлогинен" in res["message"] and "не закрылся" in res["message"]
+
+
+def test_privacy_row_may_come_late(monkeypatch):
+    _priv(monkeypatch)
+    page, n = _PrivPage(value="закрытый"), []
+    real = page.evaluate
+
+    def late(js):
+        n.append(1)
+        if len(n) == 2:
+            raise RuntimeError("Execution context was destroyed")
+        return real(js) if len(n) > 15 else {"why": "нет строки «Закрытый профиль»"}
+    page.evaluate = late
+    res = _res()
+    script.edit_private(page, {"steps": ["private"]}, res)
+    assert res["same"] == ["private"]
+
+
+def test_photo_key_ignores_server_and_params():
+    a = "https://sun9-1.userapi.com/s/v1/ig2/abc.jpg?quality=95&u=1"
+    assert script.photo_key(a) == script.photo_key("https://sun6-22.userapi.com/s/v1/ig2/abc.jpg?u=9")
+    assert script.photo_key(a) != script.photo_key("https://sun9-1.userapi.com/s/v1/ig2/new.jpg?quality=95&u=1")
+    assert script.photo_key("") == ""
+
+
+class _CityPage:
+    def __init__(self, late=0):
+        self.late, self.asked, self.clicked, self.keyboard = late, 0, [], self
+
+    def press(self, k):
+        pass
+
+    def locator(self, sel):
+        return _El("Город")
+
+    def get_by_role(self, role):
+        self.asked += 1
+        page = self
+
+        class Opts:
+            def all(self):
+                return [] if page.asked <= page.late else [_Opt()]
+
+        class _Opt:
+            def click(self, timeout=0):
+                page.clicked.append(1)
+        return Opts()
+
+
+def _city(monkeypatch, now, outcome="saved"):
+    for f in ("goto", "pause", "diag", "type_into"):
+        monkeypatch.setattr(script, f, lambda *a: None)
+    monkeypatch.setattr(script, "appear", lambda *a: True)
+    monkeypatch.setattr(script, "option_matches", lambda o, want, region: True)
+    monkeypatch.setattr(script, "city_now", lambda box: now.pop(0) if len(now) > 1 else now[0])
+    monkeypatch.setattr(script, "press_save", lambda *a, **k: outcome)
+    monkeypatch.setattr(_El, "get_by_role", lambda self, role: self, raising=False)
+
+
+def test_city_waits_for_hints_and_for_its_value(monkeypatch):
+    _city(monkeypatch, ["москва", "киров"])
+    page, res = _CityPage(late=5), _res()
+    script.edit_city(page, {"steps": ["city"], "city": "Киров"}, res)
+    assert page.clicked == [1] and res["done"] == ["city"] and not res["same"]
+    # значение пришло не сразу, город уже тот — не трогаем
+    _city(monkeypatch, ["", "", "киров"])
+    page, res = _CityPage(), _res()
+    script.edit_city(page, {"steps": ["city"], "city": "Киров"}, res)
+    assert page.clicked == [] and res["same"] == ["city"]
+
+
+def test_city_with_region_already_set(monkeypatch):
+    off = "error:" + script.SAVE_OFF
+    _city(monkeypatch, ["киров"], off)
+    res = _res()
+    script.edit_city(_CityPage(), {"steps": ["city"], "city": "Киров, Кировская область"}, res)
+    assert res["same"] == ["city"] and not res["failed"]
+    _city(monkeypatch, ["москва"], off)              # город был другой — это настоящая ошибка
+    res = _res()
+    script.edit_city(_CityPage(), {"steps": ["city"], "city": "Киров, Кировская область"}, res)
+    assert res["failed"]["city"] == script.SAVE_OFF
+
+
+def test_old_marks_only_on_fields_we_do_not_edit():
+    got = []
+
+    class P:
+        def evaluate(self, js, own):
+            got.append(own)
+    script.mark_old_bad(P(), ["name", "sex"])
+    script.mark_old_bad(P(), ["bday"])
+    assert got == [["введите имя", "введите фамилию", "пол"], [""]]
