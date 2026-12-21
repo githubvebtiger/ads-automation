@@ -3212,3 +3212,28 @@ def test_roster_gives_nicks_of_everyone_with_requests(client):
     r = client.get("/api/employees_roster", headers=_hdr({"id": 777})).json()
     assert [i["chat"] for i in r["items"]] == ["200"]
     assert r["nicks"] == {"200": "rill", "300": "mist"}
+
+
+def test_accounts_fill_flag_only_for_admin_and_current_request(client):
+    """Вход прошёл, а профиль VK не заполнен — админ видит fill=wait, и заявка не закрыта.
+    Правка прошлой страницы (до этой заявки) не в счёт; старые заявки не трогаем."""
+    new, old = "2026-12-20T10:00:00+00:00", "2026-12-01T10:00:00+00:00"
+    late, early = "2026-12-20T12:00:00+00:00", "2026-12-20T09:00:00+00:00"
+    rows = {"none": (new, None, None), "done": (new, "ok", late), "part": (new, "partial", late),
+            "stale": (new, "ok", early), "queue": (new, "queued", late), "before": (old, None, None),
+            "wait": (new, None, None)}
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        db.set_role(c, "888", "admin")
+        for n, (asked, st, at) in rows.items():
+            c.execute("INSERT INTO accounts(name, status) VALUES(?,?)",
+                      (n, "requested" if n == "wait" else "logged_in"))
+            c.execute("INSERT INTO replacements(name, requested_at) VALUES(?,?)", (n, asked))
+            if st:
+                i = db.vk_edit_add(c, "b", [(n, {"sex": "m"})], now=at)[0]
+                c.execute("UPDATE vk_edits SET status=? WHERE id=?", (st, i))
+    get = lambda uid: {a["name"]: a.get("fill") for a in client.get(
+        "/api/accounts", headers=_hdr({"id": uid})).json()["items"]}
+    assert get(888) == {"none": "wait", "done": "ok", "part": "wait", "stale": "wait",
+                        "queue": "run", "before": "", "wait": ""}
+    assert set(get(777).values()) == {None}

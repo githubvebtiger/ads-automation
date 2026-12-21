@@ -855,15 +855,18 @@ function stText(label){ return String(label||"").replace(/^[^\p{L}\d]+/u,"").tri
 // ещё в очереди или прошла не вся, сбивал с толку. Подробности — строкой под именем.
 // Итог правки — пока он свежее последнего изменения аккаунта: после нового входа или
 // замены старый итог про другую страницу (подробности остаются строкой под именем).
-function vkeStatus(a){ const e=a.vk_edit; if(!e||a.cls!=="ok") return null;
+// fill (только у админа) — заполнен ли профиль после последней заявки, см. _vk_fill на сервере.
+function vkeStatus(a){ const e=a.vk_edit; if(a.cls!=="ok") return null;
+  const none=a.fill==="wait"?{t:"Готов, профиль не заполнен", c:STCOL.waiting}:null;
+  if(!e) return none;
   if(e.status==="queued") return {t:"Ждёт правки профиля", c:STCOL.waiting};
   if(e.status==="running") return {t:"Правится профиль", c:STCOL.progress, live:true};
   const at=Date.parse(e.at||""), up=Date.parse(a.updated_at||"");
-  if(!(at>=up)&&!isNaN(up)) return null;
+  if(!(at>=up)&&!isNaN(up)) return none;
   if(e.status==="partial") return {t:"Готов, правка не вся", c:STCOL.waiting};
   if(e.status==="skipped"||(e.status==="failed"&&e.stage==="preflight")) return {t:"Готов, профиль не изменён", c:STCOL.waiting};
   if(e.status==="failed") return {t:"Готов, правка не удалась", c:STCOL.waiting};
-  return null; }
+  return none; }
 function statusCell(a,b){
   const v=vkeStatus(a);
   const c=v?v.c:stStyle(a), t=v?v.t:(stText(a.label)||GRP[b]||""), live=v?!!v.live:b==="progress";
@@ -1147,23 +1150,26 @@ function ticketsOf(rows){
     if(!at[key] || full>at[key]) at[key]=full; });
   // строки заявки — в порядке, как её вписали: так же их показывают, копируют и вставляют
   const list=Object.keys(g).map(k=>{ const items=g[k].sort(reqCmp);
-    return {key:k, at:at[k], items, done:items.filter(a=>a.cls==="ok").length,
-            open:items.some(a=>{const b=bucket(a);return b==="waiting"||b==="problem"||b==="progress";})}; });
+    // выданы все, но профили VK заполнены не у всех — заявка ещё не закрыта (nofill)
+    const nofill=items.filter(a=>a.fill==="wait"||a.fill==="run").length;
+    return {key:k, at:at[k], items, done:items.filter(a=>a.cls==="ok").length, nofill,
+            open:nofill>0||items.some(a=>{const b=bucket(a);return b==="waiting"||b==="problem"||b==="progress";})}; });
   list.sort((a,b)=>(a.open?0:1)-(b.open?0:1) || String(b.at).localeCompare(String(a.at)));
   return list;
 }
 // сводка по заявке для кнопки и списка заявок: цвет точки, давность, причина замены
 function rqInfo(tk){
-  const n=tk.items.length, hasProb=tk.items.some(a=>a.cls==="problem"), hasWork=tk.items.some(a=>bucket(a)==="progress");
+  const n=tk.items.length, hasProb=tk.items.some(a=>a.cls==="problem"), hasWork=tk.items.some(a=>bucket(a)==="progress"||a.fill==="run");
   return {n, k:!tk.open?"":(hasProb?"bad":(hasWork?"run":"warn")), when:agoText(tk.at)||"давно", at:tk.at,
     accs:n+" "+plural(n,"аккаунт","аккаунта","аккаунтов"),
+    cnt:tk.nofill&&tk.done===n?"не заполнено "+tk.nofill+" из "+n:"выдано "+tk.done+" из "+n+(tk.nofill?" · не заполнено "+tk.nofill:""),
     reason:stText((tk.items.find(a=>a.reason_label)||{}).reason_label||"")}; }
 // Список заявок сотрудника: открытые, затем закрытые; внизу — «Запросить замену».
 function openRqPicker(p, tickets, list, anchor){
   const it=tk=>{ const q=rqInfo(tk);
     return '<a class="li dd'+(tk.key===SELTICKET?" on":"")+'" role="button" tabindex="0" data-tk="'+esc(tk.key)+'"><i class="d '+q.k+'"></i>'+
       '<span class="t"><b>'+agoHtml(q.at,"cap","Давно")+'</b><span>'+q.accs+(q.reason?' · '+esc(q.reason):'')+'</span></span>'+
-      '<span class="pill">выдано '+tk.done+' из '+q.n+'</span></a>'; };
+      '<span class="pill">'+q.cnt+'</span></a>'; };
   const op=tickets.filter(t=>t.open), cl=tickets.filter(t=>!t.open);
   const o=openPop(anchor, '<div class="lis">'+
     (op.length?'<div class="cap">Открытые · '+op.length+'</div>'+op.map(it).join(""):"")+
@@ -1172,7 +1178,7 @@ function openRqPicker(p, tickets, list, anchor){
   o.pop.querySelectorAll("[data-tk]").forEach(e=>e.onclick=()=>{ SELTICKET=e.dataset.tk; ITAB="all"; IQ=""; _detScroll=0; o.close(); drawDetBody(p,tickets,list); });
   o.pop.querySelector("#rqNew").onclick=()=>{ o.close(); openRequest(PERSON); };
 }
-const ITABS=[["all","Все статусы"],["waiting","Ждут выдачи"],["problem","Проблемы"],["ready","Выдано"],["folder","Папка не как у всех"]];
+const ITABS=[["all","Все статусы"],["waiting","Ждут выдачи"],["problem","Проблемы"],["ready","Выдано"],["nofill","Профиль не заполнен"],["folder","Папка не как у всех"]];
 // Папка заявки — та, где лежит большинство её аккаунтов. Невыданный аккаунт без папки
 // или в другой папке легко проглядеть внизу списка: его отмечаем в строке и считаем
 // в шапке. Только для экрана заявки (DETMAIN пересчитывает drawDetBody).
@@ -1204,11 +1210,11 @@ function drawDetBody(p,tickets,list){
   const items=t.items, q=rqInfo(t);
   DETMAIN=detMain(items); DETANY=items.some(a=>!!fldOf(a));
   const cnt={all:items.length, waiting:items.filter(a=>a.status==="requested").length,
-    problem:items.filter(a=>a.cls==="problem").length, ready:items.filter(a=>a.cls==="ok").length,
+    problem:items.filter(a=>a.cls==="problem").length, ready:items.filter(a=>a.cls==="ok").length, nofill:t.nofill,
     folder:items.filter(a=>fldOdd(a)).length};
-  if(ITAB==="folder"&&!cnt.folder) ITAB="all";
+  if((ITAB==="folder"||ITAB==="nofill")&&!cnt[ITAB]) ITAB="all";
   const iq=IQ.trim().toLowerCase();
-  let vis=items.filter(a=>{ const okT= ITAB==="waiting"?a.status==="requested" : ITAB==="problem"?a.cls==="problem" : ITAB==="ready"?a.cls==="ok" : ITAB==="folder"?fldOdd(a) : true;
+  let vis=items.filter(a=>{ const okT= ITAB==="waiting"?a.status==="requested" : ITAB==="problem"?a.cls==="problem" : ITAB==="ready"?a.cls==="ok" : ITAB==="nofill"?(a.fill==="wait"||a.fill==="run") : ITAB==="folder"?fldOdd(a) : true;
     return okT && (!iq || (a.name||"").toLowerCase().includes(iq)); });
   vis.sort((a,b)=>GORDER[bucket(a)]-GORDER[bucket(b)] || reqCmp(a,b));
   // счётчик кнопки = что РЕАЛЬНО выдастся: только видимые строки, без «в работе» и
@@ -1217,7 +1223,7 @@ function drawDetBody(p,tickets,list){
   const ft=ITABS.find(x=>x[0]===ITAB)||ITABS[0];
   const head='<header class="top"><div class="cx">'+pkBtn+
     '<button class="pk2" id="rqPick" aria-haspopup="true"'+agoTitle(q.at,"Заявка {}: "+q.accs+(q.reason?', причина замены — '+esc(q.reason):'')+". Нажмите, чтобы выбрать другую","давно")+'>'+
-      '<i class="d '+q.k+'"></i><span>Заявка '+agoHtml(q.at,"text","давно")+'</span><span class="mu">выдано '+t.done+' из '+q.n+'</span>'+ic("down")+'</button>'+
+      '<i class="d '+q.k+'"></i><span>Заявка '+agoHtml(q.at,"text","давно")+'</span><span class="mu">'+q.cnt+'</span>'+ic("down")+'</button>'+
       (cnt.folder&&ITAB!=="folder"?'<a class="pill w" role="button" tabindex="0" id="fldOddBtn" title="Аккаунты без папки'+(DETMAIN?' или не в папке «'+esc(DETMAIN)+'», где остальные':'')+'. Нажмите, чтобы показать только их">папка не как у всех · '+cnt.folder+'</a>':'')+'</div>'+
     '<div class="btns">'+searchField("iq",IQ,"поиск аккаунта")+
       '<button class="b2'+(ITAB==="all"?"":" fon")+'" id="itFilter" title="Показать только аккаунты с выбранным статусом">'+(ITAB==="all"?ft[1]:ft[1]+" · "+cnt[ITAB])+ic("down")+'</button>'+
@@ -1234,7 +1240,7 @@ function drawDetBody(p,tickets,list){
   wireHead();
   const fob=box.querySelector("#fldOddBtn");
   if(fob){ const go=()=>{ ITAB="folder"; _detScroll=0; redraw(); }; fob.onclick=go; fob.onkeydown=e=>{ if(e.key==="Enter"||e.key===" "){ e.preventDefault(); go(); } }; }
-  box.querySelector("#itFilter").onclick=ev=>openMenu(ev.currentTarget, ITABS.filter(x=>x[0]!=="folder"||cnt.folder).map(x=>({label:x[1], note:cnt[x[0]], on:ITAB===x[0],
+  box.querySelector("#itFilter").onclick=ev=>openMenu(ev.currentTarget, ITABS.filter(x=>(x[0]!=="folder"&&x[0]!=="nofill")||cnt[x[0]]).map(x=>({label:x[1], note:cnt[x[0]], on:ITAB===x[0],
     onClick:()=>{ ITAB=x[0]; _detScroll=0; redraw(); }})), {width:230});
   const iqi=box.querySelector("#iq"); iqi.oninput=()=>{ IQ=iqi.value; const s=iqi.selectionStart; redraw(); const ni=document.getElementById("iq"); if(ni){ ni.focus(); ni.setSelectionRange(s,s); } };
   box.querySelector("#giveAll").onclick=()=>{ const sel=selectedNames(box);

@@ -1126,6 +1126,24 @@ def _reasons_view(rows: list[dict], top: int = 10) -> list[dict]:
     return out[:top]
 
 
+# С какого дня профили VK заполняет панель. Заявки до него заполняли руками, отметок о
+# них нет — не заставляем их все «открыться» заново
+VK_FILL_SINCE = "2026-12-19"
+
+
+def _vk_fill(it: dict, edit: dict | None) -> str:
+    """Заполнен ли профиль VK у выданного аккаунта: ok | run (в очереди или правится) |
+    wait (не правили или вышло не всё) | "" — не относится (не выдан, старая заявка).
+    Правка до последней заявки — про прежнюю страницу, её не считаем."""
+    asked = it.get("requested_at") or ""
+    if it.get("cls") != "ok" or asked < VK_FILL_SINCE:
+        return ""
+    if not edit or (edit.get("created_at") or "") < asked:
+        return "wait"
+    st = edit.get("status")
+    return "ok" if st == "ok" else "run" if st in db.VK_EDIT_LIVE else "wait"
+
+
 @app.get("/api/accounts")
 def api_accounts(u: dict = Depends(require("admin", "issuer"))):
     """Все аккаунты со статусами — для вкладки «Аккаунты» и очереди проблем.
@@ -1145,6 +1163,8 @@ def api_accounts(u: dict = Depends(require("admin", "issuer"))):
     for it in items:
         if it["name"] in edits:
             it["vk_edit"] = _vk_edit_view(edits[it["name"]])
+        if u["role"] == "admin":
+            it["fill"] = _vk_fill(it, edits.get(it["name"]))
     # antik_at — когда панель последний раз сверялась с антиком (папки, удалённые профили)
     return {"items": items, "antik_at": synced}
 
