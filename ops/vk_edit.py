@@ -155,6 +155,7 @@ PREFLIGHT_TEXT = {
     check_vk.UNCLEAR: "не понял, что открылось вместо ленты",
 }
 SAVED = ("сохранен", "изменения сохранены", "данные обновлены")
+SAVED_TOAST = ("изменения сохранены", "данные обновлены")     # этому верим без перезагрузки
 MODERATION = ("заявк", "на проверк", "модерац", "рассмотр")
 TOO_OFTEN = ("слишком часто", "слишком много попыток", "too many")
 # разовый сбой VK при сохранении: окно с крестиком и «ОК». Со второго раза проходит
@@ -726,13 +727,20 @@ _SECRET_KV = re.compile(r"((?:access_)?token|hash|sign|auth|sid|key|csrf|cookie)
 
 
 # ответ VK на последнее сохранение «Моих данных» (текст), None — не ушло или не прочитан
-LAST_SAVE = {"text": None}
+# toast — VK сам показал «Изменения сохранены», и запрос сохранения уже вернулся
+LAST_SAVE = {"text": None, "toast": False}
 
 
 def save_refused() -> bool:
     """VK ответил на сохранение ошибкой — значит, ничего не принял (и имя не ушло на
     проверку): его можно отправить ещё раз."""
     return '"error"' in (LAST_SAVE["text"] or "")
+
+
+def saved_for_sure(outcome: str) -> bool:
+    """VK сам подтвердил последнее сохранение окном «Изменения сохранены»: перезагружать
+    страницу только ради сверки незачем (пользователь, 2026-12). Без окна — сверяем."""
+    return outcome == "saved" and LAST_SAVE["toast"] and not save_refused()
 
 
 def log_save(sent: list):
@@ -825,6 +833,7 @@ def press_save(page, btn, grey_ok: bool = False) -> str:
     POST после нажатия) вернулся, а кнопка снова серая и окна сбоя нет («Мои данные»).
     Запрос сохранения ещё в пути — ждём его, прежде чем вернуть ответ: перезагрузка после
     нас оборвала бы его."""
+    LAST_SAVE.update(text=None, toast=False)
     # жмём, когда кнопка стала яркой: VK включает её, проверив поля, — до этого
     # нажатие либо ничего не даёт, либо кончается «Что-то пошло не так»
     for i in range(25):               # до ~12 с
@@ -910,6 +919,11 @@ def press_save(page, btn, grey_ok: bool = False) -> str:
                 return "error:" + GLITCH_TEXT
             if new(SAVED) and not new(("не сохранен",)):
                 say("VK подтвердил сохранение: всплывашка «Изменения сохранены»")
+                for _ in range(5):        # окно и ответ на запрос приходят почти вместе
+                    if not flying():
+                        break
+                    pause(page, 500, 700)
+                LAST_SAVE["toast"] = new(SAVED_TOAST) and not flying()
                 return "saved"
             if dlg:
                 page.keyboard.press("Escape")
@@ -933,7 +947,6 @@ def press_save(page, btn, grey_ok: bool = False) -> str:
         return "unknown"
     finally:
         if grey_ok:               # «Мои данные»: ответ VK — в журнал правки
-            LAST_SAVE["text"] = None
             try:
                 LAST_SAVE["text"] = log_save(sent)
             except Exception:
@@ -1425,18 +1438,21 @@ SAVE_PARTS = (("name", "sex"), ("bday",))
 
 
 def _personal_once(page, task: dict, res: dict) -> None:
+    form = None
     for part in SAVE_PARTS:
         steps = [s for s in part if s in task["steps"]]
         if steps:
-            _personal_part(page, task, res, steps)
+            form = _personal_part(page, task, res, steps, form)
 
 
-def _personal_part(page, task: dict, res: dict, steps: list) -> None:
-    """Один приём: форма заново, выставили эти поля, «Сохранить», проверка."""
+def _personal_part(page, task: dict, res: dict, steps: list, form: dict | None = None):
+    """Один приём: форма заново (или form — свежая после сверки прошлого приёма), выставили
+    эти поля, «Сохранить», проверка. Вернёт свежую форму, если её можно править дальше."""
     tries, changed = 0, set()
     refused = 0                       # заходов, где форму отправили, а VK ответил сбоем
     while True:
-        got = _personal_try_logged(page, task, res, steps, tries)
+        got = _personal_try_logged(page, task, res, steps, tries, form)
+        form = None                   # второй раз — только с перезагрузкой
         if not got:
             return
         outcome, now, checks, sent = got
@@ -1489,10 +1505,21 @@ def _personal_part(page, task: dict, res: dict, steps: list) -> None:
         for s in steps:
             res["failed"][s] = why + (AGAIN_TEXT if tries or refused > 1 else "")
         return
-    _personal_verify(page, task, res, steps, outcome, changed, checks)
+    sure = saved_for_sure(outcome)
+    # имя сверяем всегда: VK мог отправить его на проверку, а окно показать то же самое
+    if sure and "name" not in steps:
+        say("«Мои данные»: VK подтвердил сохранение — без перезагрузки")
+        res["done"] += steps
+        res["same"] += [s for s in steps if s not in changed]
+        pause(page, 1500, 2500)
+        return None
+    fresh = _personal_verify(page, task, res, steps, outcome, changed, checks)
+    # сверка только что перезагрузила форму — дату выбираем на ней же, без второй подряд
+    return fresh if sure and not any(s in res["failed"] for s in steps) else None
 
 
-def _personal_try_logged(page, task: dict, res: dict, steps: list, tries: int):
+def _personal_try_logged(page, task: dict, res: dict, steps: list, tries: int,
+                         form: dict | None = None):
     """_personal_try, а ответы VK на проверку полей (accountPersonal.validate…) — в журнал,
     если VK в них отказал: «Что-то пошло не так» всплывает и до «Сохранить», сразу после
     выбора в списке (2026-12) — значит, ругается сама проверка."""
@@ -1511,7 +1538,7 @@ def _personal_try_logged(page, task: dict, res: dict, steps: list, tries: int):
     except Exception:
         pass
     try:
-        return _personal_try(page, task, res, steps, tries)
+        return _personal_try(page, task, res, steps, tries, form)
     finally:
         try:
             page.remove_listener("response", on_response)
@@ -1541,11 +1568,12 @@ def log_checks(resps: list) -> None:
         say(f"проверка полей VK: {len(resps)} раз, всё «success»")
 
 
-def _personal_try(page, task: dict, res: dict, steps: list, tries: int):
-    """Открыть форму заново, выставить что просили и нажать «Сохранить». Вернёт
+def _personal_try(page, task: dict, res: dict, steps: list, tries: int,
+                  form: dict | None = None):
+    """Открыть форму заново (form — уже открыта), выставить что просили и «Сохранить». Вернёт
     (ответ press_save, что меняли, проверки даты); None — дальше делать нечего (итог уже
     в res). steps может сузиться — список меняем на месте."""
-    f = personal_form(page)
+    f = form or personal_form(page)
     if f and tries:
         # после сбоя: что уже стоит как надо — VK всё же сохранил, его не трогаем
         now_ok = []
@@ -1727,7 +1755,8 @@ def settle(page) -> None:
 
 
 def _personal_verify(page, task: dict, res: dict, steps: list, outcome: str,
-                     changed: set, checks) -> None:
+                     changed: set, checks) -> dict | None:
+    """Сверка по свежей форме; вернёт эту форму."""
     # сверяем по форме после перезагрузки: на этой же странице в полях то, что выбрали
     # мы сами, а не то, что VK сохранил (бывало, молча сохранял не всё). Запрос
     # сохранения press_save дождался (или ждал его ~25 с) — перезагрузка его не оборвёт
@@ -1769,6 +1798,7 @@ def _personal_verify(page, task: dict, res: dict, steps: list, outcome: str,
     res["same"] += [s for s in steps if s not in changed and s in res["done"]]
     if any(s in res["failed"] for s in steps):
         diag(page, task, "personal_check")
+    return f
 
 
 def city_part(text) -> str:
@@ -1913,6 +1943,10 @@ def _city_once(page, task: dict, res: dict) -> None:
         res["failed"]["city"] = outcome[6:]
         return
     pause(page, 1500, 2500)
+    if saved_for_sure(outcome):
+        say("город: VK подтвердил сохранение — без перезагрузки")
+        res["done"].append("city")
+        return
     goto(page, CONTACTS_URL)
     box = page.locator("[data-testid=profile-edit-contacts-city]")
     now = city_loaded(page, box, want) if appear(box) else None

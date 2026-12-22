@@ -21,6 +21,13 @@ script = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(script)
 
 
+@pytest.fixture(autouse=True)
+def _no_last_save(monkeypatch):
+    """Ответ VK на «Сохранить» из одного теста не должен попасть в другой."""
+    monkeypatch.setitem(script.LAST_SAVE, "text", None)
+    monkeypatch.setitem(script.LAST_SAVE, "toast", False)
+
+
 @pytest.fixture
 def base(monkeypatch, tmp_path):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db")
@@ -1885,7 +1892,7 @@ def test_personal_saved_in_two_parts(monkeypatch):
     """Имя и пол — одним сохранением, дата — вторым."""
     parts = []
     monkeypatch.setattr(script, "_personal_part",
-                        lambda page, task, res, steps: parts.append(list(steps)))
+                        lambda page, task, res, steps, form=None: parts.append(list(steps)))
     script._personal_once(None, {"steps": ["bday", "sex", "name", "city"]}, {})
     assert parts == [["name", "sex"], ["bday"]]
     parts.clear()
@@ -2518,3 +2525,89 @@ def test_lang_account_russian_but_page_follows_cookie(monkeypatch):
     script.ensure_russian(page, {"name": "A"}, {})
     assert [(c["name"], c["value"]) for c in Ctx.put] == [("remixlang", "0")]     # и только её
     assert page.clicks.count("[data-vke-ru]") == 1
+
+
+# --- окно «Изменения сохранены»: без лишних перезагрузок (2026-12) ----------------
+
+def _confirmed(monkeypatch, toast):
+    def save(page, el, **k):
+        script.LAST_SAVE["toast"] = toast
+        return "saved"
+    monkeypatch.setattr(script, "press_save", save)
+
+
+@pytest.mark.parametrize("toast,loads", [(True, 2), (False, 4)])
+def test_personal_reloads_less_when_vk_confirmed(monkeypatch, toast, loads):
+    """Окно было: открыли, сверили имя и пол — и на той же форме дата, после неё без сверки.
+    Окна не было — как раньше: свежая форма на каждый приём и сверка после каждого."""
+    form = {"first": _El("Анна"), "last": _El("Петрова"), "sex": _El("Женский"),
+            "date": [_El("3"), _El("марта"), _El("1990")], "save": _El("")}
+    _personal(monkeypatch, form)
+    opened, want = [], {"Пол": "Мужской", "день": "20", "месяц": "апреля", "год": "1993"}
+    monkeypatch.setattr(script, "open_personal", lambda p: opened.append(1))
+    monkeypatch.setattr(script, "choose",
+                        lambda page, el, ok, what="": setattr(el, "value", want[what]) or "")
+    monkeypatch.setattr(script, "type_into", lambda page, el, text: setattr(el, "value", text))
+    _confirmed(monkeypatch, toast)
+    res = _res()
+    script.edit_personal(None, {"steps": ["name", "sex", "bday"], "first": "Иван",
+                                "last": "Петрович", "sex": "m", "bday": "20.04.1993"}, res)
+    assert sorted(res["done"]) == ["bday", "name", "sex"] and not res["failed"] and not res["same"]
+    assert len(opened) == loads
+
+
+def test_personal_name_is_checked_even_when_confirmed(monkeypatch):
+    """Имя VK может отправить на проверку, показав то же окно, — его сверяем всегда."""
+    form = {"first": _El("Анна"), "last": _El("Петрова"), "sex": _El("Женский"),
+            "date": [], "save": _El("")}
+    _personal(monkeypatch, form)
+    monkeypatch.setattr(script, "type_into", lambda page, el, text: setattr(el, "value", text))
+    monkeypatch.setattr(script, "open_personal", lambda p: form["first"].__setattr__("value", "Анна"))
+    _confirmed(monkeypatch, True)
+    res = _res()
+    script._personal_once(None, {"steps": ["name"], "first": "Иван", "last": "Петрова"}, res)
+    assert res["failed"]["name"] == "VK не сохранил имя" and not res["done"]
+
+
+def test_confirmed_save_with_vk_error_is_not_trusted(monkeypatch):
+    monkeypatch.setitem(script.LAST_SAVE, "toast", True)
+    monkeypatch.setitem(script.LAST_SAVE, "text", '{"error":{"error_code":10}}')
+    assert not script.saved_for_sure("saved")
+    script.LAST_SAVE["text"] = None
+    assert script.saved_for_sure("saved") and not script.saved_for_sure("unknown")
+
+
+@pytest.mark.parametrize("toast,loads", [(True, 1), (False, 2)])
+def test_city_reloads_only_without_confirmation(monkeypatch, toast, loads):
+    _city(monkeypatch, ["москва", "киров"])
+    opened = []
+    monkeypatch.setattr(script, "goto", lambda *a: opened.append(1))
+    _confirmed(monkeypatch, toast)
+    res = _res()
+    script.edit_city(_CityPage(), {"steps": ["city"], "city": "Киров"}, res)
+    assert res["done"] == ["city"] and len(opened) == loads
+
+
+def test_press_save_marks_only_the_real_toast(monkeypatch):
+    for text, toast in (("изменения сохранены", True), ("черновик сохранен", False)):
+        page = _SavePage(after=text)
+        _save(monkeypatch, page)
+        assert script.press_save(page, _Btn(page)) == "saved"
+        assert script.LAST_SAVE["toast"] is toast, text
+    # ответа не было — метка прошлого сохранения не остаётся
+    script.LAST_SAVE["toast"] = True
+    page = _SavePage(after="")
+    _save(monkeypatch, page)
+    assert script.press_save(page, _Btn(page)) == "unknown" and script.LAST_SAVE["toast"] is False
+
+
+def test_press_save_toast_before_the_request_returned(monkeypatch):
+    """Окно есть, а запрос так и не вернулся — перезагрузка со сверкой остаётся."""
+    page = _SavePage(after="изменения сохранены")
+    _save(monkeypatch, page)
+
+    class Req:
+        method, resource_type, url, post_data = "POST", "fetch", "https://vk.ru/al_x.php", ""
+    btn, click = _Btn(page), _Btn.click
+    btn.click = lambda: (click(btn), page.net["request"](Req()))
+    assert script.press_save(page, btn) == "saved" and script.LAST_SAVE["toast"] is False
