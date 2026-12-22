@@ -13,6 +13,9 @@ data/vk_check.csv (открывается в Excel).
     python ops\\check_vk.py "[Мисти] Дарси"                # все папки, что начинаются так
     python ops\\check_vk.py --days 7 --dry                 # выданные через сайт за 7 дней
     python ops\\check_vk.py --days 7 --parallel 3          # по три профиля одновременно
+    python ops\\check_vk.py --stop                        # остановить идущую, кто бы ни запустил
+
+С сайта её запускает ИИ-агент (vk_check.py). Идёт всегда одна проверка на сервер.
 
 Остановить — Ctrl+C: открытый профиль закроется, следующий запуск продолжит с места
 остановки (проверенные за последние --hours часов пропускаются, по умолчанию 24).
@@ -20,6 +23,7 @@ data/vk_check.csv (открывается в Excel).
 
 import argparse
 import csv
+import json
 import os
 import random
 import re
@@ -38,6 +42,7 @@ import db             # noqa: E402
 import manual_hold    # noqa: E402
 import redact         # noqa: E402
 import undetectable   # noqa: E402
+import vk_check       # noqa: E402
 import vk_login       # noqa: E402
 
 OUT = ROOT / "data" / "vk_check.csv"
@@ -60,6 +65,7 @@ LATE_START = 60                             # столько ждём окно, 
 REPLACING, LOGIN = "идёт замена", "ждёт входа бота"
 MAX_PARALLEL = 3                            # больше — антик и сервер не вытянут рядом с ботом
 _LOCK = threading.Lock()                    # файл итогов, счёт, бронь — общие для потоков
+_STATE: dict = {}                           # ход этого запуска (vk_check.write_state); пусто — не пишем
 
 
 def busy_reason(pid: str, name: str, cid: str = "") -> str:
@@ -387,6 +393,20 @@ def _one(p: dict, check_one) -> tuple[str, str, str, bool]:
         return ERROR, exc.__class__.__name__, why, False
 
 
+def _halt(text: str, why: str) -> None:
+    """Останавливаемся сами: человеку — на экран, сайту — в ход проверки."""
+    print(text, flush=True)
+    if _STATE:
+        _STATE["stopped"] = why
+
+
+def _stop_asked() -> bool:
+    if not vk_check.stop_asked():
+        return False
+    _halt("⛔ Попросили остановить — новых профилей не беру.", "остановлена")
+    return True
+
+
 def _record(i: int, total: int, p: dict, verdict: str, detail: str, res: dict, out: Path) -> None:
     name, folder = p.get("name") or "", undetectable._folder_of(p)
     with _LOCK:
@@ -395,19 +415,25 @@ def _record(i: int, total: int, p: dict, verdict: str, detail: str, res: dict, o
                                     name, verdict, detail, p["id"]])))
         print(f"[{i}/{total}] {folder} | {name} | {verdict}"
               + (f" ({detail})" if detail and verdict != BANNED else ""), flush=True)
+        if _STATE:
+            _STATE.update(done=sum(map(len, res.values())),
+                          counts={k: len(v) for k, v in res.items()}, at=vk_check.now())
+            vk_check.write_state(_STATE)
 
 
 def _disk_low() -> bool:
     if shutil.disk_usage(ROOT).free < MIN_FREE_GB * 2 ** 30:
-        print(f"⛔ На диске меньше {MIN_FREE_GB} ГБ — останавливаюсь.")
+        _halt(f"⛔ На диске меньше {MIN_FREE_GB} ГБ — останавливаюсь.",
+              f"на диске сервера меньше {MIN_FREE_GB} ГБ")
         return True
     return False
 
 
 def _antik_hangs(fails: int) -> bool:
     if fails >= MAX_ANTIK_FAILS:
-        print(f"⛔ Антик не ответил {fails} раза подряд — останавливаюсь. "
-              "Проверьте его и запустите снова: продолжу с места остановки.")
+        _halt(f"⛔ Антик не ответил {fails} раза подряд — останавливаюсь. "
+              "Проверьте его и запустите снова: продолжу с места остановки.",
+              f"антик не ответил {fails} раза подряд")
         return True
     return False
 
@@ -425,9 +451,10 @@ def _same_error(streak: dict, verdict: str, detail: str, folder: str = "") -> bo
         streak.update(n=1 if key else 0, key=key, folders={folder})
     if (streak["n"] >= MAX_SAME_ERRORS and len(streak["folders"]) > 1) \
             or streak["n"] >= MAX_SAME_IN_FOLDER:
-        print(f"⛔ {streak['n']} раз подряд один и тот же отказ ({detail}) — останавливаюсь: "
+        _halt(f"⛔ {streak['n']} раз подряд один и тот же отказ ({detail}) — останавливаюсь: "
               "похоже, дело не в аккаунтах. Проверьте антик и запустите снова: продолжу "
-              "с места остановки, профили с ошибкой пойдут в конце.", flush=True)
+              "с места остановки, профили с ошибкой пойдут в конце.",
+              f"{streak['n']} раз подряд один и тот же отказ ({detail})")
         return True
     return False
 
@@ -440,7 +467,7 @@ def run(todo, res: dict, out: Path = OUT, check_one=check, sleep=time.sleep,
         return _run_parallel(todo, res, out, check_one, sleep, pause, min(parallel, MAX_PARALLEL))
     fails, streak = 0, {"n": 0}
     for i, p in enumerate(todo, 1):
-        if _disk_low():
+        if _disk_low() or _stop_asked():
             break
         verdict, detail, why, antik = _one(p, check_one)
         fails = fails + 1 if antik else 0
@@ -470,7 +497,7 @@ def _run_parallel(todo, res, out, check_one, sleep, pause, n: int) -> None:
             except queue.Empty:
                 return
             with _LOCK:
-                low = _disk_low()
+                low = not stop.is_set() and (_disk_low() or _stop_asked())
             if low:
                 stop.set()
                 return
@@ -507,6 +534,16 @@ def _run_parallel(todo, res, out, check_one, sleep, pause, n: int) -> None:
         raise
 
 
+def _take_lock():
+    """Проверка на сервере одна. Замок на миг берёт и сайт, когда смотрит, идёт ли она."""
+    lock = vk_check.run_lock()
+    for _ in range(30):
+        if lock.acquire():
+            return lock
+        time.sleep(0.1)
+    sys.exit("Проверка уже идёт. Остановить: python ops\\check_vk.py --stop")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Проверка аккаунтов VK в папках антика")
     ap.add_argument("folder", nargs="?", default="", help="начало названия папки")
@@ -518,11 +555,34 @@ def main() -> None:
     ap.add_argument("--dry", action="store_true", help="только показать, кого проверим")
     ap.add_argument("--parallel", type=int, default=1,
                     help=f"сколько профилей проверять одновременно (до {MAX_PARALLEL})")
+    ap.add_argument("--stop", action="store_true", help="остановить идущую проверку")
+    ap.add_argument("--job", action="store_true", help=argparse.SUPPRESS)   # запуск с сайта
     a = ap.parse_args()
-    if not undetectable.norm_name(a.folder) and a.days <= 0:
+    if a.stop:
+        if not vk_check.running():
+            sys.exit("Проверка сейчас не идёт.")
+        vk_check.ask_stop()
+        print("Останавливаю: открытые профили закроются, новых не возьмёт.")
+        return
+    lock = None if a.dry else _take_lock()
+    try:
+        _main(a)
+    finally:
+        if lock:
+            lock.release()
+
+
+def _main(a) -> None:
+    job = json.loads(sys.stdin.buffer.read() or b"{}") if a.job else {}
+    if not job and not undetectable.norm_name(a.folder) and a.days <= 0:
         sys.exit("Укажите папку или --days.")
     profiles = undetectable.list_profiles()
-    if a.days > 0:
+    if job:
+        ids = {str(i) for i in job.get("ids") or ()}
+        found = [p for p in pick(profiles, "") if str(p["id"]) in ids]
+        if not found:
+            sys.exit("этих профилей в антике уже нет")
+    elif a.days > 0:
         since = datetime.now(timezone.utc) - timedelta(days=a.days)
         wanted = issued_since(since.isoformat(timespec="seconds"))
         found, missing, guessed = pick_issued(profiles, wanted, a.folder)
@@ -556,10 +616,28 @@ def main() -> None:
     if a.dry:
         return
     t0, res = time.monotonic(), {}
+    if not job:
+        vk_check.clear_stop()               # осталась от прошлой; свою сайт убрал до запуска
+    _STATE.clear()
+    _STATE.update(begun=True, run=job.get("run") or "", by=job.get("by") or "console",
+                  what=job.get("what") or a.folder or f"выданные за {a.days:g} дн.",
+                  parallel=max(1, min(a.parallel, MAX_PARALLEL)), total=len(todo), done=0,
+                  counts={}, started_at=vk_check.now())
+    vk_check.write_state(_STATE)
+    crashed = True
     try:
-        run(todo, res, parallel=max(1, min(a.parallel, MAX_PARALLEL)))
+        run(todo, res, out=OUT, parallel=max(1, min(a.parallel, MAX_PARALLEL)))
+        crashed = False
     except KeyboardInterrupt:
+        crashed = False
+        _STATE["stopped"] = "остановлена"
         print("\nОстановлено. Запустите снова — продолжу с места остановки.")
+    finally:
+        if crashed:
+            _STATE["stopped"] = "сбой скрипта проверки"
+        vk_check.write_state({**_STATE, "finished_at": vk_check.now()})
+        _STATE.clear()
+        vk_check.clear_stop()
     n = sum(map(len, res.values()))
     if n:
         print(f"\nПроверено {n} за {(time.monotonic() - t0) / 60:.0f} мин:")

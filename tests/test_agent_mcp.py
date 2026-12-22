@@ -102,6 +102,7 @@ def test_handshake_and_tool_list(client):
                      "replace_credentials", "set_proxy", "set_vk_id", "retry_login",
                      "folders", "move_to_folder",
                      "vk_check_results", "find_accounts", "recent_events", "summary",
+                     "vk_check_start", "vk_check_status", "vk_check_stop",
                      "cancel_my_requests"}
     # удалять агенту нечем, отменять — только свои заявки
     assert not any(w in n for n in names for w in ("delete", "remove"))
@@ -645,3 +646,89 @@ def test_agent_move_never_unlocks_and_does_not_hang(client, monkeypatch):
         if t.name == "agent-move":
             t.join(10)
     assert not agent_mcp._moving.locked()
+
+
+# --- проверка аккаунтов, запущенная агентом ------------------------------------------
+
+def _p(pid, name, group):
+    return {"id": pid, "name": name, "cloud_group": group}
+
+
+@pytest.fixture
+def checker(client, monkeypatch, tmp_path):
+    """Антик со списком профилей; запуск скрипта перехвачен. → (ключ, что запускали)."""
+    import undetectable
+    import vk_check
+    monkeypatch.setattr(agent_mcp, "CHECK_CSV", tmp_path / "vk_check.csv")
+    monkeypatch.setattr(vk_check, "_proc", None)
+    monkeypatch.setattr(undetectable, "list_profiles", lambda: [
+        _p("d1", "1.1.1 Дима", "[Гоблин] Демвос 1"), _p("d2", "1.1.2 Дима", "[Гоблин] Демвос 1"),
+        _p("d3", "1.1.1 Дима", "[Гоблин] Демвос 10"), _p("a1", "1.1.1 Дима", "[Нокс] Альва 1")])
+    runs = []
+    monkeypatch.setattr(vk_check, "start", lambda *a: runs.append(a) or {})
+    return _key(client), runs
+
+
+def test_agent_starts_check_by_folder(client, checker, tmp_path):
+    from datetime import datetime
+    key, runs = checker
+    show = _tool(client, key, "vk_check_start", {"folder": "демвос", "only_show": True})
+    assert show["started"] is False and show["to_check"] == 3 and not runs
+    assert show["folders"] == {"[Гоблин] Демвос 1": 2, "[Гоблин] Демвос 10": 1}
+    r = _tool(client, key, "vk_check_start", {"folder": "Демвос 1"})     # «10» — другая папка
+    assert r["started"] and runs[-1][0] == ["d1", "d2"] and runs[-1][3:] == (2, 24)
+    # проверенный за сутки не идёт; назвали поимённо — проверяем заново
+    (tmp_path / "vk_check.csv").write_text(
+        "проверен;папка;аккаунт;итог;подробности;id профиля\n"
+        f"{datetime.now().isoformat(timespec='seconds')};F;1.1.1 Дима;активен;;d1\n", encoding="utf-8-sig")
+    r = _tool(client, key, "vk_check_start", {"folder": "Демвос 1"})
+    assert r["already_checked"] == 1 and runs[-1][0] == ["d2"]
+    r = _tool(client, key, "vk_check_start", {"names": ["1.1.1  дима", "нет такого"], "folder": "Демвос 1"})
+    assert runs[-1][0] == ["d1"] and r["not_found"] == ["нет такого"]
+
+
+def test_agent_check_is_refused_when_it_should_be(client, checker, monkeypatch):
+    import vk_check
+    key, runs = checker
+    assert "назови" in _tool(client, key, "vk_check_start", {})["error"]      # весь антик — нельзя
+    assert "нет" in _tool(client, key, "vk_check_start", {"folder": "Мисти"})["error"]
+    monkeypatch.setattr(agent_mcp, "CHECK_MAX", 2)
+    assert "не больше 2" in _tool(client, key, "vk_check_start", {"folder": "Демвос"})["error"]
+    with db.connect() as c:
+        db.vk_edit_add(c, "b", [("X", {"city": "Y"})])
+    assert "правки VK" in _tool(client, key, "vk_check_start", {"folder": "Демвос 1"})["error"]
+    lock = vk_check.run_lock()
+    assert lock.acquire()
+    try:
+        assert "уже идёт" in _tool(client, key, "vk_check_start", {"folder": "Демвос 1"})["error"]
+    finally:
+        lock.release()
+    assert not runs
+
+
+def test_agent_sees_progress_and_stops_only_its_own(client, checker):
+    from datetime import datetime, timedelta
+    import vk_check
+    key, _ = checker
+    assert "ещё не" in _tool(client, key, "vk_check_status", {})["note"]
+    with db.connect() as c:
+        me = f"agent:{c.execute('SELECT id FROM agent_keys').fetchone()[0]}"
+    st = {"run": "r", "begun": True, "by": me, "what": "Демвос", "total": 40, "done": 10,
+          "counts": {"активен": 10},
+          "started_at": (datetime.now() - timedelta(minutes=10)).isoformat(timespec="seconds")}
+    vk_check.write_state(st)
+    assert "оборвалась" in _tool(client, key, "vk_check_status", {})["stopped_early"]
+    lock = vk_check.run_lock()
+    assert lock.acquire()                                  # скрипт «идёт»
+    try:
+        r = _tool(client, key, "vk_check_status", {})
+        assert r["running"] and r["left"] == 30 and r["started_by"] == "ты"
+        assert 29 <= r["minutes_left_about"] <= 31
+        assert _tool(client, key, "vk_check_stop", {})["stopping"] and vk_check.stop_asked()
+        assert _tool(client, key, "vk_check_status", {})["stopping"]
+        vk_check.clear_stop()
+        vk_check.write_state({**st, "by": "console"})
+        assert "не ты" in _tool(client, key, "vk_check_stop", {})["error"] and not vk_check.stop_asked()
+    finally:
+        lock.release()
+    assert "не идёт" in _tool(client, key, "vk_check_stop", {})["error"]

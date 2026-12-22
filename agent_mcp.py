@@ -36,6 +36,7 @@ import bot
 import db
 import redact
 import undetectable
+import vk_check
 
 router = APIRouter()
 
@@ -57,6 +58,9 @@ INSTRUCTIONS = (
     "закрытый профиль) меняет vk_profile_edit, итог и место в очереди — vk_profile_edit_status; "
     "свою ещё не начатую правку заменить новой — vk_profile_edit с replace_queued: true. "
     "Профиль остался без папки — move_to_folder (не пересоздавай ради этого), папки — folders. "
+    "Живы ли аккаунты: запустить проверку — vk_check_start (сначала only_show, чтобы увидеть, "
+    "сколько их), ход — vk_check_status, остановить свою — vk_check_stop; идёт долго, в фоне: "
+    "не жди её в одном ответе, а скажи человеку, сколько осталось. "
     "Обзор: итоги проверки аккаунтов — vk_check_results, поиск по папке, сотруднику и "
     "состоянию — find_accounts, что произошло за часы — recent_events, сводка по папкам "
     "и сотрудникам — summary. "
@@ -802,7 +806,7 @@ def t_vk_check_results(agent, args):
     q = _norm(args.get("folder"))
     limit = int(_num(args, "limit", 200, 1, MAX_LIST))
     if not CHECK_CSV.exists():
-        return {"error": "проверку аккаунтов ещё не запускали (на сервере ops/check_vk.py)"}
+        return {"error": "проверку аккаунтов ещё не запускали — vk_check_start"}
     since = datetime.now() - timedelta(hours=hours)        # check_vk пишет местное время
     last: dict = {}
     with CHECK_CSV.open(encoding="utf-8-sig", newline="") as f:
@@ -839,6 +843,113 @@ def t_vk_check_results(agent, args):
                           "in_work": bool((a.get("action") or "").strip())})
     return {"hours": hours, "counts_all_folders": counts, "count": len(rows),
             "shown": len(items), "items": items}
+
+
+CHECK_MAX = 1000                # профилей за один запуск: больше — сузить папку
+CHECK_PARALLEL = 3              # как у скрипта: больше антик и сервер не вытянут
+
+
+def t_vk_check_start(agent, args):
+    """Проверка в фоне: открывает профиль, смотрит ленту, закрывает. В VK и в панели
+    ничего не меняет."""
+    from ops import check_vk
+    q = _norm(args.get("folder"))
+    raw = args.get("names")
+    names = list(dict.fromkeys(str(n or "").strip() for n in raw if str(n or "").strip())) \
+        if isinstance(raw, list) else []
+    if names and (bad := _too_many(len(names))):
+        return bad
+    if not q and not names:
+        return {"error": "назови папку (folder) или аккаунты (names)"}
+    # названных поимённо проверяем заново, папку — без проверенных за сутки
+    hours = _num(args, "skip_checked_hours", 0 if names else 24, 0, 24 * 30)
+    limit = int(_num(args, "limit", 0, 0, CHECK_MAX))
+    parallel = int(_num(args, "parallel", 2, 1, CHECK_PARALLEL))
+    show = args.get("only_show") is True
+    if not show:
+        if vk_check.running():
+            return {"error": "проверка уже идёт — ход в vk_check_status"}
+        with db.connect() as conn:
+            edits = len(db.vk_edit_busy(conn))
+        if edits:
+            return {"error": f"идут или ждут очереди правки VK ({edits}) — запусти проверку, "
+                             "когда они закончатся"}
+    profiles = [p for p in undetectable.list_profiles() if isinstance(p, dict) and p.get("id")]
+    if not profiles:
+        return {"error": "антик вернул пустой список профилей — повтори позже"}
+    found = [p for p in check_vk.pick(profiles, "")
+             if not q or _folder_hit(undetectable._folder_of(p), q)]
+    missing = []
+    if names:
+        have = {undetectable.norm_name(p.get("name")) for p in found}
+        missing = [n for n in names if undetectable.norm_name(n) not in have]
+        want = {undetectable.norm_name(n) for n in names}
+        found = [p for p in found if undetectable.norm_name(p.get("name")) in want]
+    if not found:
+        return {"error": "таких профилей в антике нет" + (" — папки: folders" if q else ""),
+                "not_found": missing}
+    since = datetime.now() - timedelta(hours=hours)
+    before = check_vk.checked_before(CHECK_CSV, since) if hours else set()
+    failed = check_vk.failed_before(CHECK_CSV, since) if hours else set()
+    todo = [p for p in found if str(p["id"]) not in before]
+    todo.sort(key=lambda p: str(p["id"]) in failed)     # как из консоли: ошибки — в конце
+    folders: dict = {}
+    for p in found:
+        folders[undetectable._folder_of(p) or "без папки"] = \
+            folders.get(undetectable._folder_of(p) or "без папки", 0) + 1
+    out = {"folders": folders, "profiles": len(found),
+           "already_checked": len(found) - len(todo), "to_check": len(todo),
+           "not_found": missing}
+    if limit:
+        todo = todo[:limit]
+        out["to_check"] = len(todo)
+    if show or not todo:
+        return {"started": False, **out}
+    if len(todo) > CHECK_MAX:
+        return {"error": f"профилей {len(todo)}, за один запуск — не больше {CHECK_MAX}: "
+                         "сузь папку или задай limit", **out}
+    what = " ".join(str(args.get("folder") or "").split()) or f"аккаунты по списку ({len(names)})"
+    r = vk_check.start([str(p["id"]) for p in todo], what[:80], agent["chat_id"],
+                       parallel, hours)
+    if r.get("error"):
+        return {"error": _why(r["error"]), **out}
+    return {"started": True, "parallel": parallel, **out}
+
+
+def t_vk_check_status(agent, args):
+    st = vk_check.status()
+    if not st:
+        return {"running": False, "note": "проверку ещё не запускали"}
+    done, total = st.get("done") or 0, st.get("total") or 0
+    out = {"running": st["running"], "what": st.get("what") or "",
+           "started_by": "ты" if st.get("by") == agent["chat_id"] else
+           "человек на сервере" if st.get("by") == "console" else "другой ключ",
+           "started_at": (st.get("started_at") or "").replace("T", " ")[:16],
+           "total": total, "done": done, "left": max(0, total - done),
+           "counts": st.get("counts") or {}}
+    if st["running"]:
+        out["stopping"] = st["stopping"]
+        try:
+            spent = (datetime.now() - datetime.fromisoformat(st["started_at"])).total_seconds()
+        except (KeyError, ValueError):
+            spent = 0
+        if done >= 3 and spent > 0:             # по первым двум срок не угадать
+            out["minutes_left_about"] = max(1, round(spent / done * (total - done) / 60))
+    else:
+        out["finished_at"] = (st.get("finished_at") or "").replace("T", " ")[:16]
+        out["stopped_early"] = _why(st.get("stopped") or "")
+    return out
+
+
+def t_vk_check_stop(agent, args):
+    st = vk_check.status()
+    if not st.get("running"):
+        return {"error": "проверка сейчас не идёт"}
+    if st.get("by") != agent["chat_id"]:
+        return {"error": "эту проверку запускал не ты — остановит человек на сервере"}
+    vk_check.ask_stop()
+    return {"stopping": True, "done": st.get("done") or 0, "total": st.get("total") or 0,
+            "note": "открытые профили закроются, новых не возьмёт; уже проверенные сохранены"}
 
 
 def _state(a) -> str:
@@ -1119,6 +1230,35 @@ TOOLS = {
                              "result": {"type": "string", "description": "только такой итог, например «в бане»"},
                              "folder": {"type": "string", "description": "папка, например «Альва 1»"},
                              "limit": {"type": "integer", "maximum": MAX_LIST}}}),
+    "vk_check_start": (t_vk_check_start, True,
+                       "Запустить в фоне проверку, живы ли аккаунты VK: открывает профиль в антике, "
+                       "смотрит ленту, закрывает; в VK и в панели ничего не меняет. Нужна папка "
+                       "(folder) или имена (names). only_show: true — только посчитать. Проверенные "
+                       "за сутки пропускаются, поэтому прерванную просто запусти снова. Одна на "
+                       "сервер; занятые аккаунты (открыты, заявка, вход) получат итог «занят». "
+                       "Ход — vk_check_status, итоги — vk_check_results.",
+                       {"type": "object", "properties": {
+                           "folder": {"type": "string",
+                                      "description": "папка или её часть: «Демвос» — все его папки, "
+                                                     "«Демвос 1» — одна"},
+                           "names": {"type": "array", "items": {"type": "string"},
+                                     "maxItems": MAX_ITEMS,
+                                     "description": "аккаунты по именам; вместе с folder — только в ней"},
+                           "only_show": {"type": "boolean", "description": "не запускать, только показать"},
+                           "limit": {"type": "integer", "description": "проверить не больше стольких"},
+                           "parallel": {"type": "integer", "maximum": CHECK_PARALLEL,
+                                        "description": "профилей одновременно (по умолчанию 2)"},
+                           "skip_checked_hours": {
+                               "type": "number",
+                               "description": "пропустить проверенных за столько часов (по умолчанию 24, "
+                                              "для names — 0: проверить заново)"}}}),
+    "vk_check_status": (t_vk_check_status, False,
+                        "Идёт ли проверка аккаунтов: сколько проверено и осталось, итоги счётом, примерно "
+                        "сколько минут ещё; stopped_early — почему остановилась раньше конца.",
+                        {"type": "object", "properties": {}}),
+    "vk_check_stop": (t_vk_check_stop, True,
+                      "Остановить проверку, которую запустил ты. Открытые профили закроются сами.",
+                      {"type": "object", "properties": {}}),
     "find_accounts": (t_find_accounts, False,
                       "Найти аккаунты по папке, сотруднику, состоянию и времени последнего изменения "
                       "(например, вся пачка «Альва 2» или кто с ошибкой у Рикардо). Все условия "
@@ -1162,7 +1302,8 @@ TOOLS = {
 def _tools_list() -> list[dict]:
     # меняющие: пересоздают профиль или переписывают прокси — клиент пусть спрашивает
     return [{"name": n, "description": d, "inputSchema": s,
-             "annotations": {"readOnlyHint": not w, "destructiveHint": w and n not in ("set_vk_id", "move_to_folder"),
+             "annotations": {"readOnlyHint": not w, "destructiveHint": w and n not in (
+                                 "set_vk_id", "move_to_folder", "vk_check_start", "vk_check_stop"),
                              "idempotentHint": not w}}
             for n, (_f, w, d, s) in TOOLS.items()]
 
