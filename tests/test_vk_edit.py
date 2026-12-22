@@ -2611,3 +2611,66 @@ def test_press_save_toast_before_the_request_returned(monkeypatch):
     btn, click = _Btn(page), _Btn.click
     btn.click = lambda: (click(btn), page.net["request"](Req()))
     assert script.press_save(page, btn) == "saved" and script.LAST_SAVE["toast"] is False
+
+
+def test_settle_waits_for_vk_check_not_a_fixed_pause(monkeypatch):
+    """Перед «Сохранить» ждём ответа VK на проверку полей; пришёл — лишней паузы нет."""
+    waits, late = [], [0]
+
+    def pause(page, a=1200, b=2600):
+        waits.append((a, b))
+        late[0] -= 1
+        if late[0] == 0:
+            script.CHECKING.clear()
+
+    class P:
+        def wait_for_load_state(self, *a, **k):
+            pass
+    monkeypatch.setattr(script, "pause", pause)
+    monkeypatch.setattr(script, "say", lambda *a: None)
+    script.CHECKING.clear()
+    script.settle(P())
+    assert waits == [(2000, 3000)]                    # проверок в пути нет — сразу дальше
+    waits.clear()
+    script.CHECKING.append("запрос")
+    late[0] = 4
+    script.settle(P())
+    assert waits == [(2000, 3000)] + [(400, 600)] * 3  # ждали ровно до ответа
+    waits.clear()
+    script.CHECKING.append("запрос")
+    script.settle(P())
+    assert len(waits) == 21                           # не вернулась — не ждём вечно
+    script.CHECKING.clear()
+
+
+def test_check_requests_are_tracked(monkeypatch):
+    class Req:
+        method, post_data = "POST", ""
+
+        def __init__(self, url):
+            self.url = url
+
+    class P:
+        def __init__(self):
+            self.fns = {}
+
+        def on(self, ev, fn):
+            self.fns[ev] = fn
+
+        def remove_listener(self, ev, fn):
+            assert self.fns.pop(ev) is fn
+    page, seen = P(), []
+    a, b = (Req("https://api.vk.ru/method/accountPersonal.validateProfileInfo") for _ in range(2))
+
+    def attempt(*args):
+        page.fns["request"](Req("https://vk.ru/al_stat.php"))
+        seen.append(len(script.CHECKING))
+        page.fns["request"](a)
+        page.fns["request"](b)
+        seen.append(len(script.CHECKING))
+        page.fns["requestfinished"](a)
+        page.fns["requestfailed"](b)
+        seen.append(len(script.CHECKING))
+    monkeypatch.setattr(script, "_personal_try", attempt)
+    script._personal_try_logged(page, {}, {}, [], 0)
+    assert seen == [0, 2, 0] and not page.fns

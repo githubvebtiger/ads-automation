@@ -461,6 +461,7 @@ def form_errors(page, before) -> tuple[str, str]:
 
 
 CHECKS = []          # ответы VK на проверку полей (validateProfileInfo) в текущей попытке
+CHECKING = []        # проверки, которые ушли в VK, а ответа ещё нет
 
 
 def name_verdict(task: dict, typed: set) -> str:
@@ -1524,26 +1525,44 @@ def _personal_try_logged(page, task: dict, res: dict, steps: list, tries: int,
     если VK в них отказал: «Что-то пошло не так» всплывает и до «Сохранить», сразу после
     выбора в списке (2026-12) — значит, ругается сама проверка."""
     CHECKS.clear()
+    CHECKING.clear()
     got_resp = CHECKS
+
+    def is_check(q) -> bool:
+        return q.method == "POST" and "validateprofileinfo" in (
+            str(q.url) + (q.post_data or "")).lower()
+
+    def on_request(q):
+        try:
+            if is_check(q):
+                CHECKING.append(q)
+        except Exception:
+            pass
+
+    def on_end(q):
+        CHECKING[:] = [x for x in CHECKING if x is not q]
 
     def on_response(r):
         try:
-            if r.request.method == "POST" and "validateprofileinfo" in (
-                    str(r.url) + (r.request.post_data or "")).lower():
+            if is_check(r.request):
                 got_resp.append(r)
         except Exception:
             pass
+    events = (("response", on_response), ("request", on_request),
+              ("requestfinished", on_end), ("requestfailed", on_end))
     try:
-        page.on("response", on_response)
+        for ev, fn in events:
+            page.on(ev, fn)
     except Exception:
         pass
     try:
         return _personal_try(page, task, res, steps, tries, form)
     finally:
-        try:
-            page.remove_listener("response", on_response)
-        except Exception:
-            pass
+        for ev, fn in events:
+            try:
+                page.remove_listener(ev, fn)
+            except Exception:
+                pass
         log_checks(got_resp)
 
 
@@ -1743,15 +1762,21 @@ def leave_field(page) -> None:
 
 def settle(page) -> None:
     """Пауза перед «Сохранить» на «Моих данных»: после каждого изменения VK шлёт проверку
-    полей (validateProfileInfo) — жмём, когда она вернулась, и ещё чуть-чуть, как человек.
-    Сразу после выбора VK отвечал «Что-то пошло не так», а то же самое руками
-    сохранялось (2026-12)."""
+    полей (validateProfileInfo) — жмём, когда она вернулась. Сразу после выбора VK отвечал
+    «Что-то пошло не так», а то же самое руками сохранялось (2026-12). Ждём сами проверки:
+    networkidle на уже загруженной странице срабатывает сразу, даже если запрос в пути."""
     pause(page, 2000, 3000)
     try:
         page.wait_for_load_state("networkidle", timeout=6000)
     except Exception:
         pass                          # у VK бывают долгие фоновые запросы — не ждём их
-    pause(page, 1500, 2500)
+    for i in range(20):               # до ~10 с
+        if not CHECKING:
+            if i:
+                say(f"проверка полей VK вернулась ещё через ~{i // 2 + 1} с")
+            return
+        pause(page, 400, 600)
+    say("проверка полей VK не вернулась за ~10 с — дальше без неё")
 
 
 def _personal_verify(page, task: dict, res: dict, steps: list, outcome: str,
