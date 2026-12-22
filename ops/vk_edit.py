@@ -23,8 +23,8 @@
   фото». Кнопка «Загрузить фото» на странице — это альбом, её не трогаем.
 * язык — vk.ru/settings, строка «Язык» и её кнопка «Изменить» → окно выбора, у
   «Русского» onclick Language.changeLang(this, 0, …). Язык хранится в настройках
-  аккаунта: кука remixlang его не меняет, VK тут же ставит свой. Шаги ищут поля по
-  русским подписям, поэтому не русский VK сначала переключаем (ensure_russian).
+  аккаунта: пока там другой язык, кука remixlang его не меняет, VK тут же ставит свой.
+  Шаги ищут поля по русским подписям, поэтому не русский VK сначала переключаем (ensure_russian).
 Если VK что-то переставит, шаг упадёт с причиной, а снимок и список полей страницы
 лягут в logs/vk_edit/ — по ним шаг и чинят.
 """
@@ -856,7 +856,7 @@ def press_save(page, btn, grey_ok: bool = False) -> str:
             # «Мои данные»: сохранение — accountPersonal.saveProfileInfo (через execute);
             # статистику VK (statEvents) и проверку полей (validate…) не ждём
             what = (str(getattr(r, "url", "")) + (getattr(r, "post_data", "") or "")).lower()
-            if grey_ok and "saveprofileinfo" not in what and (
+            if "saveprofileinfo" not in what and (
                     "statevents" in what or "validateprofileinfo" in what):
                 return
             sent.append(r)
@@ -1005,17 +1005,45 @@ def current_lang(page):
 # Только по левому меню: <html lang> у vk.ru бывает «ru» и на чужом языке (4.1.1, 2026-12:
 # код 73, страница на португальском — скрипт решил, что на русском)
 UI_RU_JS = r"""() => { /* vke-ui-ru */
-  const menu = [...document.querySelectorAll('#side_bar, nav')].map(e => e.innerText || '').join('\n');
-  const words = ['Моя страница', 'Новости', 'Мессенджер', 'Друзья', 'Сообщества', 'Фотографии',
+  const words = ['Моя страница', 'Профиль', 'Лента', 'Звонки', 'Клипы', 'Новости', 'Мессенджер', 'Друзья', 'Сообщества', 'Фотографии',
                  'Музыка', 'Видео', 'Игры', 'Закладки'];
-  return words.filter(w => menu.includes(w)).length >= 3; }"""
+  const menu = [...document.querySelectorAll('#side_bar, nav')].map(e => e.innerText || '').join('\n');
+  if (words.filter(w => menu.includes(w)).length >= 3) return true;
+  // меню ещё не нарисовалось или в новом оформлении это другой блок: те же подписи
+  // отдельными строками где угодно на странице
+  const lines = new Set((document.body.innerText || '').split('\n').map(x => x.trim()));
+  if (words.filter(w => lines.has(w)).length >= 4) return true;
+  return menu.split('\n').filter(x => x.trim()).length < 3 ? 'empty' : false; }"""
 
 
 def ui_russian(page) -> bool:
-    try:
-        return page.evaluate(UI_RU_JS) is True
-    except Exception:
-        return False
+    """Меню VK на русском. Рисуется скриптом позже кода языка — ждём его до ~10 с."""
+    for _ in range(10):
+        try:
+            got = page.evaluate(UI_RU_JS)
+        except Exception:             # страница как раз перезагружается
+            got = "empty"
+        if got != "empty":
+            return got is True
+        pause(page, 800, 1200)
+    return False
+
+
+# В окне языка VK сначала показывает несколько языков, остальные — за этой строкой
+FIND_MORE_LANGS = r"""() => { /* vke-more-langs */
+  const box = [...document.querySelectorAll('[role=dialog], [class*="popup" i], [class*="modal" i], [class*="box_layout"]')]
+    .filter(b => b.getClientRects().length);
+  const own = e => [...e.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join(' ').trim();
+  for (const b of box) { const a = [...b.querySelectorAll('*')].find(e => e.getClientRects().length &&
+      /^((all|other|more) languages|(все|другие|інші|усі) (языки|мови))[\s».…]*$/i.test(own(e)));
+    if (a) { a.setAttribute('data-vke-more', '1'); return true; } }
+  return false; }"""
+# Что за языки в окне — в журнал: по нему видно, почему «Русского» нет
+LANG_ROWS = r"""() => { /* vke-lang-rows */
+  const box = [...document.querySelectorAll('[role=dialog], [class*="popup" i], [class*="modal" i], [class*="box_layout"]')]
+    .filter(b => b.getClientRects().length);
+  return box.length ? (box[box.length - 1].innerText || '').split('\n').map(x => x.trim())
+    .filter(Boolean).slice(0, 15).map(x => x.slice(0, 30)) : []; }"""
 
 
 def open_lang_box(page) -> bool:
@@ -1026,13 +1054,22 @@ def open_lang_box(page) -> bool:
             page.locator("[data-vke-lang]").first.click(timeout=5000)
         except Exception:
             pass
+        more = False
         for _ in range(8):
             pause(page, 600, 900)
             try:
                 if page.evaluate(FIND_RU):
                     return True
+                if not more and page.evaluate(FIND_MORE_LANGS):
+                    more = True
+                    say("язык: «Русского» в окне нет — открываю все языки")
+                    page.locator("[data-vke-more]").first.click(timeout=5000)
             except Exception:
                 pass
+    try:
+        say("язык: в окне выбора: " + (", ".join(page.evaluate(LANG_ROWS) or []) or "пусто"))
+    except Exception:
+        pass
     return False
 
 
@@ -1051,6 +1088,42 @@ def find_lang_btn(page) -> str:
                 return ""
             pause(page, 1000, 1500)
     return why
+
+
+LANG_TRIES = 3        # заходов в окно языка
+
+
+def lang_cookie(page) -> bool:
+    """В аккаунте уже «Русский», а страница на прежнем языке (7.2.2, 2026-12): выбирать его
+    ещё раз бесполезно. Меняем язык и в куке remixlang — у кого в самом аккаунте другой
+    язык, VK её тут же вернёт, поэтому только после выбора. True — было что менять."""
+    try:
+        old = [c for c in page.context.cookies() if c.get("name") == "remixlang"]
+        say("язык: кука remixlang: " + (", ".join(
+            f"{c.get('domain')} = {c.get('value')}" for c in old) or "нет"))
+        new = [dict(c, value=str(RU_LANG)) for c in old if c.get("value") != str(RU_LANG)]
+        if new:
+            page.context.add_cookies(new)
+        return bool(new)
+    except Exception as exc:
+        say(f"язык: куку не поменял ({exc.__class__.__name__})")
+        return False
+
+
+def lang_applied(page, tries: int) -> tuple[bool, object]:
+    """Страница стала русской? Лента, до tries раз: на медленном прокси сохранение могло
+    не успеть. (да/нет, код языка)."""
+    now = None
+    for _ in range(tries):
+        goto(page, vk_login.VK_FEED_URL)
+        now = current_lang(page)
+        if now == RU_LANG:
+            return True, now
+        if ui_russian(page):
+            say(f"код языка VK {now}, но страница уже на русском — продолжаю")
+            return True, now
+        pause(page, 5000, 8000)
+    return False, now
 
 
 def ensure_russian(page, task: dict, res: dict) -> None:
@@ -1075,10 +1148,11 @@ def ensure_russian(page, task: dict, res: dict) -> None:
     # VK применяет язык не сразу: страница после выбора бывает ещё на старом. Ждём
     # подольше, а не вышло — выбираем «Русский» ещё раз (2.1.2, 2026-12: с первого раза
     # лента осталась на английском)
-    now = None
-    for attempt in range(2):
+    ok, now, found = False, None, True
+    for attempt in range(LANG_TRIES):
         if attempt:
-            say(f"язык всё ещё {now} — выбираю «Русский» ещё раз")
+            say(f"язык всё ещё {now} — выбираю «Русский» ещё раз" if found else
+                "язык: перезагружаю настройки и открываю окно ещё раз")
             goto(page, SETTINGS_URL)
             if find_lang_btn(page):
                 break
@@ -1099,8 +1173,11 @@ def ensure_russian(page, task: dict, res: dict) -> None:
             if find_lang_btn(page):
                 break
             open_lang_box(page)
-        if page.evaluate(FIND_RU) is not True:
+        found = page.evaluate(FIND_RU) is True
+        if not found:
             say("язык: окно выбора не открылось или в нём нет «Русского»")
+            if attempt + 1 < LANG_TRIES:
+                continue
             diag(page, task, "lang")
             page.keyboard.press("Escape")
             raise Skip(fail + "в окне выбора нет «Русского» — переключите язык вручную")
@@ -1112,26 +1189,25 @@ def ensure_russian(page, task: dict, res: dict) -> None:
             # VK сохраняет язык запросом и сам перезагружает страницу — ждём эту
             # перезагрузку, а не угадываем паузой
             with page.expect_navigation(wait_until="domcontentloaded", timeout=20000):
-                page.locator("[data-vke-ru]").first.click(timeout=5000)
+                ru = page.locator("[data-vke-ru]").first
+                if attempt < 2:
+                    ru.click(timeout=5000)
+                else:          # нажатие мышью дважды не сработало — нажимаем сам пункт
+                    ru.evaluate("e => e.click()")
         except Exception as exc:
             say(f"после выбора языка перезагрузки не дождался: {exc.__class__.__name__}")
         pause(page)
         watch(page, before)
-        for _ in range(3):            # медленный прокси: сохранение могло не успеть
-            goto(page, vk_login.VK_FEED_URL)
-            now = current_lang(page)
-            if now == RU_LANG:
-                break
-            if ui_russian(page):
-                say(f"код языка VK {now}, но страница уже на русском — продолжаю")
-                now = RU_LANG
-                break
-            pause(page, 5000, 8000)
-        if now == RU_LANG:
+        ok, now = lang_applied(page, 3)
+        if not ok and lang_cookie(page):
+            ok, now = lang_applied(page, 2)
+            say("язык: после смены куки " + ("страница на русском" if ok else f"код языка {now}"))
+        if ok:
             break
-    if now != RU_LANG:
+    if not ok:
         diag(page, task, "lang")
-        raise Skip(fail + f"после выбора «Русского» код языка {now}")
+        raise Skip(fail + (f"после выбора «Русского» код языка {now}" if found else
+                           "окно выбора языка не открылось — переключите язык вручную"))
     say("язык VK переключён на русский")
 
 
@@ -1197,6 +1273,19 @@ def open_personal(page) -> None:
     pause(page, 2000, 3000)
     accept_cookies(page)
     watch(page)
+
+
+def personal_form(page) -> dict | None:
+    """Поля свежей формы. Не нарисовалась за ~20 с — ещё одна перезагрузка: на медленном
+    прокси страница бывает пустой, а со второго раза открывается (4.4.1, 2026-12)."""
+    for attempt in range(2):
+        open_personal(page)
+        f = personal_fields(page)
+        if f:
+            return f
+        if not attempt:
+            say("«Мои данные»: форма не открылась — перезагружаю страницу")
+    return None
 
 
 def personal_checks(task: dict, f: dict, keep_year: bool):
@@ -1305,7 +1394,8 @@ def _personal_flow(page, task: dict, res: dict, pressed: set) -> None:
         # и список, где выбор не прошёл: иначе повторялось одно имя, и VK получал новое имя
         # со старым полом
         stuck = why.startswith(("VK не ответил вовремя", "не сохраняли", "VK не принял выбор")) \
-            or any(x in why for x in ("не нажимается", "не открылся", "нет нужного значения"))
+            or any(x in why for x in ("не нажимается", "не открылся", "нет нужного значения")) \
+            or why.endswith("не открылась")
         if s == "name":       # имя — только если его ещё не отправляли
             return (why.startswith(GLITCH_TEXT) and AGAIN_TEXT not in why) or \
                 (stuck and "name" not in pressed)
@@ -1455,8 +1545,7 @@ def _personal_try(page, task: dict, res: dict, steps: list, tries: int):
     """Открыть форму заново, выставить что просили и нажать «Сохранить». Вернёт
     (ответ press_save, что меняли, проверки даты); None — дальше делать нечего (итог уже
     в res). steps может сузиться — список меняем на месте."""
-    open_personal(page)
-    f = personal_fields(page)
+    f = personal_form(page)
     if f and tries:
         # после сбоя: что уже стоит как надо — VK всё же сохранил, его не трогаем
         now_ok = []
@@ -1503,7 +1592,12 @@ def _personal_try(page, task: dict, res: dict, steps: list, tries: int):
         if len(f["date"]) != 3:
             miss["bday"] = "списки даты рождения не найдены"
         else:
-            for el, ok, what in zip(f["date"], checks, ("день", "месяц", "год")):
+            rows = list(zip(f["date"], checks, ("день", "месяц", "год")))
+            if int(task["bday"].split(".")[0]) > 28:
+                # чисел 29–31 нет в списке, пока в анкете короткий месяц (30.10 при феврале —
+                # «нет нужного значения», 2.1.1, 2026-12): сначала месяц и год, потом день
+                rows = rows[1:] + rows[:1]
+            for el, ok, what in rows:
                 if ok(value_of(el)):
                     continue
                 why = choose(page, el, ok, what)
@@ -1638,8 +1732,7 @@ def _personal_verify(page, task: dict, res: dict, steps: list, outcome: str,
     # мы сами, а не то, что VK сохранил (бывало, молча сохранял не всё). Запрос
     # сохранения press_save дождался (или ждал его ~25 с) — перезагрузка его не оборвёт
     pause(page, 800, 1400)
-    open_personal(page)
-    f = personal_fields(page)
+    f = personal_form(page)
     if not f:
         diag(page, task, "personal_check")
         for s in steps:
@@ -1706,6 +1799,10 @@ def option_matches(o, want: str, region: str) -> bool:
     return name == want and (not region or region in full)
 
 
+# подсказка пустого поля — не название города
+CITY_EMPTY = re.compile(r"(не указан|не выбран|выберите|укажите|выбрать|введите)\b")
+
+
 def city_now(box) -> str:
     """Какой город сейчас в поле: значение input, иначе строки самого блока
     (подпись «Город» пропускаем)."""
@@ -1714,23 +1811,26 @@ def city_now(box) -> str:
         el = box.first.locator("input")
     if el.count():
         got = city_part(value_of(el.first))
-        if got:
+        if got and not CITY_EMPTY.match(got):
             return got
     try:
         lines = [city_part(x) for x in box.first.inner_text(timeout=3000).splitlines()]
     except Exception:
         return ""
-    return next((x for x in lines if x and x != "город"), "")
+    return next((x for x in lines if x and x != "город" and not CITY_EMPTY.match(x)), "")
 
 
-def city_loaded(page, box) -> str:
-    """city_now, но с ожиданием: поле появляется раньше своего значения (до ~6 с)."""
-    for _ in range(8):
+def city_loaded(page, box, want: str = "") -> str:
+    """city_now, но с ожиданием: поле появляется раньше своего значения (до ~6 с). want —
+    город только что сохранили: ждём именно его до ~15 с, прежде чем писать «не сохранил»
+    (8.2.2, 2026-12: сохранился, а прочли рано)."""
+    got = ""
+    for _ in range(20 if want else 8):
         got = city_now(box)
-        if got:
+        if got and (not want or got == want):
             return got
         pause(page, 600, 900)
-    return ""
+    return got
 
 
 def pick_city(page, want: str, region: str) -> bool:
@@ -1753,10 +1853,30 @@ def pick_city(page, want: str, region: str) -> bool:
     return False
 
 
+CITY_LOST = "VK не сохранил город"
+CITY_AGAIN = (CITY_LOST, "поле «Город» не найдено", "VK не предложил город", GLITCH_TEXT, SAVE_OFF)
+
+
 def edit_city(page, task: dict, res: dict) -> None:
-    """Город — в редактировании профиля на самом VK (в VK ID его нет)."""
+    """Город — в редактировании профиля на самом VK (в VK ID его нет). Не вышло — ещё один
+    заход на свежей странице: VK бывает молча не сохраняет (8.2.2, 2026-12)."""
     if "city" not in task["steps"]:
         return
+    _city_once(page, task, res)
+    why = res["failed"].get("city") or ""
+    if not why.startswith(CITY_AGAIN) or \
+            time.monotonic() > task.get("deadline_at", float("inf")) - 180:
+        return
+    say(f"город: {why} — ещё один заход")
+    res["failed"].pop("city")
+    pause(page, 4000, 7000)
+    _city_once(page, task, res)
+    # после первого захода «уже стоял» — это он и поставил
+    if why == CITY_LOST and "city" in res["same"]:
+        res["same"].remove("city")
+
+
+def _city_once(page, task: dict, res: dict) -> None:
     goto(page, CONTACTS_URL)
     box = page.locator("[data-testid=profile-edit-contacts-city]")
     if not appear(box):
@@ -1795,11 +1915,14 @@ def edit_city(page, task: dict, res: dict) -> None:
     pause(page, 1500, 2500)
     goto(page, CONTACTS_URL)
     box = page.locator("[data-testid=profile-edit-contacts-city]")
-    if appear(box) and city_loaded(page, box) == want:
+    now = city_loaded(page, box, want) if appear(box) else None
+    if now == want:
         res["done"].append("city")
     else:
+        say(f"город: ответ на сохранение «{outcome}», после перезагрузки в поле " +
+            ("ничего" if not now else f"«{now}»") + f", а нужен «{want}»")
         diag(page, task, "city_check")
-        res["failed"]["city"] = "VK не сохранил город"
+        res["failed"]["city"] = CITY_LOST
 
 
 def avatar_now(page, uid: str) -> str:
@@ -1843,6 +1966,27 @@ def photo_confirm(page, uid: str, before: str, ms: int):
         waited += 1000
 
 
+PHOTO_ITEM = "Изменить фото"
+# У страницы без фото пункт называется иначе. Такой берём, только если он появился после
+# нажатия на аватарку: «Загрузить фото» на самой странице — это альбом
+PHOTO_ITEM_ELSE = (r"^(изменить|обновить|сменить|загрузить|добавить|установить|поставить|выбрать)"
+                   r"( другое| новое| другую| новую)?( фото| фотографию| аватарку| аватар)( профиля)?$")
+# Метка на всём, что было видно до нажатия; потом — пункты, появившиеся после него
+MARK_PAGE = """() => document.querySelectorAll('body *').forEach(e => {
+  const r = e.getBoundingClientRect();
+  if (r.width > 0 && r.height > 0) e.setAttribute('data-vke-was', '1');
+  else e.removeAttribute('data-vke-was'); })"""
+NEW_ITEMS = r"""(pat) => { const rx = new RegExp(pat, 'i');
+  document.querySelectorAll('[data-vke-ava]').forEach(e => e.removeAttribute('data-vke-ava'));
+  const own = e => [...e.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent)
+    .join(' ').replace(/\s+/g, ' ').trim();
+  const fresh = [...document.querySelectorAll('body *:not([data-vke-was])')].filter(e => {
+    const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && own(e); });
+  const hit = fresh.filter(e => rx.test(own(e)));
+  if (hit.length === 1) hit[0].setAttribute('data-vke-ava', '1');
+  return fresh.map(e => own(e).slice(0, 40)).slice(0, 12); }"""
+
+
 def photo_menu_item(page):
     """«Изменить фото» в меню аватарки. VK рисует меню то окном, то выпадающим списком
     под аватаркой (1.1.1, 2026-12) — ищем в окне, в меню, а иначе единственный видимый
@@ -1853,11 +1997,60 @@ def photo_menu_item(page):
         except Exception:
             return []
     for scope in ("[role=dialog]", "[role=menu]"):
-        found = shown(page.locator(scope).get_by_text("Изменить фото", exact=True))
+        found = shown(page.locator(scope).get_by_text(PHOTO_ITEM, exact=True))
         if found:
             return found[0]
-    found = shown(page.get_by_text("Изменить фото", exact=True))
+    found = shown(page.get_by_text(PHOTO_ITEM, exact=True))
     return found[0] if len(found) == 1 else None
+
+
+def open_photo_menu(page, uid: str, choosers: list) -> tuple[object, str]:
+    """Нажать аватарку и дождаться пункта смены фото: (пункт, "") или (None, почему нет).
+    Выбор файла открылся сразу, без меню, — (None, ""). Меню рисуется скриптом, а нажатие
+    до его загрузки уходит в пустоту: ждём до ~8 с, жмём ещё раз, потом — на
+    перезагруженной странице, и наконец клавишей Enter: аватарка — кнопка «меню»
+    (4.1.2, 2026-12: страница открыта, а меню после нажатия нет)."""
+    items, opened = [], False
+    for how in ("нажатие", "второе нажатие", "после перезагрузки", "Enter"):
+        if how == "после перезагрузки":
+            say("фото: меню аватарки нет — перезагружаю страницу")
+            goto(page, PAGE_URL.format(uid=uid))
+            if not appear(page.locator(f"#profile_avatar_{uid}")):
+                break
+            pause(page, 2500, 4000)
+        try:
+            page.evaluate(MARK_PAGE)
+            ava = page.locator(f"#profile_avatar_{uid}").first
+            if how == "Enter":
+                ava.press("Enter", timeout=8000)
+            else:
+                ava.click(timeout=8000)
+        except Exception as exc:
+            say(f"фото: аватарка не нажалась ({exc.__class__.__name__})")
+            continue
+        for _ in range(8):
+            pause(page, 800, 1200)
+            if choosers:
+                return None, ""
+            item = photo_menu_item(page)
+            if item is not None:
+                return item, ""
+            try:
+                items = page.evaluate(NEW_ITEMS, PHOTO_ITEM_ELSE) or []
+                other = page.locator("[data-vke-ava]")
+                if other.count():
+                    say("фото: в меню аватарки вместо «Изменить фото» — "
+                        f"«{norm(other.first.inner_text(timeout=2000))}»")
+                    return other.first, ""
+            except Exception:
+                items = []
+        opened = opened or bool(items)
+        say(f"фото: меню аватарки ({how}) — появилось: " +
+            (", ".join(f"«{x}»" for x in items) or "ничего"))
+        if how != "Enter":           # последнее, что открылось, — оставляем для снимка
+            page.keyboard.press("Escape")
+            pause(page, 800, 1400)
+    return None, "в меню аватарки нет «Изменить фото»" if opened else "меню аватарки не открылось"
 
 
 def unpublish(page, btn) -> str:
@@ -1909,14 +2102,6 @@ def edit_photo(page, task: dict, res: dict, uid: str) -> None:
         res["failed"]["photo"] = "аватарка на странице не найдена"
         return
     before = avatar_src(page, uid)
-    av.first.click()
-    pause(page, 1000, 1800)
-    item = photo_menu_item(page)
-    if item is None:
-        diag(page, task, "photo_menu")
-        page.keyboard.press("Escape")
-        res["failed"]["photo"] = "в меню аватарки нет «Изменить фото»"
-        return
     # Выбор файла ловим событием: на живом VK он открывается сразу по «Изменить фото»
     # (разведка 2026-12), запасной путь — кнопка в окне загрузки. Иначе
     # кнопкой в окне загрузки. Всё ищем ТОЛЬКО внутри окна: «Загрузить фото» на самой
@@ -1927,8 +2112,15 @@ def edit_photo(page, task: dict, res: dict, uid: str) -> None:
         choosers.append(fc)
     page.on("filechooser", on_chooser)
     try:
-        item.click()
-        pause(page, 2000, 3000)
+        item, why = open_photo_menu(page, uid, choosers)
+        if why:
+            diag(page, task, "photo_menu")
+            page.keyboard.press("Escape")
+            res["failed"]["photo"] = why
+            return
+        if item is not None:
+            item.click(timeout=8000)
+            pause(page, 2000, 3000)
         dlg = page.get_by_role("dialog")
         if not choosers and dlg.count():
             pick = dlg.last.get_by_role("button", name=re.compile(r"выбрать|загрузить", re.I))

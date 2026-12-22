@@ -967,7 +967,7 @@ def test_lang_switch_problems_skip_before_edits(monkeypatch):
             script.ensure_russian(page, {"name": "A"}, res)
         assert want in str(e.value) and "код языка 75" in str(e.value)
         assert res.get("stage") == stage
-    assert page.urls.count(script.vk_login.VK_FEED_URL) == 6   # 3 раза после каждого из 2 выборов
+    assert page.urls.count(script.vk_login.VK_FEED_URL) == 9   # 3 раза после каждого из 3 выборов
     assert page.keys == []          # окно закрываем только когда «Русского» в нём нет
     page = _LangPage(75, ru=False)
     _lang(monkeypatch, page)
@@ -2349,3 +2349,172 @@ def test_old_marks_only_on_fields_we_do_not_edit():
     script.mark_old_bad(P(), ["name", "sex"])
     script.mark_old_bad(P(), ["bday"])
     assert got == [["введите имя", "введите фамилию", "пол"], [""]]
+
+
+# --- сбои 22.12.2026: день 30, меню аватарки, пустая форма, город, язык -----------
+
+@pytest.mark.parametrize("bday,order", [("30.10.1993", ["месяц", "год", "день"]),
+                                        ("28.10.1993", ["день", "месяц", "год"])])
+def test_bday_end_of_month_picks_month_first(monkeypatch, bday, order):
+    """Чисел 29–31 нет в списке, пока в анкете короткий месяц: сначала месяц и год."""
+    form = {"first": _El("А"), "last": _El("Б"), "sex": _El("Мужской"), "save": _El(""),
+            "date": [_El("3"), _El("Фев"), _El("1990")]}
+    _personal(monkeypatch, form)
+    picked = []
+    monkeypatch.setattr(script, "choose", lambda page, el, ok, what="": picked.append(what) or "")
+    monkeypatch.setattr(script, "leave_field", lambda p: None)
+    monkeypatch.setattr(script, "settle", lambda p: None)
+    monkeypatch.setattr(script, "form_errors", lambda *a: ("", ""))
+    monkeypatch.setattr(script, "body_lines", lambda p: None)
+    monkeypatch.setattr(script, "mark_old_bad", lambda *a: None)
+    script._personal_try(None, {"steps": ["bday"], "bday": bday}, _res(), ["bday"], 0)
+    assert picked == order
+
+
+def test_personal_form_reloads_once(monkeypatch):
+    opened, forms = [], [None, {"last": 1}, None, None]
+    monkeypatch.setattr(script, "open_personal", lambda p: opened.append(1))
+    monkeypatch.setattr(script, "personal_fields", lambda p: forms.pop(0))
+    monkeypatch.setattr(script, "say", lambda *a: None)
+    assert script.personal_form(None) == {"last": 1} and len(opened) == 2
+    assert script.personal_form(None) is None and len(opened) == 4      # и не бесконечно
+
+
+def test_city_not_saved_is_tried_once_more(monkeypatch):
+    monkeypatch.setattr(script, "say", lambda *a: None)
+    # был другой → после сохранения прежний → второй заход: прежний → сохранился
+    _city(monkeypatch, ["москва"] * 22 + ["киров"])
+    page, res = _CityPage(), _res()
+    script.edit_city(page, {"steps": ["city"], "city": "Киров"}, res)
+    assert res["done"] == ["city"] and not res["failed"] and page.clicked == [1, 1]
+    # не сохраняется вовсе — два захода и причина
+    _city(monkeypatch, ["москва"])
+    page, res = _CityPage(), _res()
+    script.edit_city(page, {"steps": ["city"], "city": "Киров"}, res)
+    assert res["failed"]["city"] == "VK не сохранил город" and page.clicked == [1, 1]
+    # сохранился с опозданием: на втором заходе уже стоит — это наша правка, не «уже было»
+    _city(monkeypatch, ["москва"] * 21 + ["киров"])
+    page, res = _CityPage(), _res()
+    script.edit_city(page, {"steps": ["city"], "city": "Киров"}, res)
+    assert res["done"] == ["city"] and not res["same"] and page.clicked == [1]
+
+
+class _AvaPage:
+    """Страница с аватаркой: на каком нажатии появится меню и что в нём нового."""
+    def __init__(self, opens_at=1, other="", chooser=None):
+        self.opens_at, self.other, self.chooser = opens_at, other, chooser
+        self.clicks, self.enters, self.keyboard = 0, 0, self
+
+    def press(self, k):
+        pass
+
+    def evaluate(self, js, arg=None):
+        return [] if arg is None or self.clicks < self.opens_at else ["Новая история", self.other]
+
+    def locator(self, sel):
+        page = self
+
+        class L:
+            def count(self):
+                return int(bool(page.other) and page.clicks >= page.opens_at)
+
+            def click(self, timeout=0):
+                page.clicks += 1
+                if page.chooser is not None:
+                    page.chooser.append("файл")
+
+            def press(self, key, timeout=0):
+                page.enters += 1
+
+            def inner_text(self, timeout=0):
+                return page.other
+        L.first = property(lambda self: self)
+        return L()
+
+
+def test_photo_menu_waits_clicks_again_and_reloads(monkeypatch):
+    gone = []
+    monkeypatch.setattr(script, "pause", lambda *a: None)
+    monkeypatch.setattr(script, "say", lambda *a: None)
+    monkeypatch.setattr(script, "appear", lambda *a: True)
+    monkeypatch.setattr(script, "goto", lambda p, url: gone.append(url))
+    monkeypatch.setattr(script, "photo_menu_item",
+                        lambda p: "пункт" if not p.other and p.clicks >= p.opens_at else None)
+    page = _AvaPage(opens_at=2)
+    assert script.open_photo_menu(page, "7", []) == ("пункт", "") and page.clicks == 2 and not gone
+    page = _AvaPage(opens_at=9)                      # глухо: третий раз — на свежей странице
+    assert script.open_photo_menu(page, "7", []) == (None, "меню аватарки не открылось")
+    assert page.clicks == 3 and page.enters == 1 and len(gone) == 1
+    item, why = script.open_photo_menu(_AvaPage(other="Загрузить фото"), "7", [])
+    assert item is not None and not why              # страница без фото: пункт назван иначе
+    got = []                                         # меню нет вовсе — сразу выбор файла
+    assert script.open_photo_menu(_AvaPage(opens_at=9, chooser=got), "7", got) == (None, "")
+
+
+def test_photo_item_words():
+    rx = re.compile(script.PHOTO_ITEM_ELSE, re.I)
+    for t in ("Загрузить фото", "Добавить фотографию", "Загрузить новую фотографию",
+              "Обновить фото профиля", "Изменить аватарку"):
+        assert rx.match(t), t
+    for t in ("Удалить фото", "Открыть фото", "Новая история", "Добавить эффекты", "Загрузить видео"):
+        assert not rx.match(t), t
+
+
+def test_lang_menu_is_awaited_and_more_languages_opened(monkeypatch):
+    """Код языка старый, русское меню рисуется позже — ждём его, а не лезем в настройки."""
+    page = _LangPage(3)
+    _lang(monkeypatch, page)
+    answers = ["empty", "empty", True]
+    orig = page.evaluate
+    page.evaluate = lambda js, arg=None: answers.pop(0) if "vke-ui-ru" in js else orig(js, arg)
+    script.ensure_russian(page, {"name": "A"}, {})
+    assert not page.urls and not page.clicks and not answers
+    # «Русский» спрятан за «All languages»
+    page = _LangPage(3, ru=False)
+    _lang(monkeypatch, page)
+    monkeypatch.setattr(script, "say", lambda *a: None)
+    orig2, loc = page.evaluate, page.locator
+
+    def evaluate(js, arg=None):
+        return True if "vke-more-langs" in js else [] if "vke-lang-rows" in js else orig2(js, arg)
+
+    def locator(sel):
+        if sel == "[data-vke-more]":
+            page.ru = True
+        return loc(sel)
+    page.evaluate, page.locator = evaluate, locator
+    script.ensure_russian(page, {"name": "A"}, {})
+    assert page.lang == 0 and "[data-vke-more]" in page.clicks
+
+
+def test_city_saved_but_drawn_late_is_done(monkeypatch):
+    """8.2.2: город сохранился, а поле сначала показало прежнее — ждём, а не «не сохранил»."""
+    _city(monkeypatch, ["москва", "москва", "", "москва", "киров"])
+    page, res = _CityPage(), _res()
+    script.edit_city(page, {"steps": ["city"], "city": "Киров"}, res)
+    assert res["done"] == ["city"] and page.clicked == [1]
+    for t in ("не указан", "выберите город", "не выбрано"):
+        assert bool(script.CITY_EMPTY.match(t)) == (t != "не выбрано"), t
+
+
+def test_lang_account_russian_but_page_follows_cookie(monkeypatch):
+    """7.2.2: «Русский» в аккаунте уже есть, а страницу держит старая кука языка."""
+    page = _LangPage(3, after=3)
+    _lang(monkeypatch, page)
+    monkeypatch.setattr(script, "say", lambda *a: None)
+    jar = [{"name": "remixlang", "value": "3", "domain": ".vk.ru", "path": "/"},
+           {"name": "remixsid", "value": "x", "domain": ".vk.ru", "path": "/"}]
+
+    class Ctx:
+        put = []
+
+        def cookies(self):
+            return jar
+
+        def add_cookies(self, cs):
+            self.put += cs
+            page.lang = 0
+    page.context = Ctx()
+    script.ensure_russian(page, {"name": "A"}, {})
+    assert [(c["name"], c["value"]) for c in Ctx.put] == [("remixlang", "0")]     # и только её
+    assert page.clicks.count("[data-vke-ru]") == 1
