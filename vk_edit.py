@@ -204,25 +204,54 @@ def safe_file_name(name: str) -> str:
 # аккаунту, если все её слова есть в его папке антика: «Дарси (Мисти)» ↔
 # «[Мисти] Дарси 1» (порядок не важен; «… — старые до 15.12» так не подойдёт).
 # Слова через дефис — варианты, хватит одного: «Гоблин (Эльвенто-Демвос)» — это и
-# «[Гоблин] Эльвенто 1», и «[Гоблин] Демвос 4».
+# «[Гоблин] Эльвенто 1», и «[Гоблин] Демвос 4». Хватает и одного имени сотрудника, если
+# чужих слов в папке антика нет: «[Вегас] 1», «Дарси 5 пачка» (см. _by_one_name).
 # Место ищем по имени аккаунта (без номера); одинаковых имён несколько — решает
 # номер. Фото остаются на месте: место переходит к аккаунту-замене вместе с ним.
 
 PHOTOS_SETTING = "vk_photos_dir"
 CITY_SETTING = "vk_edit_cities"    # таблица «кто — город» для «Имя и фото из заявки»
 PHOTO_DEPTH = 3                   # на сколько уровней вниз искать папки сотрудников
+# слова папки антика, которые не говорят, чья она
+FOLDER_NOISE = {"пачка", "папка", "резерв", "запас", "себе", "вк"}
+# под этим именем в антике работали у разных сотрудников («[Вегас] Зевс», «[Декстер] Зевс»):
+# одного его мало, чтобы выбрать папку с фото
+SHARED_NAMES = {"зевс"}
+
+
+def _plain(s) -> str:
+    """Без регистра, ё и э = е: в антике «[Его] Фред», а папка с фото — «Фред (Эго)»."""
+    return str(s or "").lower().replace("ё", "е").replace("э", "е")
 
 
 def words(s) -> set[str]:
-    """Слова названия: буквы, без регистра, ё = е; цифры и знаки не в счёт."""
-    return set(re.findall(r"[a-zа-я]+", str(s or "").lower().replace("ё", "е")))
+    """Слова названия: буквы, без регистра, ё = э = е; цифры и знаки не в счёт."""
+    return set(re.findall(r"[a-zа-я]+", _plain(s)))
 
 
 def word_groups(s) -> list[set[str]]:
     """Слова названия, где соединённые дефисом без пробелов — варианты одного места:
     «Гоблин (Эльвенто-Демвос)» → [{гоблин}, {эльвенто, демвос}]."""
-    text = str(s or "").lower().replace("ё", "е")
-    return [set(g.split("-")) for g in re.findall(r"[a-zа-я]+(?:-[a-zа-я]+)*", text)]
+    return [set(g.split("-")) for g in re.findall(r"[a-zа-я]+(?:-[a-zа-я]+)*", _plain(s))]
+
+
+def folder_names(s) -> list[set[str]]:
+    """Имена, под которыми знают сотрудника: «Дарси (Мисти)» → [{дарси}, {мисти}],
+    «Дарси Личные» → [{дарси, личные}]. С припиской («… — старые до 15.12») имён нет."""
+    m = re.fullmatch(r"([^()]+?)\s*(?:\(([^()]+)\))?\s*", _plain(s))
+    if not m or re.search(r"\d", m.group(1)):
+        return []
+    return [n for n in [words(m.group(1)), *(words(x) for x in (m.group(2) or "").split("-"))] if n]
+
+
+def _by_one_name(person: dict, fw: set[str]) -> bool:
+    """В папке антика одно из имён сотрудника целиком и ни одного чужого слова:
+    «[Вегас] 1» — Вегас (Зевс), а «[Новый] Гоблин 1» и «[Нокс] Эльвенто 1» — ничьи."""
+    core = fw - FOLDER_NOISE
+    known = set().union(*person["names"])
+    return (all(any(_near(k, w) for k in known) for w in core)
+            and any(all(any(_near(k, w) for w in core) for k in n)
+                    for n in person["names"] if not n <= SHARED_NAMES))
 
 
 def lead_number(s) -> int | None:
@@ -248,7 +277,7 @@ def _subdirs(d: Path) -> list[Path]:
 
 
 def photo_people(root: Path) -> list[dict]:
-    """Папки сотрудников: [{dir, words, groups, slots: [{dir, num, words, photo}]}]."""
+    """Папки сотрудников: [{dir, words, groups, names, slots: [{dir, num, words, photo}]}]."""
     out = []
 
     def walk(d: Path, depth: int):
@@ -260,7 +289,7 @@ def photo_people(root: Path) -> list[dict]:
                               "photo": imgs[0]})
         if slots:
             out.append({"dir": d, "words": words(d.name), "groups": word_groups(d.name),
-                        "slots": slots})
+                        "names": folder_names(d.name), "slots": slots})
         if depth < PHOTO_DEPTH:
             for s in _subdirs(d):
                 walk(s, depth + 1)
@@ -274,12 +303,15 @@ def match_photo(people: list[dict], name: str, folder: str) -> dict:
         return {"why": "у аккаунта не указана папка в антике"}
     fw = words(folder)
     # сначала все слова точно; потом варианты через дефис; потом они же с опечаткой в
-    # одну букву («Эльвиенто»/«Эльвенто»). Нашлось на шаге — дальше не смягчаем
+    # одну букву («Эльвиенто»/«Эльвенто»); потом одно имя. Нашлось на шаге — дальше не смягчаем
     fit = [p for p in people if p["words"] <= fw] \
         or [p for p in people if all(g & fw for g in p["groups"])] \
-        or [p for p in people if all(any(_near(k, w) for k in g for w in fw) for g in p["groups"])]
+        or [p for p in people if all(any(_near(k, w) for k in g for w in fw) for g in p["groups"])] \
+        or [p for p in people if _by_one_name(p, fw)]
     if not fit:
         return {"why": f"нет папки фото для «{folder}»"}
+    if "личные" in fw:                  # «[Мисти] Дарси Личные» — это личные, а не «Дарси (Мисти)»
+        fit = [p for p in fit if "личные" in p["words"]] or fit
     best = max(len(p["groups"]) for p in fit)
     fit = [p for p in fit if len(p["groups"]) == best]
     if len(fit) > 1:                    # «Гоблин (Эльвенто-Демвос)» точнее, чем «… (Эльвенто)»
