@@ -1343,3 +1343,20 @@ def test_profile_in_its_folder_is_not_reported(conn):
     _run_create(conn, lambda cfg: "PID",
                 get_profile=lambda pid: {"cloud_id": "CID", "cloud_group": "GroupX"})
     assert not any("не в папке" in str(e.get("detail")) for e in db.account_log(conn, "vk-1", 20))
+
+
+def test_name_from_antik_resumes_stopped_replacement(conn, monkeypatch):
+    """Валерия переименовали в Романа: замена стоит, после «имя из антика» идёт сама."""
+    import antik_names
+    old, new = "5.1.1 Валерий Антонович", "5.1.1 Роман Антонович"
+    _row(conn, old, cid="C1")
+    a = Antik(monkeypatch, {"id": "P", "cloud_id": "C1", "name": new})
+    a.run(conn)
+    assert db.get_account(conn, old)["status"] == "profile_conflict" and not a.deleted
+    profiles = [{"id": "P", "cloud_id": "C1", "name": new}]
+    plan = antik_names.plan(conn, profiles)["rename"]
+    assert plan == [{"name": old, "new": new, "resumes": True}]
+    antik_names.take(conn, profiles, [(old, new)])
+    a.run(conn)
+    assert a.deleted == ["P"] and [c["name"] for c in a.created] == [new]
+    assert db.get_account(conn, new)["status"] == "replaced" and not db.get_account(conn, old)

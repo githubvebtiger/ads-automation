@@ -32,6 +32,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
+import antik_names
 import bot
 import db
 import redact
@@ -58,6 +59,8 @@ INSTRUCTIONS = (
     "закрытый профиль) меняет vk_profile_edit, итог и место в очереди — vk_profile_edit_status; "
     "свою ещё не начатую правку заменить новой — vk_profile_edit с replace_queued: true. "
     "Профиль остался без папки — move_to_folder (не пересоздавай ради этого), папки — folders. "
+    "Имя в антике другое, чем в панели (замена встала с «проверьте профиль в антике»), — "
+    "take_antik_names: сначала без take покажи человеку пары, после его согласия — take: true. "
     "Живы ли аккаунты: запустить проверку — vk_check_start (сначала only_show, чтобы увидеть, "
     "сколько их), ход — vk_check_status, остановить свою — vk_check_stop; идёт долго, в фоне: "
     "не жди её в одном ответе, а скажи человеку, сколько осталось. "
@@ -746,6 +749,38 @@ def t_move_to_folder(agent, args):
                             "Через минуту повтори тот же вызов: уже перенесённые будут в already_there"}
 
 
+def t_take_antik_names(agent, args):
+    names, folder, take = _names(args), _norm(args.get("folder")), args.get("take") is True
+    if take and not names:
+        return {"error": "чтобы поменять, назови аккаунты в names: сначала вызови без take, "
+                         "покажи человеку пары и передай те, на которые он согласился"}
+    if names and (bad := _too_many(len(names))):
+        return bad
+    try:
+        profiles = undetectable.list_profiles()                 # сеть — до транзакции
+    except Exception as exc:
+        return {"error": f"антик не ответил: {_why(str(exc))[:200]}"}
+    if not profiles:
+        return {"error": "антик вернул пустой список профилей — повтори позже"}
+    with db.connect() as conn:
+        p = antik_names.plan(conn, profiles, names or None)
+        if folder:
+            at = {a["name"]: a.get("folder") for a in db.list_accounts(conn)}
+            for k in ("rename", "skipped"):
+                p[k] = [x for x in p[k] if _folder_hit(at.get(x["name"]), folder)]
+        if not take:
+            return {"will_rename": p["rename"][:MAX_LIST], "will_rename_total": len(p["rename"]),
+                    "cannot": p["skipped"][:MAX_LIST], "cannot_total": len(p["skipped"]),
+                    "already_same": p["same"] if names else len(p["same"]),
+                    "note": "ничего не поменяно. resumes: true — после смены имени остановленная "
+                            "замена продолжится сама: старый профиль удалится, создастся новый"}
+        r = antik_names.take(conn, profiles, [(x["name"], x["new"]) for x in p["rename"]],
+                             by=agent["name"])
+        for x in r["renamed"]:
+            db.log_event(conn, x["new"], "agent", f"{agent['name']}: взял имя из антика")
+    return {"renamed": r["renamed"], "cannot": p["skipped"] + r["skipped"], "already_same": p["same"]}
+
+
 def t_set_vk_id(agent, args):
     items = _items(args)
     if (bad := _too_many(len(items))):
@@ -1218,6 +1253,17 @@ TOOLS = {
                            "folder": {"type": "string", "description": "куда; пусто — папка из панели"},
                            "from_folder": {"type": "string", "description": "откуда, если профиль уже в папке"}},
                         "required": ["names"]}),
+    "take_antik_names": (t_take_antik_names, True,
+                         "Взять имя из антика: профиль там переименовали, а в панели осталось старое имя. "
+                         "Без take — только показать пары «было → станет» (names не обязательны: тогда по "
+                         "всем аккаунтам или по folder). take: true — поменять у названных в names; "
+                         "данные, прокси, заявка и история сохраняются, остановленная замена продолжается "
+                         "сама. Номер (5.1.1) должен совпадать. Меняй только то, что человек подтвердил.",
+                         {"type": "object", "properties": {
+                             "names": {"type": "array", "items": {"type": "string"}, "maxItems": MAX_ITEMS,
+                                       "description": "имена как сейчас в панели"},
+                             "folder": {"type": "string", "description": "папка, например «Демвос 1»"},
+                             "take": {"type": "boolean", "description": "true — поменять"}}}),
     "set_vk_id": (t_set_vk_id, True, "Вписать ID страницы VK аккаунтам.",
                   _items_schema({"vk_id": {"type": "string"}}, ["vk_id"], "аккаунты и их ID VK")),
     "vk_check_results": (t_vk_check_results, False,

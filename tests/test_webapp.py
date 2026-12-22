@@ -3237,3 +3237,26 @@ def test_accounts_fill_flag_only_for_admin_and_current_request(client):
     assert get(888) == {"none": "wait", "done": "ok", "part": "wait", "stale": "wait",
                         "queue": "run", "before": "", "wait": ""}
     assert set(get(777).values()) == {None}
+
+
+# --- «Имя из антика» --------------------------------------------------------------
+
+def test_antik_names_show_then_take(client, monkeypatch):
+    old, new = "5.1.1 Валерий Антонович", "5.1.1 Роман Антонович"
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        db.set_role(c, "778", "user")
+        db.upsert_account(c, {"name": old, "vk_login": "+1", "vk_password": "p", "proxy": "",
+                              "action": "", "sheet": "s"})
+        c.execute("UPDATE accounts SET profile_id='P', status='logged_in'")
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: [{"id": "P", "name": new}])
+    post = lambda body, uid=777: client.post("/api/antik/names", headers=_hdr({"id": uid}), json=body)
+    want = [{"name": old, "new": new, "resumes": False}]
+    assert _sync(client).json()["names"] == {"rename": want, "skipped": []}
+    assert post({"names": [old]}).json()["rename"] == want
+    assert post({"take": [{"name": old, "new": new}]}, 778).status_code == 403
+    assert post({"take": [{"name": old, "new": new}]}).json()["renamed"] == want
+    with db.connect() as c:
+        assert db.get_account(c, new) and not db.get_account(c, old)
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: [])
+    assert post({"names": [new]}).status_code == 503

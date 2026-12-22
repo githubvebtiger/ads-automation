@@ -32,6 +32,7 @@ from pydantic import BaseModel
 
 from pathlib import Path
 
+import antik_names
 import bot
 import worker
 import db
@@ -1217,9 +1218,37 @@ def api_antik_sync(body: AntikSyncBody | None = None,
                 "orphans": sorted(marked),                 # логин не держат (отмечены)
                 "pending": info.get("pending") or [],      # профиля нет, ждут подтверждения
                 "freed": sorted(new),                      # отмечены этим вызовом
+                "names": {k: (info.get("names") or {}).get(k) or []      # имя в антике другое
+                          for k in ("rename", "skipped")},
                 "antik_at": db._now()}
     finally:
         _antik_sync_lock.release()
+
+
+class AntikNamePair(BaseModel):
+    name: str
+    new: str
+
+
+class AntikNamesBody(BaseModel):
+    names: list[str] = []            # показать, что поменяется у этих аккаунтов
+    take: list[AntikNamePair] = []   # поменять: пары, которые человек увидел
+
+
+@app.post("/api/antik/names")
+def api_antik_names(body: AntikNamesBody, u: dict = Depends(require("admin", "issuer"))):
+    """«Взять имя из антика» (antik_names): сначала показ, потом те же пары — на запись."""
+    try:
+        profiles = undetectable.list_profiles()               # сеть — до транзакции
+    except Exception:
+        profiles = []
+    if not profiles:
+        raise HTTPException(status_code=503, detail="Антик не ответил — попробуйте через минуту.")
+    with db.connect() as conn:
+        if body.take:
+            return antik_names.take(conn, profiles, [(x.name, x.new) for x in body.take],
+                                    by=u.get("name") or u.get("username") or "")
+        return antik_names.plan(conn, profiles, body.names)
 
 
 @app.get("/api/account_log")

@@ -237,6 +237,9 @@ a.fo:hover{color:var(--ink)}
 /* «Аккаунты» и плашка действий над отмеченным */
 .tr.a{grid-template-columns:18px minmax(0,2fr) minmax(0,1.4fr) minmax(0,1fr) 92px 96px}
 .tr.a.row>.td{padding-top:4px}.tr.a.row>input[type=checkbox]{margin-top:6px}
+.nmlist{max-height:240px;overflow-y:auto;margin:8px 0;padding:8px 0;border-top:1px solid var(--line2);border-bottom:1px solid var(--line2)}
+.nmlist>div{padding:4px 0;overflow-wrap:anywhere}
+.nmlist small{display:block;font-size:13px;color:var(--muted)}
 .bulk{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);display:flex;align-items:center;gap:4px;height:44px;padding:0 6px 0 14px;background:var(--pri);color:var(--pri-ink);border-radius:12px;box-shadow:var(--pop-sh);font-weight:500;white-space:nowrap;max-width:calc(100% - 24px);overflow-x:auto;z-index:3}
 .bulk>span{padding-right:12px;margin-right:4px;border-right:1px solid color-mix(in srgb,var(--pri-ink) 22%,transparent)}
 .bulk button{height:32px;padding:0 11px;border:0;border-radius:8px;background:none;font:500 14px/20px var(--font);color:var(--pri-ink);display:inline-flex;align-items:center;gap:6px;flex:none;cursor:pointer}
@@ -1706,7 +1709,11 @@ async function antikSync(btn){
       if(!r2.ok){ await fail(r2); return; }
       freed=r2.freed||[]; pend=r2.pending||[]; r=r2;
     }
+    const nm=r.names||{}, named=(nm.rename||[]).length?await askAntikNames(nm):[];
+    if(named===null) return;
     const m="Профилей в антике: <b>"+r.profiles+"</b>.<br><br>"+
+      (named.length?"Имя взято из антика у <b>"+named.length+"</b>.<br><br>":"")+
+      ((nm.skipped||[]).length&&!(nm.rename||[]).length?namesSkipped(nm.skipped)+"<br><br>":"")+
       (moved.length?"Папка обновлена у <b>"+moved.length+"</b>:<br>"+cut(moved,x=>esc(x.name)+" → "+esc(x.new)):"Папки без изменений.")+"<br><br>"+
       (freed.length?"Логины освобождены у <b>"+freed.length+"</b>:<br>"+cut(freed,esc)+"<br>Теперь их можно выдать заново."
         :(pend.length?"Без профиля в антике: <b>"+pend.length+"</b> — логины не освобождены.":"Новых аккаунтов без профиля нет."));
@@ -1715,6 +1722,39 @@ async function antikSync(btn){
     if(!document.querySelector(".over")) repaint();      // открыто окно — дорисует опрос
   }catch(e){ toast(e.message,5000); }
   finally{ ANTIK_BUSY=false; }
+}
+// «Имя из антика»: профиль переименовали в антике — то же имя ставим записи в панели.
+// Сначала показываем все пары: по ним видно, что профиль не отдали другому человеку.
+const nameTail=(old,cur)=>{ const c=old.split(" ")[0]; return c&&cur.startsWith(c+" ")?cur.slice(c.length+1):cur; };
+const namesSkipped=a=>"Имя не поменять у <b>"+a.length+"</b>:"+
+  '<div class="nmlist">'+a.map(x=>"<div>"+esc(x.name)+(x.new?" → "+esc(nameTail(x.name,x.new)):"")+"<small>"+esc(x.why)+"</small></div>").join("")+"</div>";
+// → что переименовано; [] — человек отказался; null — не вышло, об этом уже сказано
+async function askAntikNames(p){
+  const rows=p.rename||[], go=rows.filter(x=>x.resumes).length, sk=p.skipped||[];
+  if(!await confirmModal({icon:"edit",title:"Взять имена из антика?",okText:"Взять имена: "+rows.length,cancelText:"Не менять",
+      message:"В антике эти профили называются иначе. Имя в панели станет таким же; данные, прокси, заявка и история останутся."+
+        '<div class="nmlist">'+rows.map(x=>"<div>"+esc(x.name)+" → <b>"+esc(nameTail(x.name,x.new))+"</b></div>").join("")+"</div>"+
+        (go?"Остановленные замены ("+go+") продолжатся сами: старый профиль удалится, создастся новый.":"")+
+        (sk.length?(go?"<br><br>":"")+namesSkipped(sk):"")})) return [];
+  try{
+    const r=await api("/api/antik/names",{method:"POST",body:JSON.stringify({take:rows.map(x=>({name:x.name,new:x.new}))})});
+    ASEL.clear();
+    if(r.skipped.length) await confirmModal({noCancel:true,icon:"⚠",title:"Поменялись не все имена",okText:"Понятно",message:"Готово: <b>"+r.renamed.length+"</b>.<br><br>"+namesSkipped(r.skipped)});
+    return r.renamed;
+  }catch(e){ toast(e.message,6000); return null; }
+}
+async function takeAntikNames(names){
+  toast("Смотрю имена в антике…",120000);
+  try{
+    const p=await api("/api/antik/names",{method:"POST",body:JSON.stringify({names})});
+    document.getElementById("toast").classList.remove("show");
+    if(!p.rename.length){
+      if(!p.skipped.length) return toast("Имена и так совпадают с антиком");
+      await confirmModal({noCancel:true,icon:"⚠",title:"Менять нечего",okText:"Понятно",message:namesSkipped(p.skipped)}); return; }
+    const done=await askAntikNames(p); if(!done) return;
+    if(done.length) toast("Имя взято из антика: "+done.length);
+    refresh();
+  }catch(e){ toast(e.message,6000); }
 }
 function cssq(s){ return String(s).replace(/["\\]/g,"\\$&"); }
 async function doRetry(name){ try{ const r=await api("/api/retry",{method:"POST",body:JSON.stringify({names:[name]})}); toast(r.retried.length?"Повтор запущен":((r.no_profile||[]).length?"Нет профиля — впишите прокси и нажмите «Заменить»":"Нечего повторять")); refresh(); }catch(e){ toast(e.message); } }
@@ -3244,7 +3284,7 @@ const LEGEND=[
   ["vk_blocked","VK заблокировал страницу («взломана») — бот не войдёт, нужна разморозка вручную или замена"],
   ["no_account","аккаунт не найден — VK не знает логин (проверьте креды)"],
   ["no_profile","нет профиля в антике — впишите прокси и нажмите «Заменить» (профиль создастся)"],
-  ["profile_conflict","проверьте профиль в антике — непонятно, какой профиль удалить при замене (причина в логе аккаунта). Поправьте в антике, и замена продолжится сама"],
+  ["profile_conflict","проверьте профиль в антике — непонятно, какой профиль удалить при замене (причина в логе аккаунта). Поправьте в антике, и замена продолжится сама. Если верное имя — в антике: отметьте аккаунт → «Ещё» → «Имя из антика»"],
   ["wrong_password","неверный пароль — VK не принял пароль (проверьте креды)"],
   ["bad_proxy","прокси не работает — нужно заменить прокси"],
   ["captcha","капча — нужен ручной вход"],
@@ -3405,7 +3445,8 @@ function drawAcc(){
       if((r.profile_failed||[]).length) proxySaved({profile_failed:r.profile_failed, antik_down:r.antik_down}); }catch(e){ toast(e.message); } };
   on("#aMore",b=>openMenu(b, [
     {label:"Папка по пачке", icon:"folder", title:"Подобрать папку по пачке — где лежат аккаунты с той же средней цифрой", onClick:folderPack},
-    {label:"Прокси из пачки", icon:"globe", title:"Взять прокси у соседа по папке (та же вторая цифра)", onClick:proxyPack} ]));
+    {label:"Прокси из пачки", icon:"globe", title:"Взять прокси у соседа по папке (та же вторая цифра)", onClick:proxyPack},
+    {label:"Имя из антика", icon:"edit", title:"Профиль переименовали в антике — поставить то же имя в панели", onClick:()=>takeAntikNames([...ASEL])} ]));
 }
 async function bulkAcc(path,key,msg){ const names=[...ASEL];
   try{ const r=await api(path,{method:"POST",body:JSON.stringify({names})}), k=(r[key]||[]).length, n=names.length;

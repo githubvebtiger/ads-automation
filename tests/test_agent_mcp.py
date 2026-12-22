@@ -99,7 +99,7 @@ def test_handshake_and_tool_list(client):
     assert note.status_code == 202
     names = {t["name"] for t in _rpc(client, key, "tools/list").json()["result"]["tools"]}
     assert names == {"vk_profile_edit", "vk_profile_edit_status", "employees", "create_request", "waiting_requests", "problems", "account_info", "fulfill_requests",
-                     "replace_credentials", "set_proxy", "set_vk_id", "retry_login",
+                     "replace_credentials", "set_proxy", "set_vk_id", "take_antik_names", "retry_login",
                      "folders", "move_to_folder",
                      "vk_check_results", "find_accounts", "recent_events", "summary",
                      "vk_check_start", "vk_check_status", "vk_check_stop",
@@ -732,3 +732,27 @@ def test_agent_sees_progress_and_stops_only_its_own(client, checker):
     finally:
         lock.release()
     assert "не идёт" in _tool(client, key, "vk_check_stop", {})["error"]
+
+
+def test_take_antik_names(client, monkeypatch):
+    import undetectable
+    key, old, new = _key(client), "5.1.1 Валерий Антонович", "5.1.1 Роман Антонович"
+    with db.connect() as c:
+        for i, (n, f) in enumerate([(old, "[Гоблин] Демвос 1"), ("6.1.1  Олег", "[Нокс] Альва 1")]):
+            db.upsert_account(c, {"name": n, "vk_login": f"+{i}", "vk_password": "p", "proxy": "",
+                                  "action": "", "sheet": "s"})
+            c.execute("UPDATE accounts SET profile_id=?, folder=?, status='logged_in' WHERE name=?",
+                      (f"P{i}", f, n))
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: [
+        _p("P0", new, "[Гоблин] Демвос 1"), _p("P1", "6.1.1 Олег", "[Нокс] Альва 1")])
+    r = _tool(client, key, "take_antik_names", {})
+    assert r["will_rename_total"] == 2
+    r = _tool(client, key, "take_antik_names", {"folder": "Демвос 1"})
+    assert [x["new"] for x in r["will_rename"]] == [new]
+    assert "error" in _tool(client, key, "take_antik_names", {"take": True})      # всё разом — нельзя
+    with db.connect() as c:
+        assert db.get_account(c, old)
+    r = _tool(client, key, "take_antik_names", {"names": [old, "6.1.1 Олег", "нет"], "take": True})
+    assert {x["new"] for x in r["renamed"]} == {new, "6.1.1 Олег"} and len(r["cannot"]) == 1
+    with db.connect() as c:
+        assert db.get_account(c, new) and any(e["kind"] == "agent" for e in db.account_log(c, new))

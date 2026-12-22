@@ -932,6 +932,22 @@ def pw_print(name: str, password: str) -> str:
     return hashlib.sha256(((name or "").strip() + "\n" + password).encode("utf-8")).hexdigest()[:24]
 
 
+def rename_account(conn, old: str, new: str, now: str | None = None) -> None:
+    """Меняет имя аккаунта вместе с его историей: журнал, замены, правки VK. Можно ли —
+    решает вызывающий (antik_names): имя свободно, по аккаунту ничего не идёт."""
+    a = get_account(conn, old)
+    if not a:
+        raise ValueError(f"аккаунта «{old}» нет")
+    conn.execute("UPDATE accounts SET name=?, updated_at=? WHERE name=?", (new, now or _now(), old))
+    # в отпечаток входит имя: пароль в строке ещё прежний — считаем заново, чтобы сайт
+    # и дальше узнавал его; уже другой — отпечаток с ним и так не совпадёт
+    if a.get("old_pw_hash") and a["old_pw_hash"] == pw_print(old, a.get("vk_password")):
+        conn.execute("UPDATE accounts SET old_pw_hash=? WHERE name=?",
+                     (pw_print(new, a.get("vk_password")), new))
+    for table in ("replacements", "account_log", "vk_edits"):
+        conn.execute(f"UPDATE {table} SET name=? WHERE name=?", (new, old))
+
+
 def request_replacement(conn, name: str, requested_by: str | None = None,
                         requested_chat: str | None = None, now: str | None = None,
                         reason: str | None = None, ticket: str | None = None,

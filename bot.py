@@ -106,6 +106,7 @@ async def _safe_reply(message, text, **kwargs):
             return await message.reply_text(text, **kwargs)
         raise
 
+import antik_names
 import db
 import login_schedule
 import manual_hold
@@ -2119,6 +2120,10 @@ def _orphan_scan(info: dict | None = None, only=None, notify=None):
         if moved:
             log.info("сверка папок: обновлено в панели %d", len(moved))
         info["moved"] = moved
+        try:                              # профиль переименовали в антике — предложим человеку
+            info["names"] = antik_names.plan(conn, profiles)
+        except Exception:
+            log.exception("сверка имён: ошибка — пропускаю")
     return marked, new
 
 
