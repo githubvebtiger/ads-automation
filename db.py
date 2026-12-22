@@ -2066,6 +2066,13 @@ def vk_edit_next(conn) -> dict | None:
     return _vk_edit_view(row) if row else None
 
 
+def vk_edit_queue(conn) -> list[dict]:
+    """Вся очередь по порядку: {id, name, proxy} — прокси аккаунта сейчас."""
+    return [dict(r) for r in conn.execute(
+        "SELECT e.id AS id, e.name AS name, COALESCE(a.proxy,'') AS proxy FROM vk_edits e "
+        "LEFT JOIN accounts a ON a.name=e.name WHERE e.status='queued' ORDER BY e.id")]
+
+
 def vk_edit_get(conn, edit_id: int) -> dict | None:
     row = conn.execute("SELECT * FROM vk_edits WHERE id=?", (int(edit_id),)).fetchone()
     return _vk_edit_view(row) if row else None

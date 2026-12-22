@@ -652,13 +652,7 @@ def _valid_proxy(proxy: str) -> bool:
     return True
 
 
-def _proxy_key(proxy) -> str:
-    """ip:порт прокси без логина/пароля — по нему узнаём один и тот же прокси."""
-    p = (proxy or "").strip().split("://")[-1]
-    if "@" in p:
-        a, b = p.rsplit("@", 1)
-        p = b if re.match(r"^[\w.-]+:\d+$", b) else a
-    return ":".join(p.split(":")[:2]).lower()
+_proxy_key = vk_edit.proxy_key           # ip:порт — по нему узнаём один и тот же прокси
 
 
 def _request_proxies(raw: str):
@@ -3390,7 +3384,7 @@ def api_tg_job_cancel(job_id: int, u: dict = Depends(require("admin", "issuer"))
 
 # --- Правка профилей VK -----------------------------------------------------------
 # Имя, пол, дата рождения, город, фото. Только админ. Сайт ставит очередь, исполняет
-# vk_edit.runner — по одному аккаунту, с паузами (см. vk_edit).
+# vk_edit.runner — по одному аккаунту (или по два, см. vk_edit.parallel), с паузами.
 
 VK_EDIT_MAX = 300
 VK_EDIT_BYTES = 200 * 1024 * 1024

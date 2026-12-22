@@ -11,28 +11,65 @@ ops/, а уважает её бот. У брони ЕСТЬ СРОК — заб�
 """
 
 import json
+import os
+import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from tg_lock import ProcessLock
+
 FILE = Path(__file__).parent / "logs" / "manual_hold.json"
 DEFAULT_MINUTES = 60
+LOCK_WAIT = 5.0          # запись — доли секунды; дольше занято — пишем без замка, как раньше
 
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _read() -> dict:
+@contextmanager
+def _locked():
+    """Прочитать-изменить-записать — по очереди между процессами: два скрипта, бронируя
+    разом, стирали бы бронь друг друга, и метёлка закрыла бы профиль посреди правки."""
+    lock, until = ProcessLock(FILE.with_suffix(".lock")), time.monotonic() + LOCK_WAIT
     try:
-        data = json.loads(FILE.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
+        while not lock.acquire() and time.monotonic() < until:
+            time.sleep(0.05)
+    except OSError:
+        pass
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+def _read() -> dict:
+    for _ in range(20):
+        try:
+            data = json.loads(FILE.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except PermissionError:          # файл как раз подменяют (Windows) — ещё раз
+            time.sleep(0.02)
+        except (OSError, ValueError):
+            return {}
+    return {}
 
 
 def _write(data: dict) -> None:
+    """Подменой, а не поверх: читающий рядом не увидит полупустой файл."""
     FILE.parent.mkdir(parents=True, exist_ok=True)
-    FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    text = json.dumps(data, ensure_ascii=False, indent=2)
+    tmp = FILE.with_name(f"{FILE.name}.{os.getpid()}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    for _ in range(50):
+        try:
+            os.replace(tmp, FILE)
+            return
+        except PermissionError:          # файл сейчас читают
+            time.sleep(0.02)
+    FILE.write_text(text, encoding="utf-8")
+    tmp.unlink(missing_ok=True)
 
 
 def _alive(data: dict, now: datetime | None = None) -> dict:
@@ -55,11 +92,12 @@ def hold(names, minutes: int = DEFAULT_MINUTES, now: datetime | None = None) -> 
     """Бронирует имена на `minutes` минут. Возвращает время окончания (ISO)."""
     now = now or _now()
     until = (now + timedelta(minutes=max(1, minutes))).isoformat(timespec="seconds")
-    data = _alive(_read(), now)
-    for n in ([names] if isinstance(names, str) else names):
-        if n:
-            data[str(n)] = until
-    _write(data)
+    with _locked():
+        data = _alive(_read(), now)
+        for n in ([names] if isinstance(names, str) else names):
+            if n:
+                data[str(n)] = until
+        _write(data)
     return until
 
 
@@ -70,10 +108,8 @@ def held(now: datetime | None = None) -> set:
 
 def release(names=None) -> None:
     """Снимает бронь: с указанных имён либо со всех."""
-    if names is None:
-        _write({})
-        return
-    data = _read()
-    for n in ([names] if isinstance(names, str) else names):
-        data.pop(str(n), None)
-    _write(data)
+    with _locked():
+        data = {} if names is None else _read()
+        for n in ([names] if isinstance(names, str) else names or ()):
+            data.pop(str(n), None)
+        _write(data)

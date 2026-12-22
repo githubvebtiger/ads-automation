@@ -1,14 +1,16 @@
 """Правка профилей VK: имя и фамилия, пол, дата рождения, город, фото.
 
 Панель (только админ) ставит в очередь строки «аккаунт — что поменять»
-(db.vk_edits), исполнитель в веб-приложении проходит их строго по одному:
-запускает ops/vk_edit.py, тот открывает профиль в антике, убеждается, что вход
+(db.vk_edits), исполнитель в веб-приложении проходит их по одному (или по два,
+если так включено — см. parallel): запускает ops/vk_edit.py, тот открывает профиль в антике, убеждается, что вход
 есть и это та самая страница (ID из панели), меняет поля и закрывает профиль.
 
 Правила:
 
 * **По одному аккаунту и с паузой** между теми, кого действительно правили: пачка
-  правок подряд с одного сервера — повод для VK присмотреться.
+  правок подряд с одного сервера — повод для VK присмотреться. Два сразу включает
+  `python vk_edit.py 2` (обратно — `1`), без перезапуска сайта; аккаунты с одним
+  прокси вместе не идут никогда.
 * **Ничего не трогаем, если не уверены**: аккаунт занят входом/заменой, разлогинен,
   в профиле другой ID — пропуск с причиной, админ видит её в строке аккаунта.
 * **Капча или «слишком часто»** останавливают остаток отправки: дальше будет то же.
@@ -48,6 +50,11 @@ PAUSE = (float(os.environ.get("VK_EDIT_PAUSE_MIN", "5")),
 # фото, закрытие с проверкой. Обычно 2–4 минуты; убитый раньше оставил бы окно.
 TIMEOUT = float(os.environ.get("VK_EDIT_TIMEOUT", "900"))
 POLL = 5.0
+# Сколько профилей править сразу: настройка в базе, меняется на ходу. Больше двух не
+# даём: рядом бот со своими входами, антик и сервер не вытянут.
+PARALLEL_SETTING = "vk_edit_parallel"
+PARALLEL_MAX = 2
+START_GAP = 15.0                  # второй профиль открываем не одновременно с первым
 # скрипту — своё время на правки (меньше TIMEOUT): вышло — он сам закрывает профиль,
 # а не ждёт, пока сайт убьёт его вместе с открытым окном
 BUDGET = max(60.0, TIMEOUT - 240)
@@ -62,6 +69,24 @@ PHOTO_EXT = (".jpg", ".jpeg", ".png")
 PHOTO_MAX = 10 * 1024 * 1024
 PHOTOS_MAX = 200
 MIN_AGE = 14                      # младше VK страницу не даёт
+
+
+def parallel(conn) -> int:
+    """Сколько профилей править сразу (1 или 2). Не задано или непонятно — один."""
+    try:
+        n = int(db.get_setting(conn, PARALLEL_SETTING, "1") or 1)
+    except ValueError:
+        n = 1
+    return max(1, min(n, PARALLEL_MAX))
+
+
+def proxy_key(proxy) -> str:
+    """ip:порт прокси без логина/пароля — по нему узнаём один и тот же прокси."""
+    p = (proxy or "").strip().split("://")[-1]
+    if "@" in p:
+        a, b = p.rsplit("@", 1)
+        p = b if re.match(r"^[\w.-]+:\d+$", b) else a
+    return ":".join(p.split(":")[:2]).lower()
 
 
 def files_root() -> Path:
@@ -428,17 +453,19 @@ def _answer_status(data: dict) -> str:
     return st if st in ("ok", "partial", "failed", "skipped") else "failed"
 
 
-def run_lock_path() -> Path:
-    """Замок, который держит скрипт правки всё время работы (ops/vk_edit.py)."""
-    return Path(db.DB_PATH).parent / "vk-edit-run.lock"
+def run_lock_path(slot: int = 0) -> Path:
+    """Замок, который держит скрипт правки всё время работы (ops/vk_edit.py) — у каждого
+    из одновременных свой."""
+    return Path(db.DB_PATH).parent / (f"vk-edit-run-{slot}.lock" if slot else "vk-edit-run.lock")
 
 
 def script_running() -> bool:
     """Жив ли скрипт правки — например, оставшийся от прежнего процесса сайта."""
-    lock = ProcessLock(run_lock_path())
-    if not lock.acquire():
-        return True
-    lock.release()
+    for slot in range(PARALLEL_MAX):
+        lock = ProcessLock(run_lock_path(slot))
+        if not lock.acquire():
+            return True
+        lock.release()
     return False
 
 
@@ -460,33 +487,40 @@ def sweep() -> None:
 
 
 class Runner:
-    """Исполнитель очереди правок. Один на процесс; запускается при старте сайта."""
+    """Исполнитель очереди правок. Один на процесс; запускается при старте сайта.
+    Потоков PARALLEL_MAX, у каждого своё место (slot); работают первые parallel()."""
 
     def __init__(self, run=subprocess.run, pause=None):
         self._run = run
         self._pause = pause or (lambda: random.uniform(*PAUSE))
         self._wake = threading.Event()
         self._stop = threading.Event()
-        self._thread: threading.Thread | None = None
+        self._threads: list[threading.Thread] = []
         self._plock: ProcessLock | None = None
         self._antik_fails = 0
         self._ready = False          # прежний исполнитель разобран
-        self._last_edit = None       # когда закончили правку, в которой трогали VK
-        self._gap = None             # пауза после неё (выбирается один раз)
+        self._lock = threading.RLock()   # всё, что ниже, — общее для потоков
+        self._rest: dict[int, list] = {}     # место → [когда закончили правку, где трогали
+        #                                      VK; пауза после неё (выбирается один раз)]
+        self._active: dict[int, dict] = {}   # место → аккаунт, который сейчас правят
+        self._last_start = None      # когда открывали последний профиль
 
     def start(self) -> None:
-        if self._thread and self._thread.is_alive():
+        if any(t.is_alive() for t in self._threads):
             return
         self._stop.clear()
-        self._thread = threading.Thread(target=self._loop, name="vk-edit", daemon=True)
-        self._thread.start()
+        self._threads = [threading.Thread(target=self._loop, args=(slot,), daemon=True,
+                                          name=f"vk-edit-{slot}") for slot in range(PARALLEL_MAX)]
+        for t in self._threads:
+            t.start()
 
     def stop(self, timeout: float = 5.0) -> None:
         self._stop.set()
         self._wake.set()
-        if self._thread:
-            self._thread.join(timeout)
-        if self._plock and not (self._thread and self._thread.is_alive()):
+        until = time.monotonic() + timeout
+        for t in self._threads:
+            t.join(max(0.0, until - time.monotonic()))
+        if self._plock and not any(t.is_alive() for t in self._threads):
             self._plock.release()
             self._plock = None
 
@@ -496,6 +530,10 @@ class Runner:
     def _own(self) -> bool:
         """Очередь исполняет один процесс на базу. Заняли место — сначала разбираем,
         что оставил прежний исполнитель."""
+        with self._lock:
+            return self._own_locked()
+
+    def _own_locked(self) -> bool:
         if not self._plock:
             plock = ProcessLock(Path(db.DB_PATH).parent / "vk-edit.lock")
             if not plock.acquire():
@@ -508,7 +546,7 @@ class Runner:
         with db.connect() as conn:
             if db.vk_edit_recover(conn):
                 # оборванная правка могла трогать VK — пауза и перед следующей
-                self._last_edit, self._gap = time.monotonic(), None
+                self._rest = {s: [time.monotonic(), None] for s in range(PARALLEL_MAX)}
         self._ready = True
         try:
             sweep()
@@ -516,10 +554,10 @@ class Runner:
             pass
         return True
 
-    def _loop(self) -> None:
+    def _loop(self, slot: int = 0) -> None:
         while not self._stop.is_set():
             try:
-                worked = self._own() and self.run_next()
+                worked = self._own() and self.run_next(slot)
             except Exception as exc:     # поток не должен умереть из-за одной правки
                 print(f"[vk-edit] сбой исполнителя: {type(exc).__name__}: {exc}",
                       file=sys.stderr, flush=True)
@@ -538,39 +576,70 @@ class Runner:
             left -= step
         return not self._stop.is_set()
 
-    def run_next(self) -> bool:
-        """Одна строка очереди. False — очередь пуста."""
-        with db.connect() as conn:
-            row = db.vk_edit_next(conn)
+    def _pick(self, conn, slot: int) -> dict | None:
+        """Следующая строка для этого места. Рядом с идущей правкой — первая, у которой
+        другой прокси: иначе VK увидел бы два аккаунта с одного адреса разом."""
+        if slot >= parallel(conn):
+            return None
+        others = [a for s, a in self._active.items() if s != slot]
+        if not others:
+            return db.vk_edit_next(conn)
+        names = {a["name"] for a in others}
+        proxies = {a["proxy"] for a in others if a["proxy"]}
+        for r in db.vk_edit_queue(conn):
+            if r["name"] not in names and proxy_key(r["proxy"]) not in proxies:
+                return db.vk_edit_get(conn, r["id"])
+        return None
+
+    def run_next(self, slot: int = 0) -> bool:
+        """Одна строка очереди. False — делать нечего: очередь пуста, место выключено или
+        всё оставшееся — на прокси, который сейчас занят."""
+        with self._lock, db.connect() as conn:
+            row = self._pick(conn, slot)
         if not row:
             return False
         # пауза считается от последней настоящей правки — и когда очередь на миг
         # опустела, и когда следующую строку сняли, пока ждали
-        if self._last_edit is not None:
-            if self._gap is None:
-                self._gap = float(self._pause())
-            left = self._last_edit + self._gap - time.monotonic()
+        rest = self._rest.get(slot)
+        if rest:
+            if rest[1] is None:
+                rest[1] = float(self._pause())
+            left = rest[0] + rest[1] - time.monotonic()
             if left > 0:
                 return self._sleep(left)     # потом перечитаем очередь
-        with db.connect() as conn:
-            if not db.vk_edit_start(conn, row["id"]):
-                return True                  # успели отменить
-            acc = db.get_account(conn, row["name"])
+        with self._lock:                     # выбор и начало — разом: место рядом не возьмёт
+            left = self._last_start + START_GAP - time.monotonic() \
+                if self._active and self._last_start is not None else 0
+            if left <= 0:                    # ту же строку или строку с тем же прокси
+                with db.connect() as conn:
+                    row = self._pick(conn, slot)
+                    if not row or not db.vk_edit_start(conn, row["id"]):
+                        return bool(row)     # успели отменить
+                    acc = db.get_account(conn, row["name"])
+                self._active[slot] = {"name": row["name"],
+                                      "proxy": proxy_key((acc or {}).get("proxy"))}
+                self._last_start = time.monotonic()
+        if left > 0:
+            return self._sleep(left)
         try:
-            data = self._item(row, acc)
-        except Exception as exc:             # итог обязан быть записан
-            data = {"status": "failed", "stage": "steps",
-                    "message": f"сбой сайта при правке ({type(exc).__name__}) — исход "
-                               "неизвестен, проверьте профиль"}
-        with db.connect() as conn:
-            db.vk_edit_finish(conn, row["id"], _answer_status(data), data)
-            self._after(conn, row, data)
+            try:
+                data = self._item(row, acc, slot)
+            except Exception as exc:         # итог обязан быть записан
+                data = {"status": "failed", "stage": "steps",
+                        "message": f"сбой сайта при правке ({type(exc).__name__}) — исход "
+                                   "неизвестен, проверьте профиль"}
+            with self._lock, db.connect() as conn:
+                db.vk_edit_finish(conn, row["id"], _answer_status(data), data)
+                self._after(conn, row, data)
+        finally:
+            with self._lock:
+                self._active.pop(slot, None)
         try:
             sweep()
         except Exception:
             pass
         if data.get("stage") != "preflight":
-            self._last_edit, self._gap = time.monotonic(), None
+            self._rest[slot] = [time.monotonic(), None]
         return True
 
     def _after(self, conn, row: dict, data: dict) -> None:
@@ -588,7 +657,7 @@ class Runner:
             db.vk_edit_cancel(conn, batch=row["batch"],
                               message=f"не сделано: правка остановлена на «{row['name']}» — {why}")
 
-    def _item(self, row: dict, acc: dict | None) -> dict:
+    def _item(self, row: dict, acc: dict | None, slot: int = 0) -> dict:
         if not acc or (acc.get("status") or "") == "deleted":
             return {"status": "skipped", "stage": "preflight", "message": "аккаунта нет в панели"}
         want = norm_vk_id(acc.get("vk_id") or "")
@@ -605,7 +674,7 @@ class Runner:
         payload = {"name": acc["name"], "profile_id": acc.get("profile_id") or "",
                    "cloud_id": acc.get("cloud_id") or "", "vk_id": want,
                    "steps": steps_of(row["params"]), "budget": BUDGET,
-                   "run_lock": str(run_lock_path()), **params}
+                   "run_lock": str(run_lock_path(slot)), **params}
         return self._call(payload)
 
     def _call(self, payload: dict) -> dict:
@@ -649,3 +718,20 @@ def keep_log(name, text) -> None:
 
 
 runner = Runner()
+
+
+def main(argv: list[str]) -> int:
+    """python vk_edit.py [1|2] — сколько профилей править сразу; без числа — показать."""
+    if len(argv) > 1 or (argv and argv[0] not in [str(n + 1) for n in range(PARALLEL_MAX)]):
+        print(f"Укажите число от 1 до {PARALLEL_MAX}: python vk_edit.py 2")
+        return 2
+    with db.connect() as conn:
+        if argv:
+            db.set_setting(conn, PARALLEL_SETTING, argv[0], by="console")
+        n = parallel(conn)
+    print(f"Правка профилей VK: сразу {n}" + (" (идущие правки доделаются)" if argv else ""))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

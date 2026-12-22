@@ -67,3 +67,23 @@ def test_sweep_skips_held_profile(monkeypatch):
     manual_hold.hold("held-one", minutes=30)
     assert bot._sweep_started_profiles() == ["stale-one"]
     assert stopped == ["2"]                     # забронированный не закрыт
+
+
+def test_two_processes_do_not_erase_each_other(tmp_path):
+    """Два скрипта правки бронируют и снимают разом — чужая бронь цела всё время."""
+    import subprocess
+    import sys
+    from pathlib import Path
+    code = ("import sys, manual_hold as m; from pathlib import Path\n"
+            "m.FILE = Path(sys.argv[1]); me = sys.argv[2]\n"
+            "m.hold('keep-' + me, 30)\n"
+            "for i in range(60):\n"
+            "    m.hold(me, 30); got = m.held()\n"
+            "    assert me in got and 'keep-' + me in got, got\n"
+            "    m.release(me)\n")
+    root = Path(manual_hold.__file__).parent
+    ps = [subprocess.Popen([sys.executable, "-c", code, str(manual_hold.FILE), n], cwd=root,
+                           stderr=subprocess.PIPE, text=True) for n in ("a", "b", "c")]
+    errs = [p.communicate(timeout=60)[1] for p in ps]
+    assert [p.returncode for p in ps] == [0, 0, 0], errs
+    assert manual_hold.held() == {"keep-a", "keep-b", "keep-c"}

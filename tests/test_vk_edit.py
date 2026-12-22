@@ -228,7 +228,7 @@ def test_runner_waits_for_old_script_after_restart(base):
     assert r._own()
     with db.connect() as c:
         assert db.vk_edit_get(c, a)["status"] == "failed"
-    assert r._last_edit is not None  # оборванная правка — пауза и перед следующей
+    assert r._rest[0] and r._rest[1]  # оборванная правка — пауза и перед следующей
     r._plock.release()
 
 
@@ -2674,3 +2674,181 @@ def test_check_requests_are_tracked(monkeypatch):
     monkeypatch.setattr(script, "_personal_try", attempt)
     script._personal_try_logged(page, {}, {}, [], 0)
     assert seen == [0, 2, 0] and not page.fns
+
+
+# --- два профиля сразу (выключено, пока не включат) --------------------------------
+
+class SlowRun:
+    """Скрипт правки «идёт», пока его не отпустят: видно, кто шёл одновременно."""
+
+    def __init__(self, answers=None):
+        import threading
+        self.cv, self.now, self.started, self.most = threading.Condition(), {}, [], 0
+        self.answers = answers or {}
+
+    def __call__(self, cmd, input=None, **kw):
+        p = json.loads(input)
+        with self.cv:
+            self.now[p["name"]] = p["run_lock"]
+            self.started.append(p["name"])
+            self.most = max(self.most, len(self.now))
+            self.cv.notify_all()
+            assert self.cv.wait_for(lambda: p["name"] not in self.now, 10)
+        ans = self.answers.get(p["name"]) or {"status": "ok", "stage": "steps", "done": ["city"]}
+        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(ans), stderr="")
+
+    def wait(self, *names):
+        with self.cv:
+            assert self.cv.wait_for(lambda: set(self.now) == set(names), 10), (names, self.now)
+
+    def let_go(self, name):
+        with self.cv:
+            del self.now[name]
+            self.cv.notify_all()
+
+
+@pytest.fixture
+def duo(base, monkeypatch):
+    """Запущенный исполнитель: duo(очередь {имя: прокси}, сколько сразу) → (runner, run)."""
+    monkeypatch.setattr(vk_edit, "START_GAP", 0.0)
+    monkeypatch.setattr(vk_edit, "POLL", 0.05)
+    made = []
+
+    def make(queue, n=2, answers=None):
+        for name, proxy in queue.items():
+            _acc(name)
+            with db.connect() as c:
+                db.set_proxy(c, name, proxy)
+        with db.connect() as c:
+            db.set_setting(c, vk_edit.PARALLEL_SETTING, str(n))
+            db.vk_edit_add(c, "b1", [(name, {"city": "X"}) for name in queue])
+        run = SlowRun(answers)
+        r = vk_edit.Runner(run=run, pause=lambda: 0)
+        made.append((r, run))
+        r.start()
+        return r, run
+    yield make
+    for r, run in made:
+        r._stop.set()
+        with run.cv:
+            run.now.clear()
+            run.cv.notify_all()
+        r.stop(10)
+        assert not any(t.is_alive() for t in r._threads) and r._plock is None
+
+
+def _done(*names):
+    import time
+    until = time.monotonic() + 10
+    while time.monotonic() < until:
+        with db.connect() as c:
+            last = db.vk_edit_latest(c)
+        if all(last[n]["status"] not in ("queued", "running") for n in names):
+            return last
+        time.sleep(0.02)
+    raise AssertionError({n: last[n]["status"] for n in names})
+
+
+def test_one_at_a_time_unless_switched_on(duo):
+    import time
+    with db.connect() as c:
+        assert vk_edit.parallel(c) == 1               # никто не включал
+    r, run = duo({"A": "1.1.1.1:80", "B": "2.2.2.2:80"}, n=1)
+    run.wait("A")
+    time.sleep(0.3)
+    assert run.started == ["A"]
+    run.let_go("A")
+    run.wait("B")
+    run.let_go("B")
+    _done("A", "B")
+    assert run.most == 1
+
+
+def test_two_at_once_with_own_locks(duo):
+    r, run = duo({n: f"{i}.1.1.1:80" for i, n in enumerate("ABCD", 1)})
+    run.wait("A", "B")
+    assert len(set(run.now.values())) == 2            # у каждого скрипта свой замок
+    run.let_go("B")
+    run.wait("A", "C")                                # освободилось место — следующий
+    run.let_go("A")
+    run.wait("C", "D")
+    run.let_go("C")
+    run.let_go("D")
+    assert all(e["status"] == "ok" for e in _done(*"ABCD").values())
+    assert sorted(run.started) == list("ABCD") and run.most == 2
+
+
+def test_same_proxy_never_together(duo):
+    """Общий ip:порт — по очереди, даже если логин другой; чужой прокси идёт рядом."""
+    import time
+    r, run = duo({"A": "1.1.1.1:80:u:p", "B": "http://1.1.1.1:80:x:y", "C": "2.2.2.2:80:u:p"})
+    run.wait("A", "C")                                # B перешагнули
+    run.let_go("C")
+    run.wait("A")
+    time.sleep(0.3)
+    assert "B" not in run.started                     # место есть, а прокси занят
+    run.let_go("A")
+    run.wait("B")
+    run.let_go("B")
+    _done("A", "B", "C")
+
+
+def test_captcha_stops_both(duo):
+    halt = {"status": "failed", "stage": "steps", "halt": True, "message": "VK показал капчу"}
+    r, run = duo({n: f"{i}.1.1.1:80" for i, n in enumerate("ABCD", 1)}, answers={"A": halt})
+    run.wait("A", "B")
+    run.let_go("A")
+    last = _done("A", "C", "D")
+    assert last["C"]["status"] == last["D"]["status"] == "cancelled"
+    run.let_go("B")                                   # начатый доделывается
+    assert _done("B")["B"]["status"] == "ok" and sorted(run.started) == ["A", "B"]
+
+
+def test_switching_back_to_one_on_the_fly(duo, capsys):
+    import time
+    r, run = duo({n: f"{i}.1.1.1:80" for i, n in enumerate("ABC", 1)})
+    run.wait("A", "B")
+    assert vk_edit.main(["1"]) == 0 and "сразу 1" in capsys.readouterr().out
+    second = next(n for n in "AB" if run.now[n].endswith("-1.lock"))
+    run.let_go(second)                                # второе место больше не берёт
+    time.sleep(0.3)
+    assert run.started in (["A", "B"], ["B", "A"])
+    run.let_go("A" if second == "B" else "B")
+    run.wait("C")
+    run.let_go("C")
+    _done("A", "B", "C")
+
+
+def test_second_profile_opens_later(base, monkeypatch):
+    for n in "AB":
+        _acc(n)
+    with db.connect() as c:
+        db.set_setting(c, vk_edit.PARALLEL_SETTING, "2")
+        db.vk_edit_add(c, "b1", [(n, {"city": "X"}) for n in "AB"])
+    r, run, _ = _runner([{"status": "ok", "stage": "steps", "done": ["city"]}] * 2)
+    slept = []
+    monkeypatch.setattr(r, "_sleep", lambda left: slept.append(left) or True)
+    r._active[0], r._last_start = {"name": "Z", "proxy": ""}, vk_edit.time.monotonic()
+    assert r.run_next(1) and run.payloads == [] and 10 < slept[0] <= vk_edit.START_GAP
+    r._active.clear()                                 # рядом никого — ждать нечего
+    assert r.run_next(1) and len(run.payloads) == 1
+
+
+def test_parallel_setting_is_bounded(base, capsys):
+    with db.connect() as c:
+        for v, want in (("9", 2), ("0", 1), ("два", 1), ("", 1), ("2", 2)):
+            db.set_setting(c, vk_edit.PARALLEL_SETTING, v)
+            assert vk_edit.parallel(c) == want, v
+    assert vk_edit.main(["5"]) == 2 and vk_edit.main([]) == 0
+    assert "сразу 2" in capsys.readouterr().out       # неверное число ничего не поменяло
+
+
+def test_restart_waits_for_both_old_scripts(base):
+    from tg_lock import ProcessLock
+    old = ProcessLock(vk_edit.run_lock_path(1))
+    assert old.acquire()
+    try:
+        assert vk_edit.script_running()
+    finally:
+        old.release()
+    assert not vk_edit.script_running()
