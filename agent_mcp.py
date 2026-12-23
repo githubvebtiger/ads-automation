@@ -35,6 +35,7 @@ from starlette.concurrency import run_in_threadpool
 import antik_names
 import bot
 import db
+import folder_check
 import redact
 import undetectable
 import vk_check
@@ -59,6 +60,8 @@ INSTRUCTIONS = (
     "закрытый профиль) меняет vk_profile_edit, итог и место в очереди — vk_profile_edit_status; "
     "свою ещё не начатую правку заменить новой — vk_profile_edit с replace_queued: true. "
     "Профиль остался без папки — move_to_folder (не пересоздавай ради этого), папки — folders. "
+    "Кто лежит в папке, каких слотов не хватает и куда делись пропавшие профили — "
+    "folder_profiles. "
     "Имя в антике другое, чем в панели (замена встала с «проверьте профиль в антике»), — "
     "take_antik_names: сначала без take покажи человеку пары, после его согласия — take: true. "
     "Живы ли аккаунты: запустить проверку — vk_check_start (сначала only_show, чтобы увидеть, "
@@ -893,6 +896,42 @@ def t_vk_check_results(agent, args):
             "shown": len(items), "items": items}
 
 
+def _checked_folders() -> list[tuple]:
+    """[(аккаунт, папка)] из всех прошлых проверок, свежие первыми."""
+    if not CHECK_CSV.exists():
+        return []
+    with CHECK_CSV.open(encoding="utf-8-sig", newline="") as f:
+        rows = [(r.get("аккаунт") or "", r.get("папка") or "") for r in csv.DictReader(f, delimiter=";")]
+    return rows[::-1]
+
+
+def t_folder_profiles(agent, args):
+    """Точный состав папки из антика и след пропавших. Ничего не меняет."""
+    q = _norm(args.get("folder"))
+    if not q:
+        return {"error": "назови папку (folder) — список в folders"}
+    profiles = [p for p in undetectable.list_profiles() if isinstance(p, dict) and p.get("id")]
+    if not profiles:
+        return {"error": "антик вернул пустой список профилей — повтори позже"}
+    have = sorted({undetectable._folder_of(p) for p in profiles} - {""})
+    hits = [f for f in have if _norm(f) == q] or [f for f in have if _folder_hit(f, q)]
+    if len(hits) != 1:
+        return {"error": "подходит несколько папок — назови одну: " + "; ".join(hits[:20]) if hits
+                else "такой папки с профилями в антике нет — посмотри folders"}
+    with db.connect() as conn:
+        r = folder_check.report(conn, profiles, hits[0], _checked_folders())
+        gone = []
+        for g in r["gone"][:MAX_LIST]:
+            a = g.pop("account")
+            log = db.account_log(conn, a["name"], limit=LOG_LINES) if a else []
+            gone.append({**g, "panel_status": bot.status_label(a.get("status")) if a else "нет в панели",
+                         "has_credentials": bool((a.get("vk_login") or "").strip()),
+                         "log": [f"{_local(e['ts'])} {e['kind']}: {_why(e['detail'])[:200]}" for e in log]})
+    return {"folder": hits[0], "count": len(r["names"]), "names": r["names"][:MAX_LIST],
+            "missing_slots": r["missing"][:MAX_LIST], "were_here_now_gone": gone,
+            "double_slots": r["double_slots"], "slot_kept_under_other_name": r["same_slot"]}
+
+
 CHECK_MAX = 1000                # профилей за один запуск: больше — сузить папку
 CHECK_PARALLEL = 3              # как у скрипта: больше антик и сервер не вытянут
 
@@ -1255,6 +1294,15 @@ TOOLS = {
     "folders": (t_folders, False, "Папки в антике, как они называются сейчас, и сколько в них профилей.",
                 {"type": "object", "properties": {
                     "query": {"type": "string", "description": "часть названия, например «Рилликс»"}}}),
+    "folder_profiles": (t_folder_profiles, False,
+                        "Точный список профилей в папке антика (всех, а не только тех, что прошли "
+                        "через панель) и след пропавших: missing_slots — каких номеров не хватает, "
+                        "were_here_now_gone — кто числился в папке раньше, где профиль сейчас и что "
+                        "было в журнале. Ничего не меняет. Профиль без папки или в чужой — "
+                        "move_to_folder; профиля нет вовсе — решает человек.",
+                        {"type": "object", "properties": {
+                            "folder": {"type": "string", "description": "одна папка, например «Демвос 2»"}},
+                         "required": ["folder"]}),
     "move_to_folder": (t_move_to_folder, True,
                        "Перенести профили в папку антика; профиль НЕ пересоздаётся, вход остаётся. "
                        "Для профилей, которые остались без папки (replaced_no_cloud_id): folder можно "

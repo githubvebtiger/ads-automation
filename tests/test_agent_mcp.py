@@ -100,7 +100,7 @@ def test_handshake_and_tool_list(client):
     names = {t["name"] for t in _rpc(client, key, "tools/list").json()["result"]["tools"]}
     assert names == {"vk_profile_edit", "vk_profile_edit_status", "employees", "create_request", "waiting_requests", "problems", "account_info", "fulfill_requests",
                      "replace_credentials", "set_proxy", "set_vk_id", "take_antik_names", "retry_login",
-                     "folders", "move_to_folder",
+                     "folders", "folder_profiles", "move_to_folder",
                      "vk_check_results", "find_accounts", "recent_events", "summary",
                      "vk_check_start", "vk_check_status", "vk_check_stop",
                      "cancel_my_requests"}
@@ -646,6 +646,64 @@ def test_agent_move_never_unlocks_and_does_not_hang(client, monkeypatch):
         if t.name == "agent-move":
             t.join(10)
     assert not agent_mcp._moving.locked()
+
+
+def test_agent_sees_folder_contents_and_where_the_missing_went(client, monkeypatch, tmp_path):
+    g = "[Гоблин] Демвос "
+    slots = [f"{a}.{b}.{c}" for a in (1, 2) for b in (1, 2) for c in (1, 2, 3)]
+    profiles = [{"id": f"S{f}-{s}", "name": f"{s} Сосед{f}", "cloud_group": g + str(f)}
+                for f in (1, 3, 4) for s in slots]
+    lost = {"1.1.2", "2.2.3", "2.1.1", "1.2.1"}       # дырка, последний, удалённый, без следов
+    profiles += [{"id": f"D-{s}", "name": f"{s}  Имя", "cloud_group": g + "2"}
+                 for s in slots if s not in lost]
+    profiles += [{"id": "L1", "name": "1.1.2 Анна"},                               # остался без папки
+                 {"id": "L2", "name": "2.2.3 Пётр", "cloud_group": "[Фред] 1"}]    # уехал
+    moves = _antik(monkeypatch, profiles)
+    csv_file = tmp_path / "vk_check.csv"
+    csv_file.write_text("проверен;папка;аккаунт;итог;подробности;id профиля\n"
+                        f"2026-12-01T10:00:00;{g}2;2.2.3 Пётр;активен;;L2\n"
+                        f"2026-12-01T10:00:00;{g}2;1.1.1 Старое;активен;;X\n", encoding="utf-8-sig")
+    monkeypatch.setattr(agent_mcp, "CHECK_CSV", csv_file)
+    with db.connect() as c:
+        for n in ("1.1.2 Анна", "2.1.1 Олег", "2.1.2 Имя"):
+            db.upsert_account(c, {"name": n, "vk_login": "+79990001122", "vk_password": "sEcret1"})
+            db.set_folder(c, n, g + "2")
+        db.log_event(c, "2.1.1 Олег", "note", "профиль создан, но не в папке")
+    key = _key(client)
+    r = _tool(client, key, "folder_profiles", {"folder": "демвос 2"})
+    assert r["folder"] == g + "2" and r["count"] == 8 == len(r["names"])
+    assert r["names"][0] == "1.1.1  Имя" and moves == []
+    miss = {m["slot"]: m for m in r["missing_slots"]}
+    assert set(miss) == lost
+    assert miss["1.1.2"]["without_folder"] == ["1.1.2 Анна"]
+    assert miss["2.2.3"]["was"] == ["2.2.3 Пётр"] and "соседних" in miss["2.2.3"]["why"]
+    assert miss["1.2.1"]["was"] == []
+    gone = {x["name"]: x for x in r["were_here_now_gone"]}
+    assert set(gone) == {"1.1.2 Анна", "2.2.3 Пётр", "2.1.1 Олег"}
+    assert gone["1.1.2 Анна"]["now"] == "без папки"
+    assert gone["2.2.3 Пётр"]["now"] == "в папке «[Фред] 1»"
+    assert gone["2.2.3 Пётр"]["panel_status"] == "нет в панели"
+    assert gone["2.1.1 Олег"]["now"] == "профиля в антике нет" and gone["2.1.1 Олег"]["has_credentials"]
+    assert "не в папке" in " ".join(gone["2.1.1 Олег"]["log"])
+    assert r["slot_kept_under_other_name"] == 1              # 1.1.1: сменили имя, не пропал
+    assert "sEcret1" not in json.dumps(r) and "79990001122" not in json.dumps(r)
+    assert "несколько" in _tool(client, key, "folder_profiles", {"folder": "демвос"})["error"]
+    assert "нет" in _tool(client, key, "folder_profiles", {"folder": "нету"})["error"]
+
+
+def test_folder_check_remembers_accounts_the_sync_moved_out(client, monkeypatch):
+    """Сверка уже переписала папку в панели — след остаётся в журнале."""
+    import worker
+    profiles = [{"id": "P1", "name": "1.1.1 А", "cloud_group": "[Г] 1"},
+                {"id": "P2", "name": "1.1.2 Б", "cloud_group": "[Х] 9"}]
+    _antik(monkeypatch, profiles)
+    with db.connect() as c:
+        db.upsert_account(c, {"name": "1.1.2 Б"})
+        db.set_folder(c, "1.1.2 Б", "[Г] 1")
+        assert worker.sync_folders(c, db.list_accounts(c), profiles)
+    r = _tool(client, _key(client), "folder_profiles", {"folder": "[Г] 1"})
+    assert [(g["name"], g["now"], g["known_from"]) for g in r["were_here_now_gone"]] == [
+        ("1.1.2 Б", "в папке «[Х] 9»", "журнал панели")]
 
 
 # --- проверка аккаунтов, запущенная агентом ------------------------------------------
