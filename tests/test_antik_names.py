@@ -269,3 +269,24 @@ def test_new_records_are_created_with_a_clean_name(conn):
     db.upsert_accounts_checked(conn, [{"name": "2.2.1Иван", "vk_login": "+5", "vk_password": "x"},
                                       {"name": "7.5.2Игорь", "vk_login": "+6", "vk_password": "x"}])
     assert {a["name"] for a in db.list_accounts(conn)} == {"2.2.1  Иван", "7.5.2 Игорь"}
+
+
+def test_known_orphans_and_duplicates_are_not_reported_again_after_tidy(conn, monkeypatch):
+    """Имя исправили — для сверок это та же запись, а не новая находка (2026-12)."""
+    import bot
+    import undetectable as u
+    live = [_p(f"L{i}", f"1.1.{i} Жив") for i in range(1, 11)]
+    monkeypatch.setattr(u, "list_profiles", lambda **k: [dict(p) for p in live])
+    for i in range(1, 11):
+        _row(conn, f"1.1.{i} Жив", pid=f"L{i}")
+    _row(conn, "2.2.2  Нет", pid="GONE")
+    live.append(_p("D1", "3.3.1 Дубль"))
+    live.append(_p("D2", "3.3.2 Дубль"))
+    _row(conn, "3.3.1  Дубль", pid="D1", vk_login="+500")
+    _row(conn, "3.3.2 Дубль", pid="D2", vk_login="+500")
+    conn.commit()
+    assert bot._orphan_scan()[1] == {"2.2.2  Нет"} and bot._dup_scan()[1]
+    assert len(antik_names.tidy()["panel"]) == 2
+    assert bot._orphan_scan() == ({"2.2.2 Нет"}, set())
+    dups, new = bot._dup_scan()
+    assert list(dups.values()) == [["3.3.1 Дубль", "3.3.2 Дубль"]] and new == {}

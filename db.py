@@ -1013,6 +1013,23 @@ def rename_account(conn, old: str, new: str, now: str | None = None) -> None:
                      (pw_print(new, a.get("vk_password")), new))
     for table in ("replacements", "account_log", "vk_edits"):
         conn.execute(f"UPDATE {table} SET name=? WHERE name=?", (new, old))
+    # Списки, о которых админам уже писали: профиля нет в антике (orphan_names), один логин у
+    # двух аккаунтов (dup_logins). С прежним именем следующая сверка сочла бы запись новой и
+    # написала бы ещё раз. Время сверки (updated_at) не трогаем.
+    for key in ("orphan_names", "dup_logins"):
+        try:
+            seen = json.loads(get_setting(conn, key, "") or "null")
+        except ValueError:
+            continue
+        swap = lambda names: sorted({new if n == old else n for n in names})  # noqa: E731
+        if isinstance(seen, list) and old in seen:
+            seen = swap(seen)
+        elif isinstance(seen, dict) and any(old in v for v in seen.values()):
+            seen = {k: swap(v) for k, v in seen.items()}
+        else:
+            continue
+        conn.execute("UPDATE settings SET value=? WHERE key=?",
+                     (json.dumps(seen, ensure_ascii=False), key))
 
 
 def request_replacement(conn, name: str, requested_by: str | None = None,
