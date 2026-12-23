@@ -1296,7 +1296,8 @@ def _ticket_text(rows: list[dict]) -> tuple[str, bool, int]:
     title = "Заявка"
     if rows:
         at = datetime.fromisoformat(min(r["requested_at"] for r in rows))
-        title += at.astimezone(login_schedule.MSK).strftime(" от %d.%m, %H:%M")
+        # русские буквы — вне strftime: на сервере с английской Windows он на них падает
+        title += " от " + at.astimezone(login_schedule.MSK).strftime("%d.%m, %H:%M")
     if not total:
         head = f"🚫 {title} закрыта: аккаунтов в ней не осталось"
     elif final:
@@ -1367,7 +1368,11 @@ async def _sync_tickets(context) -> None:
     async with _tickets_lock:
         try:
             for m in await asyncio.to_thread(load):
-                text, final, ready = _ticket_text(m["rows"])
+                try:
+                    text, final, ready = _ticket_text(m["rows"])
+                except Exception:           # одна заявка не должна остановить остальные
+                    log.exception("сообщение заявки %s: не собрать", m["ticket"])
+                    continue
                 old, mid = m["message_id"], m["message_id"]
                 done = final and ready > 0
                 if text != (m["text"] or "") and (mid or done or not final):

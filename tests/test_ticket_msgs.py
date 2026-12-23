@@ -219,3 +219,46 @@ def test_rename_keeps_line(tg):
     _do(db.rename_account, A, "1.1.1 Роман Ильич")
     tg.sync()
     assert "1.1.1 Роман Ильич — ждёт" in _only(tg)
+
+
+@pytest.mark.parametrize("loc", ["C", "en_US.1252"])
+def test_ticket_text_on_a_server_without_russian_locale(tg, loc):
+    """На сервере strftime с русскими буквами падал, и заявки не приходили (2026-12)."""
+    import locale
+    was = locale.setlocale(locale.LC_ALL)
+    try:
+        try:
+            locale.setlocale(locale.LC_ALL, loc)
+        except locale.Error:
+            pytest.skip("нет такой локали")
+        _request()
+        tg.sync()
+    finally:
+        locale.setlocale(locale.LC_ALL, was)
+    assert len(tg.chat) == 1 and "Заявка от 23.12, 14:05" in next(iter(tg.chat.values()))
+
+
+def test_no_russian_letters_inside_strftime():
+    import ast
+    from pathlib import Path
+    root, bad = Path(bot.__file__).parent, []
+    for f in [*root.glob("*.py"), *root.glob("ops/*.py")]:
+        for n in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
+            if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "strftime":
+                bad += [f"{f.name}:{n.lineno}" for a in n.args for c in ast.walk(a)
+                        if isinstance(c, ast.Constant) and isinstance(c.value, str) and not c.value.isascii()]
+    assert not bad
+
+
+def test_one_broken_ticket_does_not_stop_the_rest(tg, monkeypatch):
+    _request((A,), ticket="T1")
+    _request((B,), ticket="T2")
+    good = bot._ticket_text
+
+    def text(rows):
+        if rows[0]["name"] == A:
+            raise ValueError("сломана")
+        return good(rows)
+    monkeypatch.setattr(bot, "_ticket_text", text)
+    tg.sync()
+    assert len(tg.chat) == 1 and B in next(iter(tg.chat.values()))
