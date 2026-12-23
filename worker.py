@@ -38,22 +38,6 @@ RETRY_COOLDOWN_MIN = {
     "bad_proxy": int(os.environ.get("VK_BAD_PROXY_COOLDOWN_MIN", "30")),
 }
 
-# Сообщения заявителю по итогу входа. flood намеренно НЕ уведомляем — это не финал
-# (аккаунт ждёт повторной попытки), чтобы не слать лишний шум.
-NOTIFY_MESSAGES = {
-    "logged_in": "✅ Замена готова: профиль {name} залогинен.",
-    "already_logged_in": "✅ Замена готова: профиль {name} залогинен.",
-    "captcha": "🧩 Профиль {name}: VK показал капчу и решить её не удалось — нужна ручная проверка.",
-    "needs_2fa": "📲 Профиль {name}: VK просит код из SMS — нужна ручная проверка.",
-    "no_account": "🚫 Профиль {name}: VK не нашёл аккаунт (ушёл на регистрацию) — проверьте логин/пароль.",
-    # profile_locked заявителю НЕ шлём — это операционная блокировка, чинит админ
-    # (см. пинг админам в bot._job_login). Политика: сотруднику только «взято»/«готово».
-    "wrong_password": "🔑 Профиль {name}: неверный пароль — проверьте креды.",
-    "bad_proxy": "🔌 Профиль {name}: прокси не отвечает — замените прокси.",
-    "failed": "❌ Профиль {name}: войти не удалось.",
-}
-
-
 def recreate_pending(conn, **kw):
     """Выполнить очередь действий (create/delete/replace). Возвращает список результатов."""
     import sync_profiles
@@ -296,13 +280,6 @@ def _classify_error(exc: Exception) -> str:
     return f"error: {exc.__class__.__name__}: {exc}"
 
 
-def _notify_for(acc: dict, result: str):
-    """Уведомление заявителю по итогу входа (или None). Шлём только если заявку
-    делал человек (есть requested_chat) и итог финальный (есть в NOTIFY_MESSAGES)."""
-    chat = acc.get("requested_chat")
-    if chat and result in NOTIFY_MESSAGES:
-        return (chat, NOTIFY_MESSAGES[result].format(name=acc["name"]))
-    return None
 
 
 def login_batch(conn, login_fn, concurrency: int = 1, now=None,
@@ -340,7 +317,7 @@ def login_batch(conn, login_fn, concurrency: int = 1, now=None,
         if cur and cur.get("status") == "paused":
             db.log_event(conn, acc["name"], "note",
                          f"вход завершился '{result}', но аккаунт на паузе — статус не меняем", now)
-            results.append({"name": acc["name"], "result": "paused", "notify": None,
+            results.append({"name": acc["name"], "result": "paused",
                             "seconds": round(seconds, 1)})
             continue
         db.set_status(conn, acc["name"], result, now)
@@ -359,7 +336,6 @@ def login_batch(conn, login_fn, concurrency: int = 1, now=None,
         else:
             db.increment_attempts(conn, acc["name"], now)  # неуспех — +1 к попыткам
         results.append({"name": acc["name"], "result": result,
-                        "notify": _notify_for(acc, result),
                         "seconds": round(seconds, 1)})
     return results
 

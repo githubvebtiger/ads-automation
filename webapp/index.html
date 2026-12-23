@@ -1730,12 +1730,13 @@ const namesSkipped=a=>"Имя не поменять у <b>"+a.length+"</b>:"+
   '<div class="nmlist">'+a.map(x=>"<div>"+esc(x.name)+(x.new?" → "+esc(nameTail(x.name,x.new)):"")+"<small>"+esc(x.why)+"</small></div>").join("")+"</div>";
 // → что переименовано; [] — человек отказался; null — не вышло, об этом уже сказано
 async function askAntikNames(p){
-  const rows=p.rename||[], go=rows.filter(x=>x.resumes).length, sk=p.skipped||[];
+  const rows=p.rename||[], go=rows.filter(x=>x.resumes).length, dr=rows.filter(x=>x.drops).length, sk=p.skipped||[];
   if(!await confirmModal({icon:"edit",title:"Взять имена из антика?",okText:"Взять имена: "+rows.length,cancelText:"Не менять",
       message:"В антике эти профили называются иначе. Имя в панели станет таким же; данные, прокси, заявка и история останутся."+
         '<div class="nmlist">'+rows.map(x=>"<div>"+esc(x.name)+" → <b>"+esc(nameTail(x.name,x.new))+"</b></div>").join("")+"</div>"+
         (go?"Остановленные замены ("+go+") продолжатся сами: старый профиль удалится, создастся новый.":"")+
-        (sk.length?(go?"<br><br>":"")+namesSkipped(sk):"")})) return [];
+        (dr?(go?"<br><br>":"")+"Пустые отменённые записи-дубли с тем же именем ("+dr+") уберутся.":"")+
+        (sk.length?(go||dr?"<br><br>":"")+namesSkipped(sk):"")})) return [];
   try{
     const r=await api("/api/antik/names",{method:"POST",body:JSON.stringify({take:rows.map(x=>({name:x.name,new:x.new}))})});
     ASEL.clear();

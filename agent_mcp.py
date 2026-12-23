@@ -179,6 +179,7 @@ def t_problems(agent, args):
 def t_account_info(agent, args):
     name = str(args.get("name") or "").strip()
     with db.connect() as conn:
+        name = db.known_names(conn, [name])[name]
         a = db.get_account(conn, name)
         if not a:
             return {"error": f"аккаунта «{name}» в панели нет"}
@@ -275,6 +276,8 @@ def t_create_request(agent, args):
                 else f"сотрудника «{who}» не нашёл — посмотри employees и уточни у человека"}
     W = _w()
     asked = [W._split_name_proxy(ln)[0] for ln in lines]
+    known = _known(asked)
+    asked = [known[n] for n in asked]
     # открытую заявку и аккаунт в работе не трогаем: повторная заявка сбросила бы
     # и черновик выдачи, и начатую ботом замену
     with db.connect() as conn:
@@ -476,12 +479,22 @@ def _names(args, key="names") -> list[str]:
     raw = args.get(key) or []
     if isinstance(raw, str):
         raw = re.split(r"[\n,;]+", raw)
-    return [str(n).strip() for n in raw if str(n).strip()]
+    return list(dict.fromkeys(_known([str(n).strip() for n in raw if str(n).strip()]).values()))
 
 
 def _items(args) -> list[dict]:
     raw = args.get("items") or []
-    return [x for x in raw if isinstance(x, dict)] if isinstance(raw, list) else []
+    raw = [x for x in raw if isinstance(x, dict)] if isinstance(raw, list) else []
+    known = _known([str(x.get("name") or "").strip() for x in raw])
+    return [{**x, "name": known[str(x.get("name") or "").strip()]} for x in raw]
+
+
+def _known(names) -> dict:
+    """Имена, как их назвал агент, → как аккаунты записаны в панели (db.known_names)."""
+    if not names:
+        return {}
+    with db.connect() as conn:
+        return db.known_names(conn, names)
 
 
 def _too_many(n: int):

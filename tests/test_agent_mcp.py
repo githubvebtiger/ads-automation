@@ -756,3 +756,22 @@ def test_take_antik_names(client, monkeypatch):
     assert {x["new"] for x in r["renamed"]} == {new, "6.1.1 Олег"} and len(r["cannot"]) == 1
     with db.connect() as c:
         assert db.get_account(c, new) and any(e["kind"] == "agent" for e in db.account_log(c, new))
+
+
+def test_agent_names_with_other_spaces_mean_the_same_account(client):
+    """В панели «2.2.1  Иван», агент пишет с одним пробелом: заявка и выдача — той же записи."""
+    two, one = "2.2.1  Иван Ильич", "2.2.1 Иван Ильич"
+    with db.connect() as c:
+        db.set_role(c, "901", "user")
+        db.set_name(c, "901", "Рикардо Мартинес")
+        db.upsert_account(c, {"name": two, "vk_login": "+1", "vk_password": "p", "proxy": "1.1.1.1:1"})
+    key = _key(client)
+    r = _tool(client, key, "create_request", {"accounts": [{"name": one}], "reason": "бан за хук"})
+    assert r["requested"] == [two] and r["already_open_or_in_work"] == []
+    r = _tool(client, key, "create_request", {"accounts": [{"name": one}], "reason": "бан за хук"})
+    assert r["already_open_or_in_work"] == [two]
+    r = _tool(client, key, "fulfill_requests", {"items": [{"name": one, "login": "79990001122", "password": "x"}]})
+    assert r["done"] == [two]
+    assert _tool(client, key, "account_info", {"name": one})["name"] == two
+    with db.connect() as c:
+        assert [a["name"] for a in db.list_accounts(c)] == [two]

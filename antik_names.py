@@ -52,7 +52,10 @@ def plan(conn, profiles, names=None) -> dict:
     после переименования остановленная замена продолжится сама.
 
     Свой профиль — по id из базы. Панель id не помнит (аккаунт завели списком) — по номеру
-    в той же папке, если такой профиль там один и отчество то же."""
+    в той же папке, если такой профиль там один и отчество то же.
+
+    drops — пустые записи-дубли под новым именем (заявку на имя с другим числом пробелов
+    отменили, см. db.is_blank): при переименовании они убираются, иначе имя занято."""
     norm = undetectable.norm_name
     profiles = [p for p in profiles or [] if isinstance(p, dict) and clean(p.get("name"))]
     by_id = {str(p[k]): p for k in ("cloud_id", "id") for p in profiles if p.get(k)}
@@ -94,6 +97,8 @@ def plan(conn, profiles, names=None) -> dict:
             continue
         pid = {str(p[k]) for k in ("id", "cloud_id") if p.get(k)}
         others = [o for o in taken[norm(new)] if o["name"] != name]
+        drops = [o["name"] for o in others if db.is_blank(o) and o["name"] not in editing | held]
+        others = [o for o in others if o["name"] not in drops]
         if norm(new) != norm(name) and (not _code(name) or _code(new) != _code(name)):
             say("номер другой — профиль могли отдать другому аккаунту", new)
         elif others:
@@ -105,7 +110,8 @@ def plan(conn, profiles, names=None) -> dict:
             say(why, new)
         else:
             rename.append({"name": name, "new": new,
-                           "resumes": a.get("status") == CONFLICT_STATUS})
+                           "resumes": a.get("status") == CONFLICT_STATUS,
+                           **({"drops": drops} if drops else {})})
     twice = {n for n, c in Counter(norm(r["new"]) for r in rename).items() if c > 1}
     for r in [r for r in rename if norm(r["new"]) in twice]:
         rename.remove(r)
@@ -132,6 +138,8 @@ def take(conn, profiles, pairs, by: str = "") -> dict:
             skipped.append({"name": r["name"], "new": r["new"],
                             "why": "имя в антике уже другое — посмотрите список ещё раз"})
             continue
+        for twin in r.get("drops", ()):
+            db.delete_account(conn, twin)       # её история перейдёт к этому аккаунту
         db.rename_account(conn, r["name"], r["new"])
         db.log_event(conn, r["new"], "note", f"имя взято из антика, раньше — «{r['name']}»"
                      + (f" ({by})" if by else ""))

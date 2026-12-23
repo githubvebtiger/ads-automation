@@ -3260,3 +3260,26 @@ def test_antik_names_show_then_take(client, monkeypatch):
         assert db.get_account(c, new) and not db.get_account(c, old)
     monkeypatch.setattr(undetectable, "list_profiles", lambda **k: [])
     assert post({"names": [new]}).status_code == 503
+
+
+def test_request_finds_account_with_extra_space(client, monkeypatch):
+    """Заявка на «2.2.1 Иван» — это «2.2.1  Иван» из панели, а не вторая запись рядом."""
+    two = "2.2.1  Иван Ильич"
+    monkeypatch.setattr(bot, "_unknown_profiles", lambda names: set())
+    monkeypatch.setattr(webapp.undetectable, "list_profiles", lambda **k: [{"id": "P1", "name": two}])
+    with db.connect() as c:
+        db.set_role(c, "777", "admin")
+        db.upsert_account(c, {"name": two, "vk_login": "+1", "vk_password": "p"})
+    h = _hdr({"id": 777})
+    r = client.post("/api/request", json={"names": "2.2.1 Иван Ильич 1.2.3.4:80\n2.2.1  Иван Ильич",
+                                          "reason": "ban_hook"}, headers=h).json()
+    assert r["names"] == [two] and r["created"] == 1
+    with db.connect() as c:
+        assert [a["name"] for a in db.list_accounts(c)] == [two]
+        assert db.get_account(c, two)["proxy"] == "1.2.3.4:80"
+    body = {"items": [{"name": "2.2.1 Иван Ильич", "login": "79990000001", "password": "p"}]}
+    assert client.post("/api/fulfill", json=body, headers=h).json()["done"] == [two]
+    body["items"][0]["login"] = "79990000002"
+    assert client.post("/api/replace", json=body, headers=h).json()["done"] == [two]
+    with db.connect() as c:
+        assert [a["name"] for a in db.list_accounts(c)] == [two]

@@ -876,8 +876,8 @@ HELP_TEXT = {
              "  vk-79990000000\n"
              "  Заявка встанет в очередь — её закроют, когда дойдут руки.\n\n"
              "📋 Мои заявки\n"
-             "  Статусы ваших замен. После запроса появляется «доска» — одно "
-             "сообщение, которое само обновляется (отдельные сообщения не сыплются).\n\n"
+             "  Статусы ваших замен. На каждую заявку приходит одно сообщение: статусы "
+             "меняются прямо в нём, а когда готовы все аккаунты, оно придёт заново со звуком.\n\n"
              "Что значат статусы:\n"
              "  ⏳ ждёт выдачи — ещё не выдали новые данные\n"
              "  ⏳ в очереди на вход — данные есть, бот скоро войдёт\n"
@@ -1141,7 +1141,8 @@ async def on_callback(update, context):
         def _save():
             ticket = db.new_ticket()        # одна заявка = один id (группировка на сайте)
             with db.connect() as conn:
-                for i, nm in enumerate(names):          # i — место в заявке (порядок на сайте)
+                known = dict.fromkeys(db.known_names(conn, names).values())
+                for i, nm in enumerate(known):          # i — место в заявке (порядок на сайте)
                     db.request_replacement(conn, nm, requested_by=who,
                                            requested_chat=str(chat_id), reason=reason,
                                            ticket=ticket, pos=i)
@@ -1149,7 +1150,7 @@ async def on_callback(update, context):
         await asyncio.to_thread(_save)
         await q.message.reply_text(f"Заявки приняты: {len(names)}",
                                    reply_markup=_menu_markup(role))
-        await _update_board(context, chat_id, force_new=True)
+        await _sync_tickets(context)
         await _notify(context, _staff_ids(),
                       f"Новые заявки на замену от {who}: {', '.join(names)}")
         return
@@ -1267,35 +1268,128 @@ async def _notify(context, chat_ids, text):
             pass  # уведомление не должно ронять обработку
 
 
-# --- «Доска» заказа: одно сообщение со всеми заявками, статусы меняются на месте ---
+# --- Одна заявка — одно сообщение, статусы меняются в нём ------------------------
 
-BOARD_LIMIT = 30
-
-
-def _render_board(accounts: list[dict]) -> str:
-    if not accounts:
-        return "📋 Ваши замены: пока пусто."
-    counts = {"ok": 0, "wait": 0, "problem": 0}
-    for a in accounts:
-        cls = _status_class(a.get("status"))
-        if cls in counts:
-            counts[cls] += 1
-    lines = [f"📋 Ваши замены — ✅ {counts['ok']} / ⏳ {counts['wait']} / ⚠️ {counts['problem']}"]
-    for a in accounts[:BOARD_LIMIT]:
-        lines.append(f"• {a['name']} — {status_label(a.get('status'))}")
-    if len(accounts) > BOARD_LIMIT:
-        lines.append(f"…и ещё {len(accounts) - BOARD_LIMIT}")
-    return "\n".join(lines)
+TICKET_TEXT_MAX = 4000          # у Telegram предел 4096 (в единицах UTF-16)
+_TICKET_LABELS = {"wait": ("⏳", "ждёт выдачи"), "work": ("🛠", "в работе"),
+                  "ready": ("✅", "готово"), "gone": ("🚫", "снят с заявки"),
+                  "moved": ("🔁", "перешёл в новую заявку")}
 
 
-def _board_data(chat_id):
-    with db.connect() as conn:
-        return db.accounts_for_requester(conn, str(chat_id)), db.get_board(conn, str(chat_id))
+def _ticket_state(r: dict) -> str:
+    """Что показать заявителю по аккаунту. О проблемах входа ему не пишем (решение
+    владельца): капча или неверный пароль для него — всё ещё «в работе»."""
+    if r["finished_at"]:
+        return {"logged_in": "ready", "already_logged_in": "ready",
+                "superseded": "moved"}.get(r["result"], "gone")
+    if r["status"] is None or db.is_removed(r):
+        return "gone"
+    return "work" if r["fulfilled_at"] else "wait"
 
 
-def _board_save(chat_id, message_id):
-    with db.connect() as conn:
-        db.set_board(conn, str(chat_id), message_id)
+def _ticket_text(rows: list[dict]) -> tuple[str, bool, int]:
+    """(текст сообщения заявки, все ли аккаунты завершены, сколько готово)."""
+    states = [(r["name"], _ticket_state(r)) for r in rows]
+    count = Counter(s for _, s in states)
+    ready, total = count["ready"], len(states) - count["gone"] - count["moved"]
+    final = not (count["wait"] or count["work"])
+    title = "Заявка"
+    if rows:
+        at = datetime.fromisoformat(min(r["requested_at"] for r in rows))
+        title += at.astimezone(login_schedule.MSK).strftime(" от %d.%m, %H:%M")
+    if not total:
+        head = f"🚫 {title} закрыта: аккаунтов в ней не осталось"
+    elif final:
+        head = f"✅ {title} готова: {ready} из {total}"
+    else:
+        head = f"📋 {title}: готово {ready} из {total}"
+    size = lambda s: len(s.encode("utf-16-le")) // 2  # noqa: E731
+    lines = ["{0} {2} — {1}".format(*_TICKET_LABELS[s], n) for n, s in states]
+    if size("\n".join([head, "", *lines])) > TICKET_TEXT_MAX:     # не влезло: готовые — в конец
+        lines = [ln for _, ln in sorted(zip(states, lines), key=lambda x: x[0][1] == "ready")]
+        room, fit = TICKET_TEXT_MAX - size(head) - 40, []
+        for ln in lines:
+            room -= size(ln) + 1
+            if room < 0:
+                break
+            fit.append(ln)
+        lines = [*fit, f"…и ещё {len(lines) - len(fit)}"]
+    return "\n".join([head, "", *lines] if lines else [head]), final, ready
+
+
+async def _ticket_push(context, m: dict, text: str, done: bool) -> int:
+    """Показать text в сообщении заявки; возвращает id сообщения. Правка в Telegram
+    приходит без звука, поэтому готовую заявку (done) присылаем заново, а прежнее
+    сообщение убираем: в чате она по-прежнему одна."""
+    chat, mid = m["chat_id"], m["message_id"]
+    if mid and not done:
+        try:
+            await context.bot.edit_message_text(text, chat_id=chat, message_id=mid)
+            return mid
+        except Exception as exc:
+            why = str(exc).lower()
+            if "not modified" in why:
+                return mid
+            if not any(s in why for s in ("message to edit not found", "message can't be edited",
+                                          "message_id_invalid")):
+                raise                       # сеть, лимит, бот заблокирован — решает вызывающий
+    sent = await context.bot.send_message(chat, text, disable_notification=not done)
+    return sent.message_id
+
+
+async def _ticket_drop_old(context, chat, mid) -> None:
+    """Убрать прежнее сообщение готовой заявки. Старше двух суток Telegram удалить не даёт —
+    тогда оставляем в нём отсылку, чтобы там не висели устаревшие статусы."""
+    try:
+        await context.bot.delete_message(chat_id=chat, message_id=mid)
+    except Exception:
+        try:
+            await context.bot.edit_message_text("✅ Заявка готова, итог — в новом сообщении.",
+                                                chat_id=chat, message_id=mid)
+        except Exception:
+            pass
+
+
+_tickets_lock = asyncio.Lock()      # кнопка и фоновый джоб не должны прислать заявку дважды
+
+
+async def _sync_tickets(context) -> None:
+    """Приводит сообщения заявок к тому, что сейчас в базе: новую заявку присылает,
+    в остальных правит статусы. Что не удалось отправить — повторит следующий проход."""
+    def load():
+        with db.connect() as conn:
+            return db.ticket_msgs_open(conn)
+
+    def save(*a):
+        with db.connect() as conn:
+            db.ticket_msg_save(conn, *a)
+
+    async with _tickets_lock:
+        try:
+            for m in await asyncio.to_thread(load):
+                text, final, ready = _ticket_text(m["rows"])
+                old, mid = m["message_id"], m["message_id"]
+                done = final and ready > 0
+                if text != (m["text"] or "") and (mid or done or not final):
+                    try:
+                        mid = await _ticket_push(context, m, text, done)
+                    except Exception as exc:
+                        dead = _notify_permanent(exc)
+                        log.warning("сообщение заявки: не отправлено%s (%s: %s)",
+                                    ", больше не пробуем" if dead else "", type(exc).__name__, exc)
+                        if dead:
+                            await asyncio.to_thread(save, m["ticket"], mid, m["text"], True)
+                        elif type(exc).__name__ == "RetryAfter":
+                            return              # Telegram просит подождать — остальные потом
+                        continue
+                elif not final:
+                    continue
+                # сразу после отправки: упади бот дальше, заявка не пришла бы второй раз
+                await asyncio.to_thread(save, m["ticket"], mid, text, final)
+                if old and old != mid:
+                    await _ticket_drop_old(context, m["chat_id"], old)
+        except Exception:
+            log.exception("сообщения заявок: ошибка")
 
 
 def _fmt_subject(s: str) -> str:
@@ -1356,30 +1450,9 @@ def _unknown_profiles(names: list[str]) -> set[str]:
         profiles = undetectable.list_profiles(timeout=UNKNOWN_CHECK_TIMEOUT)
     except Exception:
         return set()
-    have = {p.get("name") for p in profiles if isinstance(p, dict)}
-    return {n for n in names if n not in have}
-
-
-async def _update_board(context, chat_id, force_new: bool = False):
-    """Создаёт/обновляет «доску» заказа для чата. force_new — прислать новое
-    сообщение (новый заказ); иначе редактируем существующее на месте."""
-    accounts, msg_id = await asyncio.to_thread(_board_data, chat_id)
-    text = _render_board(accounts)
-    if msg_id and not force_new:
-        try:
-            await context.bot.edit_message_text(text, chat_id=int(chat_id), message_id=msg_id)
-            return
-        except Exception as exc:
-            # «текст не изменился» — доска уже актуальна, НЕ шлём копию (иначе при
-            # авто-ретрае каждые 10 мин сотруднику капал бы дубль доски)
-            if "not modified" in str(exc).lower():
-                return
-            pass  # сообщение удалено/слишком старое — пошлём новое
-    try:
-        sent = await context.bot.send_message(int(chat_id), text)
-        await asyncio.to_thread(_board_save, chat_id, sent.message_id)
-    except Exception:
-        pass
+    norm = undetectable.norm_name           # лишний пробел — не опечатка, профиль найдётся
+    have = {norm(p.get("name")) for p in profiles if isinstance(p, dict)}
+    return {n for n in names if norm(n) not in have}
 
 
 async def on_text(update, context):
@@ -1593,7 +1666,8 @@ async def on_text(update, context):
         def _save_other():
             ticket = db.new_ticket()        # одна заявка = один id (группировка на сайте)
             with db.connect() as conn:
-                for i, nm in enumerate(names):          # i — место в заявке (порядок на сайте)
+                known = dict.fromkeys(db.known_names(conn, names).values())
+                for i, nm in enumerate(known):          # i — место в заявке (порядок на сайте)
                     db.request_replacement(conn, nm, requested_by=who,
                                            requested_chat=str(chat_id), reason=reason,
                                            ticket=ticket, pos=i)
@@ -1601,7 +1675,7 @@ async def on_text(update, context):
         await asyncio.to_thread(_save_other)
         await update.message.reply_text(f"Заявки приняты: {len(names)}",
                                         reply_markup=_menu_markup(role))
-        await _update_board(context, chat_id, force_new=True)
+        await _sync_tickets(context)
         await _notify(context, _staff_ids(),
                       f"Новые заявки на замену от {who} ({reason_label(reason)}): "
                       + ", ".join(names))
@@ -1701,17 +1775,11 @@ async def on_text(update, context):
             return
 
         def _save():
-            cancelled, chats = [], set()
             with db.connect() as conn:
-                for nm in names:
-                    if db.cancel_request(conn, nm):
-                        cancelled.append(nm)
-                        acc = db.get_account(conn, nm)
-                        if acc and acc.get("requested_chat"):
-                            chats.add(acc["requested_chat"])
-            return cancelled, chats
+                known = db.known_names(conn, names)
+                return [nm for nm in names if db.cancel_request(conn, known[nm])]
 
-        cancelled, chats = await asyncio.to_thread(_save)
+        cancelled = await asyncio.to_thread(_save)
         msg = f"Отменено заявок: {len(cancelled)}"
         if cancelled:
             msg += ": " + ", ".join(cancelled)
@@ -1719,8 +1787,7 @@ async def on_text(update, context):
         if not_found:
             msg += f"\nНе было активных заявок: {', '.join(not_found)}"
         await update.message.reply_text(msg, reply_markup=_menu_markup(role))
-        for chat in chats:                       # обновим доску заявителя
-            await _update_board(context, chat)
+        await _sync_tickets(context)
         return
 
     # --- выдающий: выдача кредов под конкретную заявку (после кнопки) ---
@@ -1745,11 +1812,10 @@ async def on_text(update, context):
                     n = db.fulfill_request(conn, name, cred["vk_login"], cred["vk_password"],
                                            idx=idx)
                 except db.LoginTakenError as exc:   # логин уже у другого аккаунта
-                    return 0, None, exc
-                acc = db.get_account(conn, name) if n else None
-                return n, (acc.get("requested_chat") if acc else None), None
+                    return 0, exc
+                return n, None
 
-        n, req_chat, taken = await asyncio.to_thread(_save)
+        n, taken = await asyncio.to_thread(_save)
         if taken:
             await update.message.reply_text(
                 f"⛔ Не выдано для {name}: логин {taken.login} уже выдан — "
@@ -1760,8 +1826,7 @@ async def on_text(update, context):
             await update.message.reply_text(
                 f"✅ Выдано для {name}. Профиль пересоздастся и залогинится фоном.",
                 reply_markup=_menu_markup(role))
-            if req_chat:
-                await _update_board(context, req_chat)
+            await _sync_tickets(context)
         else:
             await update.message.reply_text(
                 f"⚠️ Заявка на «{name}» не найдена (возможно, уже выдана или опечатка в имени).",
@@ -1780,14 +1845,15 @@ async def on_text(update, context):
             return
 
         def _save():
-            done, missing, taken, chats = [], [], [], set()
+            done, missing, taken = [], [], []
             antik = worker.antik_snapshot()       # живой /list — до транзакции
             with db.connect() as conn:
                 db.lock_writes(conn)
                 idx = db.LoginIndex(conn, antik)  # один снимок; осколки логин не держат
+                known = db.known_names(conn, [it["name"] for it in items])
                 for it in items:
                     try:
-                        n = db.fulfill_request(conn, it["name"], it["vk_login"],
+                        n = db.fulfill_request(conn, known[it["name"]], it["vk_login"],
                                                it["vk_password"], idx=idx)
                     except db.LoginTakenError as exc:   # логин уже у другого аккаунта
                         taken.append(f"{it['name']} (логин {exc.login} уже у "
@@ -1795,14 +1861,11 @@ async def on_text(update, context):
                         continue
                     if n:
                         done.append(it["name"])
-                        acc = db.get_account(conn, it["name"])
-                        if acc and acc.get("requested_chat"):
-                            chats.add(acc["requested_chat"])
                     else:
                         missing.append(it["name"])
-            return done, missing, taken, chats
+            return done, missing, taken
 
-        done, missing, taken, chats = await asyncio.to_thread(_save)
+        done, missing, taken = await asyncio.to_thread(_save)
         lines_in = len([ln for ln in text.splitlines() if ln.strip()])
         # Проверка совпадения имён: показываем, что совпало с заявками, а что НЕТ.
         msg = f"✅ Выдано ({len(done)}): " + (_cap_list(done, 30, ", ") or "—")
@@ -1815,8 +1878,7 @@ async def on_text(update, context):
         if len(items) < lines_in:
             msg += f"\nНе разобрано строк: {lines_in - len(items)} (формат `имя логин:пароль`)"
         await update.message.reply_text(msg, reply_markup=_menu_markup(role))
-        for chat in chats:                       # обновим доску заявителя (fulfilled)
-            await _update_board(context, chat)
+        await _sync_tickets(context)
         return
 
     await cmd_start(update, context)
@@ -1892,11 +1954,6 @@ async def _job_login(context):
         secs = res.get("seconds")
         log.info("логин %s: %s%s", res["name"], res["result"],
                  f" за {secs}s" if secs is not None else "")
-    # Обновляем «доску» заказа каждого заявителя, чей профиль изменился (на месте,
-    # одним сообщением, вместо потока отдельных уведомлений).
-    chats = {res["notify"][0] for res in results or [] if res.get("notify")}
-    for chat in chats:
-        await _update_board(context, chat)
     # Капча требует ручной проверки — отдельно пингуем админов.
     captcha = [res["name"] for res in results or [] if res.get("result") == "captcha"]
     if captcha:
@@ -1932,7 +1989,10 @@ async def _job_notify(context):
 
     Успех → sent. Временный сбой (сеть/429) → +1 попытка и повтор на следующем тике
     (до db.NOTIFY_MAX_ATTEMPTS). Безнадёжная ошибка (бот заблокирован) → гасим сразу,
-    чтобы не долбить Telegram. Раз в сутки чистим старые записи."""
+    чтобы не долбить Telegram. Раз в сутки чистим старые записи.
+    Здесь же — сообщения заявок (_sync_tickets)."""
+    await _sync_tickets(context)
+
     def take():
         with db.connect() as conn:
             return db.take_unsent(conn, limit=50)

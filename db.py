@@ -63,9 +63,14 @@ CREATE TABLE IF NOT EXISTS accounts (
     old_profile  TEXT,   -- JSON {proxy, group} старого профиля на время пересоздания
     updated_at   TEXT
 );
-CREATE TABLE IF NOT EXISTS boards (
-    chat_id    TEXT PRIMARY KEY,   -- чат заявителя
-    message_id INTEGER             -- id «доски» заказа для редактирования на месте
+-- Одна заявка — одно сообщение в Telegram: бот правит его на месте (bot._sync_tickets).
+CREATE TABLE IF NOT EXISTS ticket_msgs (
+    ticket     TEXT PRIMARY KEY,   -- id заявки (replacements.ticket)
+    chat_id    TEXT,               -- чат заявителя
+    message_id INTEGER,            -- сообщение с заявкой; NULL — ещё не отправлено
+    text       TEXT,               -- что в нём сейчас написано
+    closed     INTEGER DEFAULT 0,  -- 1 — все аккаунты завершены, больше не следим
+    updated_at TEXT
 );
 CREATE TABLE IF NOT EXISTS roles (
     chat_id TEXT PRIMARY KEY,      -- кому выдан доступ: chat_id ИЛИ @username (добавляется из бота)
@@ -260,8 +265,7 @@ _LATER_COLUMNS_REPL = (
 NEEDS_LOGIN_STATUSES = ("created", "replaced",
                         "created_no_cloud_id", "replaced_no_cloud_id")
 
-# Шаблоны уведомлений заявителю (кладутся в очередь notifications, шлёт бот).
-NOTIFY_FULFILLED = "\U0001F6E0 Заявка взята в работу: {name}"
+# Уведомление заявителю о замене БЕЗ заявки (заявки ведёт одно сообщение, ticket_msgs).
 NOTIFY_DONE = "✅ Замена готова: {name}"
 
 
@@ -320,6 +324,7 @@ def init(conn) -> None:
     for col, coltype in _LATER_COLUMNS_REPL:
         if col not in rcols:
             conn.execute(f"ALTER TABLE replacements ADD COLUMN {col} {coltype}")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_repl_ticket ON replacements(ticket)")
     ncols = {r[1] for r in conn.execute("PRAGMA table_info(notifications)").fetchall()}
     for col, coltype in _LATER_COLUMNS_NOTIF:
         if col not in ncols:
@@ -558,6 +563,39 @@ def purge_notifications(conn, keep_days: int = 14, now: str | None = None) -> in
     return cur.rowcount
 
 
+# --- одно сообщение на заявку --------------------------------------------------
+
+def ticket_msg_watch(conn, ticket: str, chat_id, now: str | None = None) -> None:
+    """Вести сообщение этой заявки: бот пришлёт его, а дальше правит при смене статусов.
+    Закрытую заявку, в которой снова что-то поменялось, открывает заново."""
+    if ticket and str(chat_id or "").strip():
+        conn.execute("INSERT INTO ticket_msgs(ticket, chat_id, updated_at) VALUES(?,?,?) "
+                     "ON CONFLICT(ticket) DO UPDATE SET closed=0",
+                     (ticket, str(chat_id).strip(), now or _now()))
+
+
+def ticket_msgs_open(conn) -> list[dict]:
+    """Незакрытые сообщения заявок; rows — аккаунты каждой в том порядке, как их вписали.
+    status — статус аккаунта сейчас, None — записи об аккаунте уже нет."""
+    msgs = {r["ticket"]: {**dict(r), "rows": []} for r in conn.execute(
+        "SELECT * FROM ticket_msgs WHERE closed=0 ORDER BY rowid")}
+    for r in conn.execute(
+            "SELECT r.ticket, r.name, r.requested_at, r.fulfilled_at, r.finished_at, r.result, "
+            "CASE WHEN a.name IS NULL THEN NULL ELSE COALESCE(a.status, '') END AS status, a.action "
+            "FROM ticket_msgs m JOIN replacements r ON r.ticket=m.ticket "
+            "LEFT JOIN accounts a ON a.name=r.name "
+            "WHERE m.closed=0 ORDER BY r.req_pos IS NULL, r.req_pos, r.id"):
+        if r["ticket"] in msgs:
+            msgs[r["ticket"]]["rows"].append(dict(r))
+    return list(msgs.values())
+
+
+def ticket_msg_save(conn, ticket: str, message_id, text: str, closed: bool,
+                    now: str | None = None) -> None:
+    conn.execute("UPDATE ticket_msgs SET message_id=?, text=?, closed=?, updated_at=? "
+                 "WHERE ticket=?", (message_id, text, int(closed), now or _now(), ticket))
+
+
 def set_status(conn, name: str, status: str, now: str | None = None) -> None:
     prev = conn.execute(
         "SELECT status, requested_chat FROM accounts WHERE name=?", (name,)).fetchone()
@@ -572,11 +610,14 @@ def set_status(conn, name: str, status: str, now: str | None = None) -> None:
         # уведомляем ТОЛЬКО если замена была открыта (т.е. вход завершает реальную заявку).
         # Иначе любой повторный вход/ретрай через месяц снова дёргал бы сотрудника —
         # requested_chat в строке остаётся навсегда и сам по себе не признак заявки.
-        was_open = _repl_open(conn, name) is not None
+        was_open = _repl_open(conn, name)
         repl_finish(conn, name, status, now)
         if was_open and prev and (prev["requested_chat"] or ""):
-            enqueue_notify(conn, prev["requested_chat"],
-                           NOTIFY_DONE.format(name=name), now)
+            if was_open["ticket"]:       # статус сменится в сообщении самой заявки
+                ticket_msg_watch(conn, was_open["ticket"], prev["requested_chat"], now)
+            else:
+                enqueue_notify(conn, prev["requested_chat"],
+                               NOTIFY_DONE.format(name=name), now)
 
 
 def set_cloud_id(conn, name: str, cloud_id: str, now: str | None = None) -> None:
@@ -932,6 +973,32 @@ def pw_print(name: str, password: str) -> str:
     return hashlib.sha256(((name or "").strip() + "\n" + password).encode("utf-8")).hexdigest()[:24]
 
 
+def is_blank(a: dict) -> bool:
+    """Пустая запись-дубль: заявку на неё отменили, а за ней ничего нет — ни профиля, ни
+    логина, ни куков, ни начатого дела. Сам по себе статус «заявка отменена» пустоты не
+    значит: он бывает и у живого аккаунта."""
+    return (a.get("status") or "") in ("", "cancelled") and not any(
+        str(a.get(k) or "").strip() for k in
+        ("profile_id", "cloud_id", "vk_login", "vk_password", "vk_id", "cookies",
+         "request", "action", "held_action", "old_profile"))
+
+
+def known_names(conn, names) -> dict:
+    """{имя, как вписали: имя, как оно записано в панели}. Лишний пробел и регистр — тот же
+    аккаунт: иначе заявка на «2.2.1 Иван» заводила вторую запись рядом с «2.2.1  Иван»
+    (2026-12). Из нескольких подходящих — живая и непустая, затем совпавшая буква в букву.
+    Нет ни одной — имя остаётся как есть."""
+    from undetectable import norm_name
+    names = [str(n or "").strip() for n in names]
+    want, found = {norm_name(n) for n in names if n}, {}
+    if want:
+        for a in list_accounts(conn):
+            if norm_name(a["name"]) in want:
+                found.setdefault(norm_name(a["name"]), []).append(a)
+    return {n: min(found[norm_name(n)], key=lambda a: (is_removed(a), is_blank(a), a["name"] != n))["name"]
+            if found.get(norm_name(n)) else n for n in names}
+
+
 def rename_account(conn, old: str, new: str, now: str | None = None) -> None:
     """Меняет имя аккаунта вместе с его историей: журнал, замены, правки VK. Можно ли —
     решает вызывающий (antik_names): имя свободно, по аккаунту ничего не идёт."""
@@ -982,6 +1049,7 @@ def request_replacement(conn, name: str, requested_by: str | None = None,
         (requested_by, requested_chat, reason, old_pw, now, name),
     )
     repl_start(conn, name, requested_by, requested_chat, now, reason, ticket, pos)
+    ticket_msg_watch(conn, ticket, requested_chat, now)
     log_event(conn, name, "request", requested_by or "", now)
     return True
 
@@ -1174,20 +1242,6 @@ def set_nick(conn, chat_id, nick: str) -> None:
 def get_nick(conn, chat_id) -> str | None:
     row = conn.execute("SELECT nick FROM nicks WHERE chat_id=?", (str(chat_id),)).fetchone()
     return row["nick"] if row else None
-
-
-def get_board(conn, chat_id: str) -> int | None:
-    """id сообщения-доски заказа для чата (или None)."""
-    row = conn.execute("SELECT message_id FROM boards WHERE chat_id=?", (str(chat_id),)).fetchone()
-    return row["message_id"] if row else None
-
-
-def set_board(conn, chat_id: str, message_id: int) -> None:
-    conn.execute(
-        "INSERT INTO boards(chat_id, message_id) VALUES(?, ?) "
-        "ON CONFLICT(chat_id) DO UPDATE SET message_id=excluded.message_id",
-        (str(chat_id), message_id),
-    )
 
 
 def delete_account(conn, name: str) -> int:

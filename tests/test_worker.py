@@ -29,32 +29,18 @@ def test_login_batch_nothing_to_do(conn):
     assert worker.login_batch(conn, login_fn=lambda a: "logged_in") == []
 
 
-def test_login_batch_success_sets_status_and_notify(conn):
+def test_login_batch_success_sets_status(conn):
     _ready(conn, "vk-1", status="replaced", chat="555")
     res = worker.login_batch(conn, login_fn=lambda a: "logged_in", now="T2")
     assert res[0]["name"] == "vk-1" and res[0]["result"] == "logged_in"
-    assert res[0]["notify"] == ("555", "✅ Замена готова: профиль vk-1 залогинен.")
     assert db.get_account(conn, "vk-1")["status"] == "logged_in"
 
 
-def test_login_batch_notifies_on_failure(conn):
+def test_login_batch_failure_sets_status(conn):
     _ready(conn, "vk-1", status="created", chat="555")
     res = worker.login_batch(conn, login_fn=lambda a: "failed", now="T2")
     assert res[0]["result"] == "failed"
-    assert res[0]["notify"][0] == "555" and "не удалось" in res[0]["notify"][1]
     assert db.get_account(conn, "vk-1")["status"] == "failed"
-
-
-def test_login_batch_no_notify_on_flood(conn):
-    _ready(conn, "vk-1", status="created", chat="555")
-    res = worker.login_batch(conn, login_fn=lambda a: "flood_control", now="T2")
-    assert res[0]["notify"] is None          # flood — не финал, не уведомляем
-
-
-def test_login_batch_no_notify_without_chat(conn):
-    _ready(conn, "vk-1", status="replaced", chat=None)
-    res = worker.login_batch(conn, login_fn=lambda a: "logged_in", now="T2")
-    assert res[0]["notify"] is None          # некого уведомлять
 
 
 def test_login_batch_respects_concurrency_limit(conn):
@@ -96,7 +82,6 @@ def test_login_batch_flags_bad_proxy_on_failure(conn):
     res = worker.login_batch(conn, login_fn=lambda a: "failed", now="T2",
                              proxy_alive=lambda p: False)        # прокси мёртвый
     assert res[0]["result"] == "bad_proxy"
-    assert "прокси" in res[0]["notify"][1].lower()
 
 
 def test_login_batch_keeps_failed_if_proxy_ok(conn):
@@ -307,9 +292,9 @@ def test_locked_profile_not_notified_to_requester(conn):
     Блокировку чинит админ (пинг админам — в bot._job_login)."""
     import undetectable
     _ready(conn, "lk3", status="created", chat="555")
-    res = worker.login_batch(conn, login_fn=lambda a: (_ for _ in ()).throw(
+    worker.login_batch(conn, login_fn=lambda a: (_ for _ in ()).throw(
         undetectable.ProfileLockedError("Profile is locked")), now="T2")
-    assert res[0]["notify"] is None
+    assert db.take_unsent(conn) == []
 
 
 def test_locked_profile_not_auto_retried(conn):
@@ -568,9 +553,9 @@ def test_login_batch_vk_blocked_hands_creds_to_profile(conn, monkeypatch):
     _ready(conn, "vk-1")
     calls = []
     monkeypatch.setattr(worker, "_handoff_to_human", lambda acc, **k: calls.append(acc["name"]) or True)
-    res = worker.login_batch(conn, login_fn=lambda a: "vk_blocked", now="T2")
+    worker.login_batch(conn, login_fn=lambda a: "vk_blocked", now="T2")
     assert calls == ["vk-1"]
-    assert res[0]["notify"] is None          # сотруднику о проблеме не пишем
+    assert db.take_unsent(conn) == []        # сотруднику о проблеме не пишем
     assert db.get_account(conn, "vk-1")["status"] == "vk_blocked"
 
 

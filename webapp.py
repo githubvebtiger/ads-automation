@@ -807,8 +807,10 @@ def api_request(body: RequestBody, u: dict = Depends(require("admin", "issuer", 
             chat = str(u["chat_id"])
             who = u["username"] or str(u["chat_id"])
         nick = _nick_of(conn, chat) if u["role"] == "user" else ""
+        known = db.known_names(conn, _names_of(body.names))
         for raw in (body.names or "").split("\n"):
-            name, proxy = _split_name_proxy(raw)
+            asked, proxy = _split_name_proxy(raw)
+            name = known.get(asked, "")             # как аккаунт записан в панели
             if not name or name in seen:
                 continue
             seen.add(name)
@@ -821,7 +823,7 @@ def api_request(body: RequestBody, u: dict = Depends(require("admin", "issuer", 
                 owner = db.owner_chat(conn, name)
                 if owner and owner != chat:
                     acc = db.get_account(conn, name) or {}
-                    folder = (acc.get("folder") or "").strip() or live_folders.get(name, "")
+                    folder = (acc.get("folder") or "").strip() or live_folders.get(asked, "")
                     if not _folder_is_mine(folder, nick):
                         foreign.append(name)
                         continue
@@ -869,6 +871,12 @@ def api_request_preview(body: RequestBody, u: dict = Depends(require("admin", "i
     live_folders = _live_folders([n for n, _ in pairs]) if pairs and not staff else {}
     with db.connect() as conn:
         nick = None if staff else _nick_of(conn, chat)
+        known = db.known_names(conn, [n for n, _ in pairs])
+        live_folders = {known.get(n, n): f for n, f in live_folders.items()}
+        first: dict = {}
+        for n, p in pairs:
+            first.setdefault(known[n], p)
+        pairs = list(first.items())
         accs = {n: db.get_account(conn, n) or {} for n, _ in pairs}
         if not staff:
             def _mine(name):
@@ -933,12 +941,21 @@ def _need_proxy(conn, names, profiles) -> set:
     return need
 
 
+def _panel_names(conn, body) -> None:
+    """Имена строк — как аккаунты записаны в панели (лишний пробел, регистр): вставленный
+    список иначе не нашёл бы заявку или завёл бы вторую запись того же аккаунта."""
+    known = db.known_names(conn, [it.name for it in body.items])
+    for it in body.items:
+        it.name = known[(it.name or "").strip()]
+
+
 @app.post("/api/fulfill")
 def api_fulfill(body: FulfillBody, u: dict = Depends(require("admin", "issuer"))):
     """Выдать креды под заявки (ставит action=replace, воркер пересоздаст и войдёт)."""
     done, missing, need_proxy, taken = [], [], [], []
     antik = worker.antik_snapshot()        # сеть — до транзакции; один /list на всю выдачу
     with db.connect() as conn:
+        _panel_names(conn, body)
         blocked = _need_proxy(conn, [(it.name or "").strip() for it in body.items], antik.profiles)
         db.lock_writes(conn)
         idx = db.LoginIndex(conn, antik)   # один снимок логинов; осколки (профиль удалён) не держат
@@ -975,6 +992,7 @@ def replace_items(body: FulfillBody, allow=None) -> dict:
     done, bad, need_proxy, taken, refused = [], [], [], [], []
     antik = worker.antik_snapshot()        # сеть — до транзакции; один /list на всю выдачу
     with db.connect() as conn:
+        _panel_names(conn, body)
         blocked = _need_proxy(conn, [(it.name or "").strip() for it in body.items], antik.profiles)
         db.lock_writes(conn)
         idx = db.LoginIndex(conn, antik)   # один снимок логинов; осколки (профиль удалён) не держат

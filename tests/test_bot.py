@@ -269,19 +269,6 @@ def test_summarize_by_employee():
     assert "Итого: ✅2 / ⏳1 / ⚠️1" in txt
 
 
-def test_render_board():
-    assert "пусто" in bot._render_board([])
-    txt = bot._render_board([
-        {"name": "vk-1", "status": "logged_in"},
-        {"name": "vk-2", "status": "requested"},
-        {"name": "vk-3", "status": "failed"},
-    ])
-    assert "✅ 1 / ⏳ 1 / ⚠️ 1" in txt          # сводный счётчик
-    assert "vk-1 — ✅ готов" in txt
-    assert "vk-2 — ⏳ ждёт выдачи" in txt
-    assert "vk-3 — ❌ не вышло" in txt
-
-
 def test_welcome_text_covers_all_roles():
     # /start показывает онбординг по роли (включая «нет доступа» = None)
     for r in ("admin", "issuer", "user", None):
@@ -292,8 +279,6 @@ def test_needs_2fa_counts_as_problem():
     # needs_2fa/captcha ждут ручного действия — в сводке это «проблема», не «ждёт»
     assert bot._status_class("needs_2fa") == "problem"
     assert bot._status_class("captcha") == "problem"
-    txt = bot._render_board([{"name": "vk-1", "status": "needs_2fa"}])
-    assert "✅ 0 / ⏳ 0 / ⚠️ 1" in txt
 
 
 def test_read_log_tail(monkeypatch, tmp_path):
@@ -306,18 +291,6 @@ def test_read_log_tail(monkeypatch, tmp_path):
 def test_read_log_tail_missing(monkeypatch, tmp_path):
     monkeypatch.setattr(bot, "LOG_FILE", tmp_path / "nope.log")
     assert bot._read_log_tail(5) is None
-
-
-def test_board_get_set():
-    c = sqlite3.connect(":memory:")
-    c.row_factory = sqlite3.Row
-    db.init(c)
-    assert db.get_board(c, "555") is None
-    db.set_board(c, "555", 4242)
-    assert db.get_board(c, "555") == 4242
-    db.set_board(c, "555", 9999)             # перезапись
-    assert db.get_board(c, "555") == 9999
-    c.close()
 
 
 def test_parse_role_lines():
@@ -770,7 +743,7 @@ def test_job_login_respects_window_and_pace(monkeypatch, tmp_path):
     monkeypatch.setattr(bot, "datetime", types.SimpleNamespace(now=lambda tz=None: clock["now"]))
     monkeypatch.setattr(bot, "_login_last_start", None)
     monkeypatch.setattr(bot, "_login_window_was_open", None)
-    queue = {"items": [{"name": "a", "result": "logged_in", "notify": None, "seconds": 1.0}]}
+    queue = {"items": [{"name": "a", "result": "logged_in", "seconds": 1.0}]}
     calls = []
 
     def fake_batch(conn, login_fn, concurrency):
@@ -796,7 +769,7 @@ def test_job_login_respects_window_and_pace(monkeypatch, tmp_path):
     clock["mono"] = 1090.0; queue["items"] = []; tick()
     assert calls == [1000.0, 1090.0]                     # пора, но очередь пуста
     clock["mono"] = 1095.0; queue["items"] = [{"name": "b", "result": "logged_in",
-                                               "notify": None, "seconds": 1.0}]; tick()
+                                               "seconds": 1.0}]; tick()
     assert calls == [1000.0, 1090.0, 1095.0]             # пустой тик темп не сдвинул
 
 

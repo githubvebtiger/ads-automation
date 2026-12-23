@@ -139,3 +139,40 @@ def test_take_checks_again(conn):
     conn.execute("UPDATE accounts SET status='created'")
     r = antik_names.take(conn, [_p("P1", NEW)], [(OLD, NEW), ("нет такого", "x")])
     assert not r["renamed"] and len(r["skipped"]) == 2 and db.get_account(conn, OLD)
+
+
+TWO, ONE = "2.2.1  Иван Ильич", "2.2.1 Иван Ильич"            # два пробела и один
+
+
+def _twin(c):
+    _row(c, TWO, pid="P1")
+    db.request_replacement(c, ONE, "Тест", "777")
+    db.cancel_request(c, ONE)
+
+
+def test_blank_cancelled_twin_does_not_block_rename(conn):
+    _twin(conn)
+    p = [_p("P1", TWO)]
+    want = [{"name": TWO, "new": ONE, "resumes": False, "drops": [ONE]}]
+    assert antik_names.plan(conn, p, [TWO])["rename"] == want
+    assert db.get_account(conn, ONE)                              # показ ничего не удаляет
+    assert antik_names.take(conn, p, [(TWO, ONE)])["renamed"] == want
+    assert [(a["name"], a["profile_id"]) for a in db.list_accounts(conn)] == [(ONE, "P1")]
+
+
+@pytest.mark.parametrize("field,value", [
+    ("vk_login", "+1"), ("profile_id", "P9"), ("cloud_id", "C9"), ("cookies", "[]"),
+    ("request", "requested"), ("action", "replace"), ("status", "failed"), ("vk_id", "7")])
+def test_twin_with_anything_inside_is_kept(conn, field, value):
+    _twin(conn)
+    conn.execute(f"UPDATE accounts SET {field}=? WHERE name=?", (value, ONE))
+    assert "уже есть запись" in _why(conn, [_p("P1", TWO)], TWO)
+
+
+def test_known_names(conn):
+    _twin(conn)
+    ask = lambda *n: db.known_names(conn, n)  # noqa: E731
+    assert ask(ONE) == {ONE: TWO}                                 # пустой дубль — не аккаунт
+    assert ask("2.2.1 иван ильич", "9.9.9 Нет") == {"2.2.1 иван ильич": TWO, "9.9.9 Нет": "9.9.9 Нет"}
+    conn.execute("UPDATE accounts SET vk_login='+1' WHERE name=?", (ONE,))
+    assert ask(ONE, TWO) == {ONE: ONE, TWO: TWO}                  # обе живые — буква в букву
