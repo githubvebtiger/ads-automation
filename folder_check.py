@@ -8,7 +8,6 @@
 import re
 from collections import Counter, defaultdict
 
-import antik_names
 import db
 import undetectable
 
@@ -21,8 +20,8 @@ def _nat(s) -> list:
 
 
 def slot(name) -> str:
-    """«2.2.1  Имя» и «2.2.1. Имя» → «2.2.1»; имя без номера → ""."""
-    m = re.match(r"\d+(?:\.\d+)+(?=\.?(?:\s|$))", antik_names.clean(name))
+    """«2.2.1  Имя», «2.2.1. Имя» и слитное «2.2.1Имя» → «2.2.1»; имя без номера → ""."""
+    m = re.match(r"\d+(?:\.\d+)+(?!\d|\.\d)", undetectable.clean_name(name))
     return m.group(0) if m else ""
 
 

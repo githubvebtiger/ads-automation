@@ -2064,14 +2064,14 @@ def _sweep_started_profiles() -> list[str]:
     защита от утечки браузеров сохраняется."""
     import undetectable
     with db.connect() as conn:
-        managed = {a["name"] for a in db.list_accounts(conn)}
-    busy = manual_hold.held()
+        managed = {undetectable.norm_name(a["name"]) for a in db.list_accounts(conn)}
+    busy = {undetectable.norm_name(n) for n in manual_hold.held()}
     if busy & managed:
         log.info("метёлка: пропускаю занятые вручную: %s", ", ".join(sorted(busy & managed)))
     managed -= busy
     stopped = []
     for p in undetectable.started_profiles():
-        if p.get("name") in managed:
+        if undetectable.norm_name(p.get("name")) in managed:
             try:
                 undetectable.stop_profile(str(p.get("id")))
                 try:                        # снять облачную блокировку (красный замок)
@@ -2333,6 +2333,7 @@ async def _job_orphan(context):
     """Периодическая сверка осколков: профиль удалён в антике, а строка в БД осталась.
     Ничего не удаляем автоматически: помечаем (список в настройках) и пингуем админа
     только о НОВЫХ находках."""
+    await asyncio.to_thread(antik_names.tidy)     # до сверки: ей достанутся уже верные имена
     try:
         res = await asyncio.to_thread(_orphan_scan)
     except Exception:

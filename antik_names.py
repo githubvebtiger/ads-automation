@@ -7,7 +7,10 @@ plan() только показывает, что поменяется; take() м
 увидел и подтвердил. Список профилей (сеть) читает вызывающий — до транзакции.
 """
 
+import logging
+import os
 import re
+import time
 from collections import Counter, defaultdict
 
 import db
@@ -21,13 +24,11 @@ FREE_STATUSES = IDLE_STATUSES | {CONFLICT_STATUS, "requested", "retry_exhausted"
                                  "password_locked", "vk_blocked"}
 
 
-def clean(name) -> str:
-    """Имя без лишних пробелов: «12.4.3  Михаил» → «12.4.3 Михаил»."""
-    return " ".join(str(name or "").split())
+clean = undetectable.clean_name          # «12.4.3  Михаил», «12.4.3Михаил» → «12.4.3 Михаил»
 
 
 def _code(name) -> str:
-    m = re.match(r"\d+(?:\.\d+)+(?=\s|$)", clean(name))
+    m = re.match(r"\d+(?:\.\d+)+(?!\d|\.\d)", clean(name))
     return m[0] if m else ""
 
 
@@ -145,3 +146,117 @@ def take(conn, profiles, pairs, by: str = "") -> dict:
                      + (f" ({by})" if by else ""))
         done.append(r)
     return {"renamed": done, "skipped": skipped, "same": [n for n in got["same"] if n in pairs]}
+
+
+# --- лишние пробелы и слитный номер: исправляем сами ------------------------------------
+#
+# Сравнение имён (undetectable.norm_name) такие различия уже не видит, поэтому правка ничего
+# не решает за человека: тот же номер, те же слова. VK_TIDY_NAMES=0 — не править.
+
+log = logging.getLogger("vkbot")
+TIDY = os.environ.get("VK_TIDY_NAMES", "1") != "0"
+TIDY_BY_HAND, TIDY_JOB = 30, 150        # профилей за раз: по кнопке человек ждёт ответа
+TIDY_PROBES = 3                         # столько первых не переименовались — дальше не пробуем
+
+
+def _renamed(want: dict) -> set:
+    """Какие из {id: новое имя} антик показывает уже с новым именем: ответу «успешно» не
+    верим — неизвестное ему поле он молча пропускает."""
+    ok = set()
+    for i in range(max(1, undetectable.MOVE_VERIFY_TRIES)):
+        if i or undetectable.MOVE_VERIFY_PAUSE:
+            time.sleep(undetectable.MOVE_VERIFY_PAUSE)
+        try:
+            ok = {str(p.get("id")) for p in undetectable.list_profiles() if isinstance(p, dict)
+                  and p.get("name") == want.get(str(p.get("id")), object())}
+        except undetectable.UndetectableError:
+            continue
+        if len(ok) == len(want):
+            break
+    return ok
+
+
+def _tidy_antik(limit: int) -> list:
+    """Профили с номером, чьё имя записано с лишними пробелами или слитно. Открытые и
+    залоченные не трогаем (дойдёт очередь в другой раз), одноимённые — тоже: их разбирает
+    человек. Первый профиль — проба: не переименовался, значит антик так не умеет."""
+    profiles = [p for p in undetectable.list_profiles() if isinstance(p, dict) and p.get("id")]
+    same = Counter(undetectable.norm_name(p.get("name")) for p in profiles)
+    held = {undetectable.norm_name(n) for n in manual_hold.held()}
+    todo = [p for p in profiles if _code(p.get("name")) and clean(p["name"]) != p["name"]
+            and str(p.get("status") or "").lower() not in ("started", "locked")
+            and same[undetectable.norm_name(p["name"])] == 1
+            and undetectable.norm_name(p["name"]) not in held][:limit]
+    done, sent, misses = [], {}, 0
+
+    def settle():
+        ok = _renamed(sent) if sent else set()
+        done.extend([old[i], sent[i]] for i in sent if i in ok)
+        n = len(sent) - len(ok)
+        sent.clear()
+        return n
+    old = {str(p["id"]): p["name"] for p in todo}
+    for p in todo:
+        pid = str(p["id"])
+        try:
+            undetectable.update_profile(pid, {"name": clean(p["name"])})
+            sent[pid] = clean(p["name"])
+        except undetectable.UndetectableTransportError:
+            break                               # антик не отвечает — остальные в другой раз
+        except undetectable.UndetectableError as exc:
+            log.warning("имя в антике не исправить: %s: %s", p["name"], exc)
+            misses += 1
+        if not done:                            # проба ещё не удалась
+            misses += settle()
+            if misses >= TIDY_PROBES:
+                log.warning("имена в антике не меняются — прекращаю")
+                break
+    settle()
+    return done
+
+
+def _tidy_panel(conn) -> list:
+    """То же для записей панели. Ждущие выдачи и занятые не трогаем: по прежнему имени
+    сейчас пишет сайт или бот. Имя занято непустой записью — разбирает человек."""
+    db.lock_writes(conn)
+    rows = db.list_accounts(conn)
+    taken = defaultdict(list)
+    for a in rows:
+        taken[undetectable.norm_name(a["name"])].append(a)
+    editing, held = db.vk_edit_busy(conn), manual_hold.held()
+    done = []
+    for a in rows:
+        name, new = a["name"], clean(a["name"])
+        if not new or new == name or db.is_removed(a) or db.is_blank(a) \
+                or (a.get("request") or "") == "requested" or _busy(a, editing, held):
+            continue
+        others = [o for o in taken[undetectable.norm_name(name)] if o["name"] != name]
+        if any(not db.is_blank(o) or o["name"] in editing | held for o in others):
+            continue
+        for o in others:
+            db.delete_account(conn, o["name"])
+        db.rename_account(conn, name, new)
+        db.log_event(conn, new, "note", f"имя исправлено, раньше — «{name}»")
+        done.append([name, new])
+    return done
+
+
+def tidy(limit: int = TIDY_JOB) -> dict:
+    """Правит имена в антике и в панели: {"antik": [[было, стало]], "panel": [...]}.
+    Сбой не мешает тому, кто позвал: имена и так сравниваются без учёта пробелов."""
+    out = {"antik": [], "panel": []}
+    if not TIDY:
+        return out
+    try:
+        out["antik"] = _tidy_antik(limit)
+    except Exception:
+        log.exception("правка имён в антике: ошибка — пропускаю")
+    try:
+        with db.connect() as conn:
+            out["panel"] = _tidy_panel(conn)
+    except Exception:
+        log.exception("правка имён в панели: ошибка — пропускаю")
+    for where, pairs in out.items():
+        for old, new in pairs:
+            log.info("имя исправлено (%s): «%s» → «%s»", where, old, new)
+    return out

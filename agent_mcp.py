@@ -869,7 +869,7 @@ def t_vk_check_results(agent, args):
             if at >= since:                 # файл дописывается по порядку: последняя строка — итог
                 # по имени, а не id профиля: после замены у аккаунта новый профиль,
                 # и бан старого не должен висеть рядом со свежим «активен»
-                last[_norm(r.get("аккаунт")) or r.get("id профиля") or ""] = r
+                last[undetectable.norm_name(r.get("аккаунт")) or r.get("id профиля") or ""] = r
     rows = list(last.values())
     counts: dict = {}
     for r in rows:
@@ -1047,7 +1047,7 @@ def _state(a) -> str:
 
 def t_find_accounts(agent, args):
     q = _norm(args.get("folder"))
-    name_q = _norm(args.get("name"))
+    name_q = _norm(undetectable.clean_name(args.get("name")))
     cls = _norm(args.get("state"))
     within = _num(args, "updated_within_hours", 0, 0, 24 * 90)
     older = _num(args, "not_updated_hours", 0, 0, 24 * 90)
@@ -1071,8 +1071,8 @@ def t_find_accounts(agent, args):
                 continue
             if q and not _folder_hit(a.get("folder"), q):
                 continue
-            if name_q and not (_norm(a.get("name")).startswith(name_q) if name_q[0].isdigit()
-                               else name_q in _norm(a.get("name"))):
+            nm = _norm(undetectable.clean_name(a.get("name")))
+            if name_q and not (nm.startswith(name_q) if name_q[0].isdigit() else name_q in nm):
                 continue                    # «2.1.» — с начала имени, иначе нашлись бы 12.1.x
             if chat is not None and str(a.get("requested_chat") or "") != str(chat):
                 continue

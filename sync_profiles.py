@@ -110,7 +110,7 @@ def _do_create(acc, create_profile, to_cloud, get_profile, proxy_type,
             to_cloud([pid], group=cloud_group)
         except Exception as exc:
             errors.append(f"перенос в папку: {exc}")
-    config = {"name": acc["name"], "os": "Windows", "browser": "Chrome"}
+    config = {"name": undetectable.clean_name(acc["name"]), "os": "Windows", "browser": "Chrome"}
     _screen = pick_screen()
     if _screen:
         # Оба имени сразу. Раньше Undetectable понимал «screen», после обновления —

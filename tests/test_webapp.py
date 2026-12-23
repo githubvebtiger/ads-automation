@@ -2810,6 +2810,22 @@ def test_antik_sync_button_pings_admins_about_confirmed_orphans_once(client, mon
     assert bot._orphan_scan() == ({"1.7.1 A"}, set())            # и фоновая не продублирует
 
 
+def test_antik_sync_button_tidies_names_first(client, monkeypatch):
+    import undetectable
+    profiles = [{"id": "P1", "name": "7.5.2Игорь А", "cloud_group": "Г"}]
+    monkeypatch.setattr(undetectable, "list_profiles", lambda **k: [dict(p) for p in profiles])
+    monkeypatch.setattr(undetectable, "update_profile", lambda pid, cfg: profiles[0].update(cfg))
+    monkeypatch.setattr(undetectable, "MOVE_VERIFY_PAUSE", 0)
+    with db.connect() as c:
+        db.set_role(c, "777", "issuer")
+        db.upsert_account(c, {"name": "7.5.2Игорь А", "vk_login": "+7", "vk_password": "p"})
+        c.execute("UPDATE accounts SET profile_id='P1', status='logged_in'")
+    r = _sync(client).json()
+    assert r["ok"] and r["tidied"] == [{"name": "7.5.2Игорь А", "new": "7.5.2 Игорь А"}]
+    assert profiles[0]["name"] == "7.5.2 Игорь А" and r["names"]["rename"] == [] == r["pending"]
+    assert _sync(client).json()["tidied"] == []
+
+
 def test_background_scan_still_marks_and_reports_what_button_only_showed(client, monkeypatch):
     with db.connect() as c:
         db.set_role(c, "777", "issuer")

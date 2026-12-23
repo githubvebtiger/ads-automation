@@ -987,8 +987,8 @@ def known_names(conn, names) -> dict:
     """{имя, как вписали: имя, как оно записано в панели}. Лишний пробел и регистр — тот же
     аккаунт: иначе заявка на «2.2.1 Иван» заводила вторую запись рядом с «2.2.1  Иван»
     (2026-12). Из нескольких подходящих — живая и непустая, затем совпавшая буква в букву.
-    Нет ни одной — имя остаётся как есть."""
-    from undetectable import norm_name
+    Нет ни одной — имя новое: сразу без лишних пробелов и слитного номера."""
+    from undetectable import clean_name, norm_name
     names = [str(n or "").strip() for n in names]
     want, found = {norm_name(n) for n in names if n}, {}
     if want:
@@ -996,7 +996,7 @@ def known_names(conn, names) -> dict:
             if norm_name(a["name"]) in want:
                 found.setdefault(norm_name(a["name"]), []).append(a)
     return {n: min(found[norm_name(n)], key=lambda a: (is_removed(a), is_blank(a), a["name"] != n))["name"]
-            if found.get(norm_name(n)) else n for n in names}
+            if found.get(norm_name(n)) else clean_name(n) for n in names}
 
 
 def rename_account(conn, old: str, new: str, now: str | None = None) -> None:
@@ -1399,10 +1399,14 @@ def upsert_accounts_checked(conn, accounts: list[dict], now: str | None = None,
     lock_writes(conn)
     idx = LoginIndex(conn, antik)
     n = 0
+    known = known_names(conn, [a.get("name") for a in accounts])
     for a in accounts:
-        name = a.get("name") or ""           # как пишет upsert_account — без обрезки
+        name = a.get("name") or ""
         if not name.strip():
             continue
+        if not get_account(conn, name):      # точной записи нет: та же с другими пробелами или новая
+            name = known[name.strip()]
+            a = {**a, "name": name}
         deleting = (a.get("action") or "").strip().lower() == "delete"
         owners = [] if deleting else idx.new_duplicate_owners(name, a.get("vk_login"))
         if owners:

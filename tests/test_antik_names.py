@@ -176,3 +176,96 @@ def test_known_names(conn):
     assert ask("2.2.1 иван ильич", "9.9.9 Нет") == {"2.2.1 иван ильич": TWO, "9.9.9 Нет": "9.9.9 Нет"}
     conn.execute("UPDATE accounts SET vk_login='+1' WHERE name=?", (ONE,))
     assert ask(ONE, TWO) == {ONE: ONE, TWO: TWO}                  # обе живые — буква в букву
+
+
+# --- лишние пробелы и слитный номер правятся сами ----------------------------------------
+
+class _Antik:
+    """Антик, который переименовывает: ignore — отвечает «успешно», но имя не меняет."""
+
+    def __init__(self, monkeypatch, profiles, ignore=(), locked=()):
+        import undetectable as u
+        self.profiles, self.sent = profiles, []
+
+        def update(pid, cfg):
+            assert list(cfg) == ["name"]                     # больше ничего в профиле не трогаем
+            self.sent.append(pid)
+            if pid in locked:
+                raise u.UndetectableError("Profile is locked")
+            if pid not in ignore and "*" not in ignore:
+                next(p for p in profiles if p["id"] == pid)["name"] = cfg["name"]
+        monkeypatch.setattr(u, "list_profiles", lambda **k: [dict(p) for p in profiles])
+        monkeypatch.setattr(u, "update_profile", update)
+        monkeypatch.setattr(u, "MOVE_VERIFY_PAUSE", 0)
+
+    def names(self):
+        return {p["id"]: p["name"] for p in self.profiles}
+
+
+def test_tidy_fixes_names_in_antik_and_panel(conn, monkeypatch):
+    a = _Antik(monkeypatch, [
+        _p("P1", "7.5.2Игорь Владимирович"), _p("P2", "2.2.1  Иван  Петров"), _p("P3", "1.1.1 Олег"),
+        {**_p("P4", "1.1.2  Открыт"), "status": "Started"}, {**_p("P5", "1.1.3Замок"), "status": "Locked"},
+        _p("P6", "Заметки  команды"), _p("P7", "3.1.1  Дубль"), _p("P8", "3.1.1 Дубль", "другая"),
+        _p("P9", "4.1.1  Бронь")])
+    manual_hold.hold("4.1.1 Бронь", 5)
+    _row(conn, "2.2.1  Иван  Петров", pid="P2")
+    conn.commit()
+    r = antik_names.tidy()
+    assert a.names() == {"P1": "7.5.2 Игорь Владимирович", "P2": "2.2.1 Иван Петров", "P3": "1.1.1 Олег",
+                         "P4": "1.1.2  Открыт", "P5": "1.1.3Замок", "P6": "Заметки  команды",
+                         "P7": "3.1.1  Дубль", "P8": "3.1.1 Дубль", "P9": "4.1.1  Бронь"}
+    assert a.sent == ["P1", "P2"] and len(r["antik"]) == 2
+    assert r["panel"] == [["2.2.1  Иван  Петров", "2.2.1 Иван Петров"]]
+    got = db.get_account(conn, "2.2.1 Иван Петров")
+    assert got["profile_id"] == "P2" and "раньше" in db.account_log(conn, got["name"])[0]["detail"]
+    assert antik_names.tidy() == {"antik": [], "panel": []} and a.sent == ["P1", "P2"]
+
+
+def test_tidy_stops_when_antik_only_says_ok(conn, monkeypatch):
+    a = _Antik(monkeypatch, [_p(f"P{i}", f"1.1.{i}  Имя") for i in range(1, 9)], ignore="*")
+    assert antik_names.tidy()["antik"] == [] and len(a.sent) == antik_names.TIDY_PROBES
+
+
+def test_tidy_goes_on_past_one_refusal_and_keeps_the_limit(conn, monkeypatch):
+    a = _Antik(monkeypatch, [_p(f"P{i}", f"1.1.{i}  Имя") for i in range(1, 9)], locked=("P1", "P4"))
+    assert [n for _o, n in antik_names.tidy(limit=5)["antik"]] == ["1.1.2 Имя", "1.1.3 Имя", "1.1.5 Имя"]
+    assert a.sent == ["P1", "P2", "P3", "P4", "P5"]
+
+
+def test_tidy_leaves_busy_waiting_and_twin_records(conn, monkeypatch):
+    _Antik(monkeypatch, [_p("X", "9.9.9 Имя")])
+    _row(conn, "1.1.1  Ждёт", status="requested", request="requested")
+    _row(conn, "1.1.2  Входит", status="created", pid="A")
+    _row(conn, "1.1.3  Замена", action="replace", pid="B")
+    _row(conn, "1.1.4  Два", pid="C")
+    _row(conn, "1.1.4 Два", pid="D")                          # живой двойник: решает человек
+    _row(conn, "1.1.5  Пустой двойник", pid="E")
+    conn.execute("INSERT INTO accounts(name, status) VALUES('1.1.5 Пустой двойник', 'cancelled')")
+    conn.commit()
+    assert antik_names.tidy()["panel"] == [["1.1.5  Пустой двойник", "1.1.5 Пустой двойник"]]
+    assert db.get_account(conn, "1.1.5 Пустой двойник")["profile_id"] == "E"
+    assert len(db.list_accounts(conn)) == 6
+
+
+def test_tidy_survives_silent_antik_and_can_be_switched_off(conn, monkeypatch):
+    import undetectable as u
+
+    def down(**k):
+        raise u.UndetectableError("нет связи")
+    monkeypatch.setattr(u, "list_profiles", down)
+    _row(conn, "2.2.1  Иван", pid="P2")
+    conn.commit()
+    monkeypatch.setattr(antik_names, "TIDY", False)
+    assert antik_names.tidy() == {"antik": [], "panel": []}
+    monkeypatch.setattr(antik_names, "TIDY", True)
+    assert antik_names.tidy() == {"antik": [], "panel": [["2.2.1  Иван", "2.2.1 Иван"]]}
+
+
+def test_new_records_are_created_with_a_clean_name(conn):
+    _row(conn, "2.2.1  Иван", pid="P2")
+    assert db.known_names(conn, ["2.2.1Иван", "7.5.2Игорь", "7.5.3  Пётр"]) == {
+        "2.2.1Иван": "2.2.1  Иван", "7.5.2Игорь": "7.5.2 Игорь", "7.5.3  Пётр": "7.5.3 Пётр"}
+    db.upsert_accounts_checked(conn, [{"name": "2.2.1Иван", "vk_login": "+5", "vk_password": "x"},
+                                      {"name": "7.5.2Игорь", "vk_login": "+6", "vk_password": "x"}])
+    assert {a["name"] for a in db.list_accounts(conn)} == {"2.2.1  Иван", "7.5.2 Игорь"}

@@ -542,9 +542,7 @@ def _norm_reason(reason: str) -> str | None:
 # (нулевой ширины, метки направления письма). Один такой в конце строки делал
 # последним «словом» не прокси, и вся строка — вместе с тем, что стояло после имени, —
 # уходила в имя профиля. Меняем на пробел, а не выбрасываем: слова не должны слипаться.
-_INVISIBLE = dict.fromkeys(
-    [0x00AD, 0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0x2060, 0xFEFF,
-     *range(0x202A, 0x202F), *range(0x2066, 0x206A)], " ")
+_INVISIBLE = undetectable.INVISIBLE
 _PROXY_HOST = re.compile(r"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$")
 _INNER_COLON = re.compile(r"[^:]:[^:]")              # «что-то:что-то», а не «слово:» и не «:»
 _IP_LIKE = re.compile(r"^[0-9]+(\.[0-9]+)+$")
@@ -902,7 +900,8 @@ def _antik_names(names) -> set | None:
     if all(not a or a.get("cloud_id") or a.get("profile_id") for a in accs):
         return None
     try:
-        return {p.get("name") for p in undetectable.list_profiles() if isinstance(p, dict)}
+        return {undetectable.norm_name(p.get("name")) for p in undetectable.list_profiles()
+                if isinstance(p, dict)}
     except Exception:
         return None
 
@@ -913,7 +912,7 @@ def _no_profile(acc: dict, antik: set | None) -> bool:
     создать вручную. Если антик недоступен — считаем, что профиль есть (не мешаем)."""
     if acc.get("cloud_id") or acc.get("profile_id") or antik is None:
         return False
-    return (acc.get("name") or "") not in antik
+    return undetectable.norm_name(acc.get("name")) not in antik
 
 
 def _need_proxy(conn, names, profiles) -> set:
@@ -1222,6 +1221,8 @@ def api_antik_sync(body: AntikSyncBody | None = None,
     try:
         confirm = {n for n in (body.confirm if body else []) if n}
         admins = bot._admin_all() if confirm else set()    # читает роли — до транзакции сверки
+        # первый шаг сверки: сразу правим имена с лишними пробелами и слитным номером
+        tidied = antik_names.tidy(limit=antik_names.TIDY_BY_HAND) if not confirm else {}
         info: dict = {}
         res = bot._orphan_scan(info, only=confirm, notify=admins)
         if res is None:
@@ -1238,6 +1239,9 @@ def api_antik_sync(body: AntikSyncBody | None = None,
                 "freed": sorted(new),                      # отмечены этим вызовом
                 "names": {k: (info.get("names") or {}).get(k) or []      # имя в антике другое
                           for k in ("rename", "skipped")},
+                # имена, исправленные сейчас: одно и то же имя в антике и в панели — одна строка
+                "tidied": [{"name": old, "new": new} for new, old in
+                           {n: o for o, n in tidied.get("panel", []) + tidied.get("antik", [])}.items()],
                 "antik_at": db._now()}
     finally:
         _antik_sync_lock.release()

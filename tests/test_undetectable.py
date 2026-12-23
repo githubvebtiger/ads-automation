@@ -162,6 +162,18 @@ def test_resolve_miss_raises(monkeypatch):
         u.resolve_profile_id("does-not-exist")
 
 
+def test_name_with_glued_number_or_extra_spaces_is_the_same_name():
+    same = ["7.5.2 Игорь Владимирович", "7.5.2Игорь Владимирович", "7.5.2  Игорь   Владимирович ",
+            "7.5.2\u00a0Игорь\u200b Владимирович", "7.5.2. Игорь Владимирович", "7.5.2.ИГОРЬ владимирович"]
+    assert {u.norm_name(n) for n in same} == {"7.5.2 игорь владимирович"}
+    assert u.clean_name("7.5.2Игорь  Владимирович ") == "7.5.2 Игорь Владимирович"
+    assert u.clean_name("7.5.2. Игорь") == "7.5.2. Игорь"            # точку не навязываем
+    for n in ("[Лисбоа] Горилла 5", "vk-79990000000", "Имя2", "7 Игорь", "7.5.12 Игорь", ""):
+        assert u.clean_name(n) == n
+    assert u.norm_name("7.5.1 Игорь") != u.norm_name("7.5.12 Игорь")
+    assert u.base_name("7.5.2Игорь Владимирович 2") == "7.5.2 игорь владимирович"
+
+
 def test_norm_and_base_name():
     assert u.norm_name("  9.2.1   Илья  ") == "9.2.1 илья"
     assert u.base_name("9.2.1 Илья Игоревич 2") == "9.2.1 илья игоревич"

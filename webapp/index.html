@@ -1218,7 +1218,7 @@ function drawDetBody(p,tickets,list){
   if((ITAB==="folder"||ITAB==="nofill")&&!cnt[ITAB]) ITAB="all";
   const iq=IQ.trim().toLowerCase();
   let vis=items.filter(a=>{ const okT= ITAB==="waiting"?a.status==="requested" : ITAB==="problem"?a.cls==="problem" : ITAB==="ready"?a.cls==="ok" : ITAB==="nofill"?(a.fill==="wait"||a.fill==="run") : ITAB==="folder"?fldOdd(a) : true;
-    return okT && (!iq || (a.name||"").toLowerCase().includes(iq)); });
+    return okT && (!iq || nmFind(a.name).includes(nmFind(iq))); });
   vis.sort((a,b)=>GORDER[bucket(a)]-GORDER[bucket(b)] || reqCmp(a,b));
   // счётчик кнопки = что РЕАЛЬНО выдастся: только видимые строки, без «в работе» и
   // без остановленных (paused — ручной стоп оператора, массовая выдача его не отменяет)
@@ -1701,7 +1701,7 @@ async function antikSync(btn){
   try{
     let r=await post(); if(!btn) tst.classList.remove("show");
     if(!r.ok){ await fail(r); return; }
-    const moved=r.moved||[]; let pend=r.pending||[], freed=[];
+    const moved=r.moved||[], tidied=r.tidied||[]; let pend=r.pending||[], freed=[];
     if(pend.length&&await confirmModal({danger:true,icon:"⚠",title:"Профиля в антике нет",okText:"Освободить логины",cancelText:"Не трогать",
         message:"Антик не показал профиль у <b>"+pend.length+"</b>:<br>"+cut(pend,esc)+"<br><br>Если эти профили действительно удалили — освободите их логины, тогда их можно выдать другим аккаунтам. Если профили на месте — не трогайте: антик мог не дочитать облако."})){
       if(!btn) toast("Проверяю ещё раз…",120000);
@@ -1712,6 +1712,7 @@ async function antikSync(btn){
     const nm=r.names||{}, named=(nm.rename||[]).length?await askAntikNames(nm):[];
     if(named===null) return;
     const m="Профилей в антике: <b>"+r.profiles+"</b>.<br><br>"+
+      (tidied.length?"Пробелы в имени исправлены у <b>"+tidied.length+"</b>:<br>"+cut(tidied,x=>esc(x.new))+"<br><br>":"")+
       (named.length?"Имя взято из антика у <b>"+named.length+"</b>.<br><br>":"")+
       ((nm.skipped||[]).length&&!(nm.rename||[]).length?namesSkipped(nm.skipped)+"<br><br>":"")+
       (moved.length?"Папка обновлена у <b>"+moved.length+"</b>:<br>"+cut(moved,x=>esc(x.name)+" → "+esc(x.new)):"Папки без изменений.")+"<br><br>"+
@@ -3367,7 +3368,7 @@ function drawAcc(){
   const base=flat?ACC:(ACCFOLDER===ACC_NONE?none:folders[ACCFOLDER]);
   const cnt={}; ACCTABS.forEach(d=>cnt[d[0]]=base.filter(d[2]).length);
   const f=ACCTABS.find(d=>d[0]===ACCTAB)||ACCTABS[0], q=ACCQ.trim().toLowerCase();
-  const rows=base.filter(f[2]).filter(a=>!q||(a.name||"").toLowerCase().includes(q)||(a.requested_by||"").toLowerCase().includes(q));
+  const rows=base.filter(f[2]).filter(a=>!q||nmFind(a.name).includes(nmFind(q))||(a.requested_by||"").toLowerCase().includes(q));
   rows.sort((a,b)=>packCmp(a.name,b.name));
   const total=rows.length, size=ACCSIZE||total||1, pages=Math.max(1,Math.ceil(total/size));
   if(ACCPAGE>=pages) ACCPAGE=pages-1;                    // список сократился — не оставаться на пустой странице
@@ -3471,18 +3472,18 @@ function openBulkReplace(){
     '<div class="pg-w"></div>'+
     '<div class="pg-f"><button class="btn" id="bcancel">Отмена</button><button class="btn pri" id="bapply"></button></div></div>';
   const ta=o.querySelector("#bta"), tbl=o.querySelector("#btbl"), warnBox=o.querySelector(".pg-w"), ok=o.querySelector("#bapply");
-  const known=new Set((ACC||[]).map(a=>a.name));
+  const known=new Set((ACC||[]).map(a=>nmSquash(a.name)));
   const cell=(t,cls)=>'<div class="'+cls+'" title="'+esc(t)+'">'+esc(t)+'</div>';
   let good=[], busy=false;
   function render(){ const ls=bulkLines(ta.value); good=ls.filter(x=>!x.bad);
-    const bad=ls.length-good.length, cnt={}; good.forEach(x=>{ cnt[x.name]=(cnt[x.name]||0)+1; });
-    const fresh=x=>known.size>0&&!known.has(x.name), colonOf=x=>/:$/.test(x.password);
+    const bad=ls.length-good.length, cnt={}; good.forEach(x=>{ const k=nmSquash(x.name); cnt[k]=(cnt[k]||0)+1; });
+    const fresh=x=>known.size>0&&!known.has(nmSquash(x.name)), colonOf=x=>/:$/.test(x.password);
     const dup=Object.keys(cnt).filter(k=>cnt[k]>1).length, nw=good.filter(fresh).length, colon=good.filter(colonOf).length;
     const px=good.some(x=>x.proxy);
     tbl.style.setProperty("--pgc","minmax(0,1.3fr) minmax(0,1fr) minmax(0,1fr)"+(px?" minmax(0,1.3fr)":""));
     tbl.innerHTML=ls.length?'<div class="r h"><div>Аккаунт</div><div>Логин</div><div>Пароль</div>'+(px?'<div>Прокси</div>':'')+'</div>'+
       ls.map(x=>x.bad?'<div class="r"><div class="nm bad">строка '+x.line+'</div>'+cell(x.raw,"v mono bad sp")+'</div>'
-        :'<div class="r">'+cell(x.name,"nm"+((cnt[x.name]>1||fresh(x))?" w":""))+cell(x.login,"v mono")+cell(x.password,"v mono"+(colonOf(x)?" w":""))+(px?cell(x.proxy||"","v mono"):"")+'</div>').join(""):"";
+        :'<div class="r">'+cell(x.name,"nm"+((cnt[nmSquash(x.name)]>1||fresh(x))?" w":""))+cell(x.login,"v mono")+cell(x.password,"v mono"+(colonOf(x)?" w":""))+(px?cell(x.proxy||"","v mono"):"")+'</div>').join(""):"";
     const notes=[];
     if(bad) notes.push({cls:"bad",text:bad+" "+plural(bad,"строку","строки","строк")+" не разобрать — нужен вид имя логин:пароль или имя логин:пароль прокси. Исправьте или удалите."});
     if(colon) notes.push({cls:"w",text:"У "+colon+" "+plural(colon,"пароля","паролей","паролей")+" "+PG_COLON,act:"Убрать двоеточия",fix:"colon"});
@@ -3512,6 +3513,10 @@ function openBulkReplace(){
 }
 // Прокси после пароля (через пробел или двоеточие) раньше терялся или уходил в пароль.
 // extra — что-то лишнее после пароля, что на прокси не похоже.
+// Имена без учёта пробелов и регистра: «7.5.2Игорь» и «7.5.2  Игорь» — один аккаунт (на
+// сервере то же правило, undetectable.norm_name)
+const nmSquash=s=>String(s||"").toLowerCase().replace(/\s+/g,"").replace(/^(\d+(?:\.\d+)+)\.(?=\D|$)/,"$1");
+const nmFind=s=>String(s||"").toLowerCase().replace(/\s+/g,"");
 function parseBulk(text){ const out=[]; (text||"").split(/\r?\n/).forEach(line=>{ line=line.trim(); const ci=line.indexOf(":"); if(ci<0) return;
   const before=line.slice(0,ci).trim().split(/\s+/).filter(Boolean); const after=line.slice(ci+1).trim().split(/\s+/).filter(Boolean);
   if(before.length<2||!after.length) return;

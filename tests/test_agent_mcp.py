@@ -691,6 +691,15 @@ def test_agent_sees_folder_contents_and_where_the_missing_went(client, monkeypat
     assert "нет" in _tool(client, key, "folder_profiles", {"folder": "нету"})["error"]
 
 
+@pytest.mark.parametrize("name, want", [
+    ("7.5.2Игорь Владимирович", "7.5.2"), ("7.5.2  Игорь", "7.5.2"), ("7.5.2. Игорь", "7.5.2"),
+    ("7.5.12Игорь", "7.5.12"), ("7.5.2", "7.5.2"), ("7.5.2.Игорь", "7.5.2"),
+    ("Игорь 7.5.2", ""), ("7 Игорь", ""), ("", "")])
+def test_slot_is_read_even_when_glued_to_the_name(name, want):
+    import folder_check
+    assert folder_check.slot(name) == want
+
+
 def test_folder_check_remembers_accounts_the_sync_moved_out(client, monkeypatch):
     """Сверка уже переписала папку в панели — след остаётся в журнале."""
     import worker

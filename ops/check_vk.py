@@ -301,7 +301,7 @@ def check(profile: dict, inspect=None, hold_min: int = 15) -> tuple[str, str]:
     см. ops/vk_edit.py); hold_min — на сколько минут бронь от метёлки бота."""
     from playwright.sync_api import sync_playwright
     pid, name = str(profile["id"]), profile.get("name") or ""
-    if name in manual_hold.held():
+    if undetectable.norm_name(name) in {undetectable.norm_name(n) for n in manual_hold.held()}:
         return BUSY, "занят вручную"
     if str(undetectable.get_profile(pid).get("status")).lower() in ("started", "locked"):
         return BUSY, "профиль открыт или залочен"
