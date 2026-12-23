@@ -132,14 +132,15 @@ KINDS = {                                   # в этом порядке и по
 SPARE = (TAKEN, MOVED, BANNED, NO_FOLDER)   # похоже, не нужны
 
 
-def _renamed_folders(conn, have: set) -> dict:
+def _renamed_folders(conn, have) -> dict:
     """{старое название: нынешнее} — папку переименовали в антике, а у записи без профиля в
-    панели осталось прежнее. Видно по журналу соседей, чьи профили живы."""
+    панели осталось прежнее. Видно по журналу соседей, чьи профили живы. Все названия —
+    через norm: лишний пробел не делает папку другой."""
     to = defaultdict(Counter)
     for r in conn.execute("SELECT detail FROM account_log WHERE kind='folder_sync'"):
         m = _SYNC.match(r[0] or "")
         if m:
-            to[m["old"]][m["new"]] += 1
+            to[norm(m["old"])][norm(m["new"])] += 1
     out = {}
     for old in to:
         cur, seen = old, set()
@@ -162,9 +163,12 @@ def lost(conn, profiles, results=None) -> dict:
     accounts = db.list_accounts(conn)
     gone = set(worker.find_orphans(accounts, profiles))
     slots = defaultdict(dict)               # папка → {номер: имя профиля}
+    have = {}                               # папка → как она названа в антике
     for p in profiles:
-        slots[undetectable._folder_of(p)][slot(p.get("name"))] = p.get("name") or ""
-    have = {f for f in slots if f}
+        at = undetectable._folder_of(p)
+        slots[norm(at)][slot(p.get("name"))] = p.get("name") or ""
+        if norm(at):
+            have[norm(at)] = at
     renamed = _renamed_folders(conn, have)
     with_profile = [a for a in accounts if not db.is_removed(a) and a["name"] not in gone
                     and (a.get("profile_id") or a.get("cloud_id"))]
@@ -180,7 +184,7 @@ def lost(conn, profiles, results=None) -> dict:
         if name not in gone:
             continue
         was = (a.get("folder") or "").strip()
-        folder, status = renamed.get(was, was), (a.get("status") or "").strip()
+        folder, status = renamed.get(norm(was), norm(was)), (a.get("status") or "").strip()
         other = slots[folder].get(slot(name), "") if folder in have and slot(name) else ""
         moved = logins.get(cookie_convert._login_key(a.get("vk_login"))) \
             if (a.get("vk_login") or "").strip() else None
@@ -199,7 +203,7 @@ def lost(conn, profiles, results=None) -> dict:
             kind, note = LOST, ""
         else:
             kind, note = UNCLEAR, ""
-        items.append({"name": name, "folder": folder, "kind": kind, "note": note, "status": status,
+        items.append({"name": name, "folder": have.get(folder, was), "kind": kind, "note": note, "status": status,
                       "entered": entered.get(name) or "", "employee": a.get("requested_by") or "",
                       "has_credentials": bool((a.get("vk_login") or "").strip()
                                               and (a.get("vk_password") or "").strip()),

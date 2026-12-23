@@ -85,3 +85,15 @@ def test_short_antik_list_is_not_trusted(conn, monkeypatch, capsys):
     assert lost_profiles.main() == 0 and "не весь список" in capsys.readouterr().out
     monkeypatch.setattr(undetectable, "list_profiles", lambda **k: [])
     assert lost_profiles.main() == 1
+
+
+def test_folder_with_extra_spaces_is_the_same_folder(conn):
+    live = _fill(conn)
+    _row(conn, "8.9.1 Пробел", folder="[Г]  1")
+    _row(conn, "1.1.4 Старый", folder="[Г]  1")
+    _row(conn, "8.9.2 Пробел", folder="[Старое]  1")
+    conn.commit()
+    got = {x["name"]: (x["kind"], x["folder"]) for x in folder_check.lost(conn, live)["items"]}
+    assert got["8.9.1 Пробел"] == got["8.9.2 Пробел"] == ("lost", "[Г] 1")
+    assert got["1.1.4 Старый"] == ("slot_taken", "[Г] 1")
+    assert got["8.8.4 Нет папки"] == ("folder_gone", "[Ушла] 9")
