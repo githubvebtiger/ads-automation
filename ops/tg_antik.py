@@ -305,7 +305,7 @@ def _close_profile(undetectable, pid: str) -> str:
     except Exception:
         stopped = False
     try:
-        undetectable.unlock_profile(pid)
+        undetectable.release_lock(pid)      # дать сохраниться, зависший замок снять
     except Exception:
         pass
     return "" if stopped else "профиль не закрылся сам — закройте его в антике"

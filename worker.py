@@ -282,6 +282,22 @@ def _classify_error(exc: Exception) -> str:
 
 
 
+def _wave(queue: list[dict], n: int) -> list[dict]:
+    """Первые n из очереди, без одинаковых прокси и логинов: два входа сразу с одного
+    адреса или в один аккаунт VK — верный повод для лимита. Пропущенный войдёт следующим."""
+    from vk_edit import proxy_key
+    wave, seen = [], set()
+    for acc in queue:
+        keys = {k for k in (("proxy", proxy_key(acc.get("proxy"))),
+                            ("login", (acc.get("vk_login") or "").strip().lower())) if k[1]}
+        if not keys & seen:
+            wave.append(acc)
+            seen |= keys
+        if len(wave) == n:
+            break
+    return wave
+
+
 def login_batch(conn, login_fn, concurrency: int = 1, now=None,
                 clock=time.perf_counter, proxy_alive=None) -> list[dict]:
     """Логинит до `concurrency` профилей из очереди ОДНОЙ волной (параллельно).
@@ -293,7 +309,7 @@ def login_batch(conn, login_fn, concurrency: int = 1, now=None,
     {name, result, notify, seconds} (seconds — время входа этого аккаунта).
     """
     n = max(1, concurrency)
-    candidates = db.accounts_needing_login(conn)[:n]
+    candidates = _wave(db.accounts_needing_login(conn), n)
     if not candidates:
         return []
 

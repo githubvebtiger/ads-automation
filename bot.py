@@ -147,7 +147,6 @@ TEST_WEBAPP_URL = os.environ.get("VK_TEST_WEBAPP_URL", "").strip()
 # без ops\run-bot.ps1, поэтому правка обёртки на прод не влияет.
 # Пока держим 1: в логе flood_control приходил парами из одной волны, и хочется
 # исключить влияние параллельности, прежде чем возвращать 2.
-LOGIN_CONCURRENCY = int(os.environ.get("VK_LOGIN_CONCURRENCY", "1"))
 # Проверять прокси при добавлении аккаунтов (мёртвые отклоняются сразу).
 CHECK_PROXY_ON_ADD = os.environ.get("VK_CHECK_PROXY_ON_ADD", "1") == "1"
 # Сколько заявок показывать кнопками «Выдать»; больше — только список + пачка.
@@ -1916,7 +1915,7 @@ _login_window_was_open: bool | None = None
 
 
 async def _job_login(context):
-    """Логинит волну готовых профилей (до LOGIN_CONCURRENCY параллельно) и шлёт уведомления.
+    """Логинит волну готовых профилей (сколько сразу — login_schedule.parallel) и шлёт уведомления.
 
     Запускается часто (LOGIN_TICK), а входит только когда пускает расписание:
     окно по МСК и не чаще interval_sec (см. login_schedule)."""
@@ -1944,7 +1943,7 @@ async def _job_login(context):
     def run():
         with db.connect() as conn:
             return worker.login_batch(conn, login_fn=main.login_account,
-                                      concurrency=LOGIN_CONCURRENCY)
+                                      concurrency=login_schedule.parallel(conn))
     t0 = time.monotonic()
     try:
         async with _worker_lock:
@@ -1954,7 +1953,8 @@ async def _job_login(context):
         _login_last_start = t0      # упавший вход тоже вход: темп держим
         return
     if results:                     # пустая очередь не сдвигает темп
-        _login_last_start = t0
+        # темп — на каждый вход: после волны из двух пауза двойная, входов в час не больше
+        _login_last_start = t0 + (len(results) - 1) * sched["interval_sec"]
     for res in results or []:
         secs = res.get("seconds")
         log.info("логин %s: %s%s", res["name"], res["result"],
@@ -2079,8 +2079,8 @@ def _sweep_started_profiles() -> list[str]:
         if undetectable.norm_name(p.get("name")) in managed:
             try:
                 undetectable.stop_profile(str(p.get("id")))
-                try:                        # снять облачную блокировку (красный замок)
-                    undetectable.unlock_profile(str(p.get("id")))
+                try:                        # дать сохраниться, зависший замок снять
+                    undetectable.release_lock(str(p.get("id")))
                 except Exception:
                     pass
                 stopped.append(str(p.get("name")))
@@ -2463,8 +2463,8 @@ def main() -> None:
             app.job_queue.run_repeating(_job_disk, interval=DISK_CHECK_INTERVAL, first=300)
         try:
             with db.connect() as conn:
-                sched = login_schedule.load(conn)
-            plan = "логин раз в %ss по %d" % (sched["interval_sec"], LOGIN_CONCURRENCY)
+                sched, at_once = login_schedule.load(conn), login_schedule.parallel(conn)
+            plan = "логин раз в %ss по %d" % (sched["interval_sec"], at_once)
             if sched["window_on"]:
                 plan += ", окно %s-%s МСК" % (sched["window_from"], sched["window_to"])
         except Exception:

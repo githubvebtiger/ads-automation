@@ -47,6 +47,7 @@ def test_login_batch_respects_concurrency_limit(conn):
     _ready(conn, "vk-1", status="created", chat="1")
     _ready(conn, "vk-2", status="created", chat="2")
     _ready(conn, "vk-3", status="created", chat="3")
+    conn.execute("UPDATE accounts SET vk_login=name")
     res = worker.login_batch(conn, login_fn=lambda a: "logged_in", concurrency=2, now="T2")
     assert len(res) == 2                      # за волну — не больше concurrency
 
@@ -644,3 +645,18 @@ def test_sync_folders_does_not_take_a_similar_names_folder(conn):
     profiles = [{"id": "P1", "name": "12.3.1", "cloud_group": "Иван 2"}]
     assert worker.sync_folders(conn, db.list_accounts(conn), profiles,
                                now="2026-10-12T15:00:00+00:00") == []
+
+
+def test_login_wave_skips_same_proxy_and_same_login(conn):
+    """Два входа сразу — только с разных прокси и в разные аккаунты; пропущенный
+    остаётся в очереди."""
+    _ready_proxy(conn, "vk-1", "1.2.3.4:8000:u:p")
+    _ready_proxy(conn, "vk-2", "http://1.2.3.4:8000:x:y")
+    _ready_proxy(conn, "vk-3", "5.6.7.8:8000:u:p")
+    _ready_proxy(conn, "vk-4", "9.9.9.9:8000:u:p")
+    for i in (1, 2, 4):
+        conn.execute("UPDATE accounts SET vk_login=? WHERE name=?", (f"+{i}", f"vk-{i}"))
+    q = db.accounts_needing_login(conn)
+    q.sort(key=lambda a: a["name"])
+    assert [a["name"] for a in worker._wave(q, 2)] == ["vk-1", "vk-4"]     # vk-3: логин как у vk-1
+    assert [a["name"] for a in worker._wave(q, 1)] == ["vk-1"]

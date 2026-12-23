@@ -552,3 +552,41 @@ def test_websockets_without_proxy_param(monkeypatch):
         return real(url, **kw)
     monkeypatch.setattr(wsc, "connect", old_connect)
     assert u.close_browser("P") is True
+
+
+# --- замок облачного профиля ----------------------------------------------------
+
+def _lock(monkeypatch, *statuses):
+    """/list по очереди отдаёт статусы (последний — дальше всегда); возвращает снятия замка."""
+    left, unlocked = list(statuses), []
+    monkeypatch.setattr(u, "get_profile",
+                        lambda pid: {"status": left.pop(0) if len(left) > 1 else left[0]})
+    monkeypatch.setattr(u, "unlock_profile", unlocked.append)
+    monkeypatch.setattr(u.time, "sleep", lambda s: None)
+    return unlocked
+
+
+def test_release_lock_lets_antik_save_the_profile_first(monkeypatch):
+    """Пока профиль пишется в облако, он Locked: снимем раньше — сервер отвергнет
+    сохранение («The profile status must be Locked»)."""
+    unlocked = _lock(monkeypatch, "Locked", "Locked", "Available")
+    assert u.release_lock("P", wait=30) is True and unlocked == []
+
+
+def test_release_lock_frees_only_a_stuck_lock(monkeypatch):
+    unlocked = _lock(monkeypatch, "Locked")
+    assert u.release_lock("P", wait=0) is True and unlocked == ["P"]
+
+
+def test_release_lock_never_touches_a_running_profile(monkeypatch):
+    unlocked = _lock(monkeypatch, "Started")
+    assert u.release_lock("P", wait=0) is False and unlocked == []
+
+
+def test_failed_graceful_close_is_written_to_the_log(monkeypatch, caplog):
+    import websockets.sync.client as wsc
+    _closing(monkeypatch)
+    monkeypatch.setattr(wsc, "connect", lambda *a, **k: (_ for _ in ()).throw(OSError("x")))
+    with caplog.at_level("WARNING"):
+        assert u.close_browser("P") is False
+    assert "не закрылся штатно" in caplog.text

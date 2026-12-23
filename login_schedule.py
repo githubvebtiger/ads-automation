@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 from datetime import datetime, timedelta, timezone
 
 MSK = timezone(timedelta(hours=3))
@@ -30,6 +31,8 @@ MIN_INTERVAL, MAX_INTERVAL = 10, 3600
 
 KEY_INTERVAL = "login_interval_sec"
 KEY_WINDOW = "login_window"
+KEY_PARALLEL = "login_parallel"
+PARALLEL_MAX = 2
 
 _HHMM = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 
@@ -103,6 +106,17 @@ def save(conn, cfg: dict, by: str = "") -> dict:
     return cfg
 
 
+def parallel(conn) -> int:
+    """Сколько входов вести сразу (1 или 2). Меняется командой `python login_schedule.py 2`,
+    бот перечитывает перед каждой волной."""
+    import db
+    try:
+        n = int(db.get_setting(conn, KEY_PARALLEL) or os.environ.get("VK_LOGIN_CONCURRENCY") or 1)
+    except ValueError:
+        n = 1
+    return max(1, min(n, PARALLEL_MAX))
+
+
 def _minute(now: datetime) -> int:
     t = now.astimezone(MSK)
     return t.hour * 60 + t.minute
@@ -147,3 +161,21 @@ def describe(cfg: dict, now: datetime) -> dict:
     return {**cfg, "per_hour_max": 3600 // cfg["interval_sec"],
             "open": is_open, "now_msk": now.astimezone(MSK).strftime("%H:%M"),
             "next_change_msk": nxt.strftime("%H:%M") if nxt else None}
+
+
+def main(argv: list[str]) -> int:
+    """python login_schedule.py [1|2] — сколько входов вести сразу; без числа — показать."""
+    import db
+    if len(argv) > 1 or (argv and argv[0] not in [str(n + 1) for n in range(PARALLEL_MAX)]):
+        print(f"Укажите число от 1 до {PARALLEL_MAX}: python login_schedule.py 2")
+        return 2
+    with db.connect() as conn:
+        if argv:
+            db.set_setting(conn, KEY_PARALLEL, argv[0], by="console")
+        n, pace = parallel(conn), load(conn)["interval_sec"]
+    print(f"Входы в VK: сразу {n}, в среднем не чаще одного в {pace} с")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

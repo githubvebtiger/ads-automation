@@ -503,8 +503,8 @@ class _Antik:
             raise self.stop
         return self.stop
 
-    def unlock_profile(self, pid):
-        self.calls.append(("unlock", pid))
+    def release_lock(self, pid):
+        self.calls.append(("release", pid))
 
 
 def test_open_profile_never_takes_a_browser_someone_has_open():
@@ -535,7 +535,7 @@ def test_closing_the_profile_never_spoils_the_result():
     assert antik._close_profile(_Antik(), "p1") == ""
     assert "закройте" in antik._close_profile(_Antik(stop=False), "p1")
     u = _Antik(stop=RuntimeError("antik is down"))
-    assert "закройте" in antik._close_profile(u, "p1") and ("unlock", "p1") in u.calls
+    assert "закройте" in antik._close_profile(u, "p1") and ("release", "p1") in u.calls
 
 
 def test_browser_failures_before_the_qr_do_not_touch_the_session_state():
@@ -755,7 +755,7 @@ def test_browser_timeout_still_closes_the_profile(monkeypatch, tmp_path):
     with pytest.raises(antik.ScriptError) as e:
         asyncio.run(antik.run(session, None, 5))
     assert (e.value.state, e.value.extra["stage"]) == ("error", "preflight")
-    assert ("stop", "p1") in u.calls and ("unlock", "p1") in u.calls
+    assert ("stop", "p1") in u.calls and ("release", "p1") in u.calls
 
 
 def test_unanswered_spambot_keeps_the_known_spamblock(env):

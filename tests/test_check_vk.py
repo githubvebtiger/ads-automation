@@ -97,11 +97,15 @@ def test_someone_elses_window_is_not_touched(monkeypatch, text):
 
 
 def test_profile_is_closed_after_a_failure(monkeypatch):
-    calls = []
+    calls, stuck = [], {"v": "Available"}
 
     def get(path, **kw):
         calls.append(path)
-        return {"data": {"debug_port": 1}} if "start" in path else {"data": {"P": {"name": "x"}}}
+        if path == "/profile/stop/P":
+            stuck["v"] = "Locked"                   # антик не снял замок сам
+        return {"data": {"debug_port": 1}} if "start" in path else \
+            {"data": {"P": {"name": "x", "status": stuck["v"]}}}
+    monkeypatch.setattr(undetectable, "LOCK_WAIT", 0)
     monkeypatch.setattr(undetectable, "_get", get)
     monkeypatch.setattr(cv, "CDP_TIMEOUT_MS", 500)
     with pytest.raises(Exception):
@@ -147,7 +151,7 @@ def test_browser_that_opens_late_is_closed(monkeypatch):
     calls = _late(monkeypatch, opens_after=5)
     with pytest.raises(undetectable.UndetectableTransportError):
         cv.check(_p("P", "1.1 Иван", "F"))
-    assert calls == ["/profile/start/P", "/profile/stop/P", "/profile/unlock/P"]
+    assert calls == ["/profile/start/P", "/profile/stop/P"]     # замка нет — снимать нечего
 
 
 def test_window_taken_by_the_bot_is_left_alone(monkeypatch):
@@ -265,7 +269,7 @@ def test_check_closes_profile_from_a_worker_thread(monkeypatch):
         return {"data": {}}
     monkeypatch.setattr(undetectable, "_get", get)
     monkeypatch.setattr(undetectable, "stop_profile_verified", lambda pid: True)
-    monkeypatch.setattr(undetectable, "unlock_profile", lambda pid: None)
+    monkeypatch.setattr(undetectable, "release_lock", lambda pid: True)
     monkeypatch.setattr(cv, "LATE_START", 0)
     box = []
 

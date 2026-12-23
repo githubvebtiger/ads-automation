@@ -280,7 +280,7 @@ def close(pid: str, name: str, sure: bool, cid: str = "") -> None:
     if not closed:
         raise LeftOpen(name)
     try:
-        undetectable.unlock_profile(pid)    # наш же замок: иначе профиль не откроют
+        undetectable.release_lock(pid)      # наш же замок: дать сохраниться, зависший снять
     except undetectable.UndetectableError:
         print(f"  ⚠ {name}: не снялся замок — если профиль не открывается, снимите его в антике")
 

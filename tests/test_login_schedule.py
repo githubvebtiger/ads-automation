@@ -124,3 +124,19 @@ def test_describe_for_panel():
     d = ls.describe(cfg, _msk(15, 20))
     assert d["open"] is False and d["now_msk"] == "15:20"
     assert d["next_change_msk"] == "01:00" and d["per_hour_max"] == 40
+
+
+def test_parallel_logins_setting(monkeypatch, tmp_path, capsys):
+    import db
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "p.db")
+    monkeypatch.delenv("VK_LOGIN_CONCURRENCY", raising=False)
+    with db.connect() as c:
+        assert ls.parallel(c) == 1                       # по умолчанию по одному
+    assert ls.main(["2"]) == 0 and "сразу 2" in capsys.readouterr().out
+    with db.connect() as c:
+        assert ls.parallel(c) == 2
+        db.set_setting(c, ls.KEY_PARALLEL, "9", "x")
+        assert ls.parallel(c) == 2                       # больше двух не бывает
+        db.set_setting(c, ls.KEY_PARALLEL, "abc", "x")
+        assert ls.parallel(c) == 1
+    assert ls.main(["3"]) == 2 and ls.main(["1"]) == 0

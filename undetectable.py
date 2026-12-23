@@ -9,11 +9,14 @@
 Формат ответа: {"code": ..., "status": "...", "data": ...}
 """
 
+import logging
 import os
 import re
 import time
 
 import requests
+
+log = logging.getLogger("vkbot.undetectable")
 
 BASE_URL = os.environ.get("UNDETECTABLE_BASE_URL", "http://127.0.0.1:25325")
 
@@ -401,11 +404,13 @@ def close_browser(profile_id: str, wait: float | None = None) -> bool:
         deadline = time.monotonic() + (CLOSE_WAIT if wait is None else wait)
         while _same_browser(port, want) is not False:
             if time.monotonic() >= deadline:
+                log.warning("профиль %s не закрылся штатно вовремя — закроет антик", profile_id)
                 return False
             time.sleep(0.25)
         _settled(profile_id, SETTLE_WAIT)   # процесс дописывает профиль и выходит
         return True
-    except Exception:
+    except Exception as exc:                # в том числе не установлен websockets
+        log.warning("профиль %s не закрылся штатно: %s", profile_id, type(exc).__name__)
         return False
 
 
@@ -430,6 +435,33 @@ def unlock_profile(profile_id: str) -> None:
     браузер, но облачную блокировку не снимает — без unlock профиль остаётся
     «занятым» и его нельзя открыть ни человеку, ни следующему запуску."""
     _get(f"/profile/unlock/{profile_id}")
+
+
+# Сколько ждём, пока антик сам снимет замок: он держит его, пока пишет профиль в облако
+LOCK_WAIT = float(os.environ.get("UNDETECTABLE_LOCK_WAIT", "45"))
+
+
+def wait_unlocked(profile_id: str, wait: float | None = None) -> str:
+    """Ждёт, пока профиль перестанет быть Locked; возвращает последний статус строчными
+    («» — профиля в /list нет)."""
+    deadline = time.monotonic() + (LOCK_WAIT if wait is None else wait)
+    while True:
+        status = str(get_profile(profile_id).get("status") or "").lower()
+        if status != "locked" or time.monotonic() >= deadline:
+            return status
+        time.sleep(1)
+
+
+def release_lock(profile_id: str, wait: float | None = None) -> bool:
+    """После НАШЕЙ остановки профиля: даёт антику дописать его в облако и снимает замок,
+    только если тот завис. Снять раньше нельзя: сервер отвергнет сохранение («The profile
+    status must be Locked»), и в облаке останется старое состояние профиля.
+    False — браузер ещё запущен, замок не трогали."""
+    status = wait_unlocked(profile_id, wait)
+    if status == "locked":
+        log.warning("замок профиля %s не снялся сам — снимаю", profile_id)
+        unlock_profile(profile_id)
+    return status != "started"
 
 
 def is_started(profile_id: str) -> bool:

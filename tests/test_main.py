@@ -118,7 +118,10 @@ def _patch_login(monkeypatch, stop_calls):
                         lambda pid: stop_calls.append(pid))
     # По умолчанию не трогаем сеть: профиль не запущен, unlock — заглушка.
     monkeypatch.setattr(main.undetectable, "is_started", lambda pid: False)
-    monkeypatch.setattr(main.undetectable, "unlock_profile", lambda pid: None)
+    monkeypatch.setattr(main.undetectable, "wait_unlocked", lambda pid: "available")
+    monkeypatch.setattr(main.undetectable, "release_lock", lambda pid: True)
+    monkeypatch.setattr(main.undetectable, "unlock_profile",
+                        lambda pid: pytest.fail("замок вслепую не снимаем"))
     monkeypatch.setattr(main, "sync_playwright", lambda: _FakePW())
     monkeypatch.setattr(main, "ensure_logged_in", lambda *a, **k: "logged_in")
 
@@ -168,24 +171,37 @@ def test_interactive_does_not_restart_open_profile(monkeypatch):
     assert pre == []                        # интерактивный режим окно не трогает
 
 
-def test_login_unlocks_cloud_profile_after_stop(monkeypatch):
-    """После сессии профиль надо разблокировать (красный замок), иначе он «закрыт»."""
+def test_login_releases_cloud_profile_after_stop(monkeypatch):
+    """После сессии профиль должен освободиться: замок ждём и снимаем только зависший."""
     ev = []
     _patch_login(monkeypatch, [])
     monkeypatch.setattr(main.undetectable, "stop_profile_verified",
                         lambda pid, **k: ev.append("stop") or True)
-    monkeypatch.setattr(main.undetectable, "unlock_profile",
-                        lambda pid: ev.append("unlock"))
+    monkeypatch.setattr(main.undetectable, "release_lock",
+                        lambda pid: ev.append("release") or True)
     main.login_account({"name": "vk-1", "vk_login": "+1", "vk_password": "p"},
                        profile_id="PID", close_after=True)
-    # unlock и перед стартом (снять зависший замок), и после остановки
-    assert ev[0] == "unlock" and ev[-1] == "unlock" and "stop" in ev
+    assert ev == ["stop", "release"]
+
+
+def test_login_leaves_a_profile_open_elsewhere_alone(monkeypatch):
+    """Профиль открыт у сотрудника: замок не снимаем и не запускаем — иначе его сессия
+    не сохранится («The profile status must be Locked»)."""
+    import worker
+    _patch_login(monkeypatch, [])
+    monkeypatch.setattr(main.undetectable, "wait_unlocked", lambda pid: "locked")
+    monkeypatch.setattr(main.undetectable, "start_profile", lambda pid: pytest.fail("запустили"))
+    with pytest.raises(main.undetectable.ProfileLockedError) as e:
+        main.login_account({"name": "vk-1", "vk_login": "+1", "vk_password": "p"},
+                           profile_id="PID", close_after=True)
+    assert worker._classify_error(e.value) == "profile_locked"
 
 
 def test_login_no_unlock_when_not_close_after(monkeypatch):
     ev = []
     _patch_login(monkeypatch, [])
     monkeypatch.setattr(main.undetectable, "unlock_profile", lambda pid: ev.append("unlock"))
+    monkeypatch.setattr(main.undetectable, "release_lock", lambda pid: ev.append("release"))
     main.login_account({"name": "vk-1", "vk_login": "+1", "vk_password": "p"},
                        profile_id="PID", close_after=False)
     assert ev == []                         # интерактивный режим блокировку не трогает

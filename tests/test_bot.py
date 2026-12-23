@@ -771,6 +771,11 @@ def test_job_login_respects_window_and_pace(monkeypatch, tmp_path):
     clock["mono"] = 1095.0; queue["items"] = [{"name": "b", "result": "logged_in",
                                                "seconds": 1.0}]; tick()
     assert calls == [1000.0, 1090.0, 1095.0]             # пустой тик темп не сдвинул
+    clock["mono"] = 1185.0; queue["items"] = queue["items"] * 2; tick()
+    clock["mono"] = 1275.0; tick()
+    assert calls[-1] == 1185.0                           # вошли двое — пауза двойная
+    clock["mono"] = 1365.0; tick()
+    assert calls[-1] == 1365.0
 
 
 def test_password_locked_is_a_problem():

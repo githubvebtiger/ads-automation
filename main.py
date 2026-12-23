@@ -144,12 +144,12 @@ def login_account(account: dict, verbose: bool = False, profile_id: str | None =
         log("→ Профиль был запущен — останавливаю перед входом (свежий старт).")
         undetectable.stop_profile_verified(profile_id)
     if close_after:
-        # Снимаем возможную зависшую облачную блокировку (красный замок) от прошлой
-        # сессии — иначе start может не отдать рабочий браузер. best-effort.
-        try:
-            undetectable.unlock_profile(profile_id)
-        except Exception:
-            pass
+        # Замок (Locked) — профиль открыт на другом компьютере или ещё пишется в облако.
+        # Ждём, но сами не снимаем: у того, кто в нём работает, сессия не сохранилась бы
+        # («The profile status must be Locked»). Зависший замок снимает человек.
+        if undetectable.wait_unlocked(profile_id) == "locked":
+            raise undetectable.ProfileLockedError(
+                "профиль открыт на другом компьютере или завис замок (Profile is locked)")
     # Куки (если загружены на аккаунт) кладём в профиль ПЕРЕД стартом — тогда он
     # откроется уже залогиненным. Раньше их досылали пачкой при загрузке на сайте,
     # и 30+ файлов вешали панель; здесь досылка распределяется по очереди входа.
@@ -216,11 +216,11 @@ def login_account(account: dict, verbose: bool = False, profile_id: str | None =
                           f"браузера (проверьте Undetectable).")
             except Exception as exc:
                 print(f"⚠️  Ошибка при остановке профиля {profile_id}: {exc}")
-            # Снимаем облачную блокировку ПОСЛЕ остановки: иначе профиль остаётся с
-            # красным замком («закрыт»/занят) и его нельзя открыть. best-effort.
+            # Замок после остановки: ждём, пока антик допишет профиль в облако и снимет
+            # его сам, зависший снимаем — иначе профиль никто не откроет. best-effort.
             try:
-                undetectable.unlock_profile(profile_id)
-                log("→ Блокировка профиля снята.")
+                if undetectable.release_lock(profile_id):
+                    log("→ Профиль свободен.")
             except Exception:
                 pass
 
