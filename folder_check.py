@@ -114,3 +114,105 @@ def report(conn, profiles, folder: str, checked=()) -> dict:
     twins = sorted(n for n, k in Counter(slot(n) for n in names).items() if n and k > 1)
     return {"names": names, "missing": miss, "gone": gone, "same_slot": same_slot,
             "double_slots": twins}
+
+
+# --- записи панели, у которых нет профиля в антике ---------------------------------------
+
+LOST, UNCLEAR, WAITING = "lost", "unclear", "waiting"
+TAKEN, MOVED, BANNED, NO_FOLDER = "slot_taken", "login_moved", "banned", "folder_gone"
+KINDS = {                                   # в этом порядке и показываем
+    LOST: "пропал: был готов, папка на месте, номер в ней свободен",
+    UNCLEAR: "разобрать: вход не удался, заявку отменили или папка не записана",
+    WAITING: "ждёт выдачи: профиль создастся сам",
+    TAKEN: "номер в папке занят другим профилем: старая запись",
+    MOVED: "логин уже у другого аккаунта с профилем: старая запись",
+    BANNED: "страница в бане",
+    NO_FOLDER: "папки в антике больше нет",
+}
+SPARE = (TAKEN, MOVED, BANNED, NO_FOLDER)   # похоже, не нужны
+
+
+def _renamed_folders(conn, have: set) -> dict:
+    """{старое название: нынешнее} — папку переименовали в антике, а у записи без профиля в
+    панели осталось прежнее. Видно по журналу соседей, чьи профили живы."""
+    to = defaultdict(Counter)
+    for r in conn.execute("SELECT detail FROM account_log WHERE kind='folder_sync'"):
+        m = _SYNC.match(r[0] or "")
+        if m:
+            to[m["old"]][m["new"]] += 1
+    out = {}
+    for old in to:
+        cur, seen = old, set()
+        while cur not in have and cur in to and cur not in seen:
+            seen.add(cur)
+            cur = to[cur].most_common(1)[0][0]
+        if cur != old and cur in have and old not in have:
+            out[old] = cur
+    return out
+
+
+def lost(conn, profiles, results=None) -> dict:
+    """Записи панели без профиля в антике, разложенные по причинам (KINDS). results —
+    {норм. имя: итог последней проверки аккаунтов}. suspicious — записей так много, что
+    антик, похоже, отдал не весь список: выводы делать рано."""
+    import cookie_convert
+    import worker
+    results = results or {}
+    profiles = [p for p in profiles if isinstance(p, dict)]
+    accounts = db.list_accounts(conn)
+    gone = set(worker.find_orphans(accounts, profiles))
+    slots = defaultdict(dict)               # папка → {номер: имя профиля}
+    for p in profiles:
+        slots[undetectable._folder_of(p)][slot(p.get("name"))] = p.get("name") or ""
+    have = {f for f in slots if f}
+    renamed = _renamed_folders(conn, have)
+    with_profile = [a for a in accounts if not db.is_removed(a) and a["name"] not in gone
+                    and (a.get("profile_id") or a.get("cloud_id"))]
+    logins = {cookie_convert._login_key(a.get("vk_login")): a["name"] for a in with_profile
+              if (a.get("vk_login") or "").strip()}
+    entered = {r[0]: r[1] for r in conn.execute(
+        "SELECT name, MAX(ts) FROM account_log WHERE kind='status' AND detail IN "
+        "('logged_in', 'already_logged_in') GROUP BY name")}
+
+    items = []
+    for a in accounts:
+        name = a["name"]
+        if name not in gone:
+            continue
+        was = (a.get("folder") or "").strip()
+        folder, status = renamed.get(was, was), (a.get("status") or "").strip()
+        other = slots[folder].get(slot(name), "") if folder in have and slot(name) else ""
+        moved = logins.get(cookie_convert._login_key(a.get("vk_login"))) \
+            if (a.get("vk_login") or "").strip() else None
+        result = results.get(norm(name), "")
+        if (a.get("request") or "") == "requested":
+            kind, note = WAITING, ""
+        elif other:
+            kind, note = TAKEN, other
+        elif moved:
+            kind, note = MOVED, moved
+        elif status == "vk_blocked" or result == "в бане":
+            kind, note = BANNED, ""
+        elif folder and folder not in have:
+            kind, note = NO_FOLDER, ""
+        elif folder and status in ("logged_in", "already_logged_in"):
+            kind, note = LOST, ""
+        else:
+            kind, note = UNCLEAR, ""
+        items.append({"name": name, "folder": folder, "kind": kind, "note": note, "status": status,
+                      "entered": entered.get(name) or "", "employee": a.get("requested_by") or "",
+                      "has_credentials": bool((a.get("vk_login") or "").strip()
+                                              and (a.get("vk_password") or "").strip()),
+                      "has_proxy": bool((a.get("proxy") or "").strip()), "check": result})
+    order = list(KINDS)
+    items.sort(key=lambda x: (order.index(x["kind"]), _nat(x["folder"]), _nat(x["name"])))
+    return {"items": items, "suspicious":
+            len(gone) > (len(with_profile) + len(gone)) * worker.ORPHAN_SUSPICIOUS_FRACTION}
+
+
+def by_folder(items) -> list:
+    """[(папка, {причина: сколько})] — папки с пропавшими первыми."""
+    out = defaultdict(Counter)
+    for x in items:
+        out[x["folder"] or "(папка не записана)"][x["kind"]] += 1
+    return sorted(out.items(), key=lambda kv: (-kv[1][LOST], -kv[1][UNCLEAR], _nat(kv[0])))
