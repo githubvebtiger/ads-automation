@@ -179,7 +179,8 @@ def _renamed(want: dict) -> set:
 def _tidy_antik(limit: int) -> list:
     """Профили с номером, чьё имя записано с лишними пробелами или слитно. Открытые и
     залоченные не трогаем (дойдёт очередь в другой раз), одноимённые — тоже: их разбирает
-    человек. Первый профиль — проба: не переименовался, значит антик так не умеет."""
+    человек. Первый профиль — проба: не переименовался, значит антик так не умеет.
+    Несколько отказов подряд — у антика сбой (23.12 облако отвечало 502): не долбим."""
     profiles = [p for p in undetectable.list_profiles() if isinstance(p, dict) and p.get("id")]
     same = Counter(undetectable.norm_name(p.get("name")) for p in profiles)
     held = {undetectable.norm_name(n) for n in manual_hold.held()}
@@ -187,7 +188,7 @@ def _tidy_antik(limit: int) -> list:
             and str(p.get("status") or "").lower() not in ("started", "locked")
             and same[undetectable.norm_name(p["name"])] == 1
             and undetectable.norm_name(p["name"]) not in held][:limit]
-    done, sent, misses = [], {}, 0
+    done, sent, misses, streak = [], {}, 0, 0
 
     def settle():
         ok = _renamed(sent) if sent else set()
@@ -201,11 +202,15 @@ def _tidy_antik(limit: int) -> list:
         try:
             undetectable.update_profile(pid, {"name": clean(p["name"])})
             sent[pid] = clean(p["name"])
+            streak = 0
         except undetectable.UndetectableTransportError:
             break                               # антик не отвечает — остальные в другой раз
         except undetectable.UndetectableError as exc:
             log.warning("имя в антике не исправить: %s: %s", p["name"], exc)
-            misses += 1
+            misses, streak = misses + 1, streak + 1
+            if streak >= TIDY_PROBES:
+                log.warning("антик отказал %d раза подряд — остальные имена в другой раз", streak)
+                break
         if not done:                            # проба ещё не удалась
             misses += settle()
             if misses >= TIDY_PROBES:

@@ -227,6 +227,14 @@ def test_tidy_stops_when_antik_only_says_ok(conn, monkeypatch):
     assert antik_names.tidy()["antik"] == [] and len(a.sent) == antik_names.TIDY_PROBES
 
 
+def test_tidy_stops_when_antik_starts_failing_midway(conn, monkeypatch):
+    """С прода: облако антика стало отвечать 502, а правка имён шла до конца списка."""
+    a = _Antik(monkeypatch, [_p(f"P{i}", f"1.1.{i}  Имя") for i in range(1, 10)],
+               locked=[f"P{i}" for i in range(3, 10)])
+    assert [n for _o, n in antik_names.tidy()["antik"]] == ["1.1.1 Имя", "1.1.2 Имя"]
+    assert a.sent == ["P1", "P2", "P3", "P4", "P5"]
+
+
 def test_tidy_goes_on_past_one_refusal_and_keeps_the_limit(conn, monkeypatch):
     a = _Antik(monkeypatch, [_p(f"P{i}", f"1.1.{i}  Имя") for i in range(1, 9)], locked=("P1", "P4"))
     assert [n for _o, n in antik_names.tidy(limit=5)["antik"]] == ["1.1.2 Имя", "1.1.3 Имя", "1.1.5 Имя"]
