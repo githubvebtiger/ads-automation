@@ -2852,3 +2852,52 @@ def test_restart_waits_for_both_old_scripts(base):
     finally:
         old.release()
     assert not vk_edit.script_running()
+
+
+# --- окно VK поверх настроек (7 аккаунтов, 24.12.2026) ----------------------------
+
+class _CoveredPage(_LangPage):
+    """Настройки, закрытые окном «Link an email address»: пока оно открыто, до кнопки
+    языка не достать. stray — видно до нажатия, late — всплывает после первого нажатия."""
+
+    def __init__(self, stray="", late=""):
+        super().__init__(3)
+        self.stray, self.late, self.ru = stray, late, False
+
+    def evaluate(self, js, arg=None):
+        if js is script.FIND_STRAY:
+            return self.stray
+        if js is script.FIND_PROMO:
+            return self.late if self.clicks else ""
+        return super().evaluate(js, arg)
+
+    def locator(self, sel):
+        loc, page = super().locator(sel), self
+        loc.count = lambda: 1
+        real = loc.first.click
+
+        def click(timeout=0):
+            real()
+            if sel == "[data-vke-stray-x]":
+                page.stray = ""
+            elif sel == "[data-vke-promo-x]":
+                page.late = ""
+            elif sel == "[data-vke-lang]":
+                page.ru = not page.stray and not page.late
+        loc.first.click = click
+        return loc
+
+
+@pytest.mark.parametrize("kw,x", [({"stray": "Link an email address"}, "[data-vke-stray-x]"),
+                                  ({"late": "Link an email address"}, "[data-vke-promo-x]")])
+def test_lang_window_covering_settings_is_closed(monkeypatch, kw, x):
+    page = _CoveredPage(**kw)
+    _lang(monkeypatch, page)
+    monkeypatch.setattr(script, "say", lambda *a: None)
+    script.ensure_russian(page, {"name": "A"}, {})
+    assert page.lang == 0 and page.clicks.count(x) == 1
+    assert page.clicks[-2:] == ["[data-vke-lang]", "[data-vke-ru]"]
+
+
+def test_captcha_window_is_never_closed_as_stray():
+    assert "captcha" in script.FIND_STRAY

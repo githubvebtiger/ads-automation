@@ -328,12 +328,17 @@ FIND_COOKIE_OK = r"""() => {
 
 
 # Рекламные окна VK поверх страницы, которые просто закрываем: «Красивый адрес для вашей
-# страницы» (vk.ru/edit, 2026-12). Только по заголовку — окна подтверждения не трогаем
+# страницы» (vk.ru/edit, 2026-12) и «Link an email address» (vk.ru/settings, 2026-12: закрыло
+# собой кнопку языка у 7 аккаунтов). Только по заголовку — окна подтверждения не трогаем
 PROMO_TITLES = ("Красивый адрес для вашей страницы",)
 FIND_PROMO = r"""(titles) => {
   const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
   const own = e => [...e.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join(' ').trim();
-  const head = [...document.querySelectorAll('body *')].find(e => vis(e) && titles.includes(own(e)));
+  // просьба привязать почту — на любом из языков; только заголовок окна, не текст страницы
+  const mail = /^(link|add|привя\S*|укаж\S*|добав\S*)\s.*(e-?mail|почт)/i;
+  const head = [...document.querySelectorAll('body *')].find(e => titles.includes(own(e)) && vis(e)) ||
+    [...document.querySelectorAll('[role=dialog], .popup_box_container, .box_layout')].filter(vis)
+      .map(b => b.querySelector('h1, h2, [role=heading], .box_title')).find(h => h && vis(h) && mail.test((h.innerText || '').trim()));
   if (!head) return '';
   document.querySelectorAll('[data-vke-promo-x]').forEach(e => e.removeAttribute('data-vke-promo-x'));
   const box = head.closest('.popup_box_container, [role=dialog], .box_layout') || head.parentElement;
@@ -341,16 +346,17 @@ FIND_PROMO = r"""(titles) => {
   const x = [...wrap.querySelectorAll('.box_x_button, .popup_box_close, [aria-label="Закрыть"], [aria-label="Close"]')]
     .find(vis);
   if (x) x.setAttribute('data-vke-promo-x', '1');
-  return own(head); }"""
+  return (head.innerText || '').trim(); }"""
 
 
-def close_promo(page) -> None:
+def close_promo(page) -> bool:
+    """Закрыть такое окно, если оно открыто. True — было."""
     try:
         title = page.evaluate(FIND_PROMO, list(PROMO_TITLES))
     except Exception:
-        return
+        return False
     if not title:
-        return
+        return False
     try:
         x = page.locator("[data-vke-promo-x]")
         if x.count():
@@ -361,6 +367,48 @@ def close_promo(page) -> None:
         pause(page, 500, 900)
     except Exception:
         pass
+    return True
+
+
+def guard_promo(page) -> None:
+    """Такое окно всплывает и посреди шага, поверх нужной кнопки: Playwright перед каждым
+    нажатием сам проверит, не открыто ли оно, и закроет."""
+    try:
+        box = page.locator("[role=dialog], .popup_box_container").filter(has_text=re.compile(
+            "|".join(PROMO_TITLES) + r"|(link|add) an? e-?mail|привя\S* .*почт", re.I))
+        page.add_locator_handler(box.first, lambda _box: close_promo(page), no_wait_after=True)
+    except Exception as exc:
+        say(f"слежение за окнами VK не включилось ({exc.__class__.__name__})")
+
+
+# Окно, открытое до нашего нажатия «Изменить» у языка, — чужое, на каком бы языке ни было.
+# Капчу не трогаем. Крестик — кнопка без текста; нет её — Escape
+FIND_STRAY = r"""() => { /* vke-stray */
+  document.querySelectorAll('[data-vke-stray-x]').forEach(e => e.removeAttribute('data-vke-stray-x'));
+  const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const box = [...document.querySelectorAll('[role=dialog], .popup_box_container')].filter(vis).pop();
+  if (!box || /captcha/i.test(box.innerHTML)) return '';
+  const x = [...box.querySelectorAll('button, [role=button], .box_x_button')].find(b => vis(b) && !(b.innerText || '').trim());
+  if (x) x.setAttribute('data-vke-stray-x', '1');
+  return (box.innerText || '').trim().split('\n')[0].slice(0, 60) || 'без заголовка'; }"""
+
+
+def close_stray(page) -> None:
+    """Закрыть чужие окна перед выбором языка (их бывает и два подряд)."""
+    for _ in range(3):
+        try:
+            title = page.evaluate(FIND_STRAY)
+            if not isinstance(title, str) or not title:
+                return
+            x = page.locator("[data-vke-stray-x]")
+            if x.count():
+                x.first.click(timeout=3000)
+            else:
+                page.keyboard.press("Escape")
+            say(f"язык: поверх настроек окно «{title}» — закрыл")
+        except Exception:
+            return
+        pause(page, 500, 900)
 
 
 def accept_cookies(page) -> None:
@@ -1064,6 +1112,7 @@ def open_lang_box(page) -> bool:
     """Нажать «Изменить» у языка и дождаться окна с «Русским» (до ~12 с). Не открылось —
     нажать ещё раз: в новом оформлении VK окно бывает медленным."""
     for attempt in range(2):
+        close_stray(page)
         try:
             page.locator("[data-vke-lang]").first.click(timeout=5000)
         except Exception:
@@ -1074,6 +1123,9 @@ def open_lang_box(page) -> bool:
             try:
                 if page.evaluate(FIND_RU):
                     return True
+                if close_promo(page):       # всплыло вместо окна языка — нажимаем ещё раз
+                    page.locator("[data-vke-lang]").first.click(timeout=5000)
+                    continue
                 if not more and page.evaluate(FIND_MORE_LANGS):
                     more = True
                     say("язык: «Русского» в окне нет — открываю все языки")
@@ -2368,6 +2420,7 @@ def run(task: dict) -> dict:
             raise Skip("занят: " + why)
 
         def inspect(context, page):
+            guard_promo(page)
             uid = preflight(context, page, task)
             ensure_russian(page, task, res)
             res["stage"] = "steps"
