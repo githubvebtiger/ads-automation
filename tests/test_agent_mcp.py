@@ -1,6 +1,8 @@
 """Подключение ИИ-агента по MCP (/mcp): ключи, инструменты, ограничения."""
 
+import base64
 import json
+import os
 
 import pytest
 
@@ -102,7 +104,7 @@ def test_handshake_and_tool_list(client):
                      "replace_credentials", "set_proxy", "set_vk_id", "take_antik_names", "retry_login",
                      "folders", "folder_profiles", "move_to_folder",
                      "vk_check_results", "find_accounts", "recent_events", "summary",
-                     "vk_check_start", "vk_check_status", "vk_check_stop",
+                     "vk_check_start", "vk_check_status", "vk_check_stop", "screenshots",
                      "cancel_my_requests"}
     # удалять агенту нечем, отменять — только свои заявки
     assert not any(w in n for n in names for w in ("delete", "remove"))
@@ -128,6 +130,75 @@ def test_agent_fulfills_request_and_never_sees_passwords(client):
     info = _tool(client, key, "account_info", {"name": "1.1.3 Иван"})
     blob = json.dumps(info, ensure_ascii=False)
     assert info["has_credentials"] and "Секрет-1" not in blob and "79990001122" not in blob
+
+
+PNG = b"\x89PNG\r\n\x1a\n%s\x00\x00\x00\x00IEND\xaeB`\x82"
+
+
+def _shots(client, key, **args):
+    """Ответ screenshots: (текст, картинки байтами)."""
+    res = _rpc(client, key, "tools/call", {"name": "screenshots", "arguments": args}).json()["result"]
+    assert json.loads(res["content"][0]["text"]) == res["structuredContent"]
+    assert "_images" not in res["structuredContent"]
+    assert all(c["type"] == "image" and c["mimeType"] == "image/png" for c in res["content"][1:])
+    return res["structuredContent"], [base64.b64decode(c["data"]) for c in res["content"][1:]]
+
+
+def test_agent_sees_screenshots_of_the_account_only(client, monkeypatch, tmp_path):
+    logs, edits = tmp_path / "logs", tmp_path / "logs" / "vk_edit"
+    edits.mkdir(parents=True)
+    monkeypatch.setattr(webapp, "LOGS_DIR", logs)
+    monkeypatch.setattr(agent_mcp.vk_edit, "LOG_DIR", edits)
+    with db.connect() as c:
+        for n in ("1.1.3 Иван", "1.1.3 Иван Петров", "1.1.4 Олег"):
+            db.upsert_account(c, {"name": n, "vk_login": "", "vk_password": ""})
+
+    def put(folder, name, body, ts):
+        (folder / name).write_bytes(PNG % body)
+        os.utime(folder / name, (ts, ts))
+    put(logs, "1.1.3 Иван_01_landing.png", b"in1", 1000)
+    put(logs, "1.1.3 Иван_03_after_login.png", b"in3", 2000)
+    put(logs, "1.1.3 Иван Петров_01_landing.png", b"alien", 9000)
+    put(edits, "1_1_3_Иван_lang.png", b"lang", 3000)
+    put(edits, "1_1_3_Иван_Петров_lang.png", b"alien", 9000)
+    (edits / "1_1_3_Иван_lang.txt").write_text("vk/settings\ndialog Link an email", encoding="utf-8")
+    (logs / "1.1.3 Иван_01_landing_dom.txt").write_text(
+        "url=https://id.vk/auth?token=SECRET\nВход " + "я" * 9000, encoding="utf-8")
+    (edits / "1_1_3_Иван_run.txt").write_text("log", encoding="utf-8")
+    key = _key(client)
+
+    d, img = _shots(client, key, name="1.1.3  иван")                 # без ids — самый свежий
+    assert [s["id"] for s in d["shots"]] == ["vk_edit/lang", "login/03_after_login", "login/01_landing"]
+    assert d["shown"] == ["vk_edit/lang"] and img == [PNG % b"lang"]
+    assert "Link an email" in d["page_text"]["vk_edit/lang"]
+    d, img = _shots(client, key, name="1.1.3 Иван", kind="login", last=4)
+    assert d["shown"] == ["login/03_after_login", "login/01_landing"] and img == [PNG % b"in3", PNG % b"in1"]
+    d, img = _shots(client, key, name="1.1.3 Иван", ids=["login/01_landing", "../../data/ads.db"])
+    assert d["shown"] == ["login/01_landing"] and d["not_found"] == ["../../data/ads.db"]
+    assert img == [PNG % b"in1"]
+    text = d["page_text"]["login/01_landing"]                         # без токенов и не бесконечный
+    assert "Вход" in text and "SECRET" not in text and len(text) == agent_mcp.SHOT_TEXT
+    d, img = _shots(client, key, name="1.1.4 Олег")
+    assert d["shots"] == [] and not img and "снимков нет" in d["note"]
+    assert "в панели нет" in _tool(client, key, "screenshots", {"name": "нет такого"})["error"]
+
+
+def test_screenshots_answer_stays_small_and_whole(client, monkeypatch, tmp_path):
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    monkeypatch.setattr(webapp, "LOGS_DIR", logs)
+    monkeypatch.setattr(agent_mcp.vk_edit, "LOG_DIR", tmp_path / "none")
+    monkeypatch.setattr(agent_mcp, "MAX_SHOTS_BYTES", 250)
+    with db.connect() as c:
+        db.upsert_account(c, {"name": "1.1.3 Иван", "vk_login": "", "vk_password": ""})
+    for i, body in enumerate((PNG % (b"a" * 100), PNG % (b"b" * 100), b"\x89PNG half", PNG % (b"d" * 100))):
+        f = logs / f"1.1.3 Иван_0{i}_x.png"
+        f.write_bytes(body)
+        os.utime(f, (9000 - i, 9000 - i))
+    d, img = _shots(client, _key(client), name="1.1.3 Иван", last=4)
+    assert d["shown"] == ["login/00_x", "login/01_x"] and sum(map(len, img)) <= 250
+    assert len(img) == 2
+    assert any("ещё пишется" in s for s in d["skipped"]) and any("отдельно" in s for s in d["skipped"])
 
 
 def test_limits_and_only_failed_accounts_get_new_credentials(client):
