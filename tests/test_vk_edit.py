@@ -2901,3 +2901,85 @@ def test_lang_window_covering_settings_is_closed(monkeypatch, kw, x):
 
 def test_captcha_window_is_never_closed_as_stray():
     assert "captcha" in script.FIND_STRAY
+
+
+class _CapFrame:
+    def __init__(self, url="", box=None, text=""):
+        self.url, self.box, self.text, self.parent_frame = url, box, text, True
+
+    def frame_element(self):
+        return self
+
+    def bounding_box(self):
+        return self.box
+
+    def is_visible(self):
+        return bool(self.box)
+
+    def is_detached(self):
+        return False
+
+    def inner_text(self, sel):
+        return self.text
+
+
+class _CapPage:
+    """Страница VK: текст, фреймы, открытые окна, есть ли шапка вошедшего."""
+
+    def __init__(self, text="", frames=(), dialogs=(), header=True):
+        self.frames = [_CapFrame(text=text), *frames]
+        self.dialogs, self.header = dialogs, header
+
+    def locator(self, sel):
+        page = self
+
+        class L:
+            first = property(lambda s: s)
+
+            def is_visible(s):
+                return page.header
+
+            def all(s):
+                return [_Dlg(t) for t in page.dialogs]
+        return L()
+
+
+class _Dlg:
+    def __init__(self, text):
+        self.text = text
+
+    def is_visible(self):
+        return True
+
+    def inner_text(self, timeout=0):
+        return self.text
+
+
+CAP_URL = "https://id.vk.ru/not_robot_captcha?x=1"
+
+
+@pytest.mark.parametrize("page, is_captcha", [
+    (_CapPage("пост: нарисовал с картинки"), False),                       # слова на стене
+    (_CapPage("лента", [_CapFrame(CAP_URL, None)]), False),                 # фрейм невидим
+    (_CapPage("лента", [_CapFrame(CAP_URL, {"width": 1, "height": 1})]), False),
+    (_CapPage("лента", dialogs=["Link an email address"]), False),
+    (_CapPage("лента", [_CapFrame(CAP_URL, {"width": 400, "height": 300})]), True),
+    (_CapPage("лента", dialogs=["Введите код с картинки"]), True),
+    (_CapPage("Confirm you are not a robot", header=False), True),          # капча вместо страницы
+])
+def test_only_a_captcha_on_screen_stops_the_edit(monkeypatch, page, is_captcha):
+    monkeypatch.setattr(script, "say", lambda *a: None)
+    assert bool(script.captcha_on(page)) is is_captcha
+
+
+def test_stop_leaves_a_shot_to_check_it(monkeypatch):
+    _open(monkeypatch)
+    monkeypatch.setattr(script, "preflight", lambda c, p, t: "42")
+    steps = []
+    monkeypatch.setattr(script, "diag", lambda page, task, step: steps.append(step))
+
+    def boom(page, t, r):
+        raise script.Halt("VK показал капчу")
+    monkeypatch.setattr(script, "edit_city", boom)
+    res = script.run({"name": "A", "vk_id": "42", "steps": ["city"], "city": "X"})
+    assert res["halt"] and steps == ["halt"]

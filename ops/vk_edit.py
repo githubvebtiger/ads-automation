@@ -246,11 +246,11 @@ def pause(page, a=1200, b=2600):
     vk_login._pause(page, a, b)
 
 
-def notices(page) -> str:
+def notices(page, where: str = "") -> str:
     """Текст окон и всплывашек VK. На стене могут быть те же слова — её не читаем."""
     out = []
     try:
-        for el in page.locator(NOTICES).all()[:20]:
+        for el in page.locator(where or NOTICES).all()[:20]:
             try:
                 if el.is_visible():
                     out.append(el.inner_text(timeout=1500))
@@ -287,10 +287,49 @@ def fresh_notices(page) -> str:
         return ""
 
 
+HEADER_MENU = "[data-testid=header-profile-menu-button]"    # шапка VK: вошли, обычная страница
+CAPTCHA_URLS = ("captcha", "not_robot", "not-robot")
+
+
+def captcha_on(page) -> str:
+    """Капча на экране: чем именно она выдала себя, или "". Строже, чем при входе: на
+    странице вошедшего аккаунта слова «капча» и «с картинки» бывают в постах и рекламе, а
+    фрейм капчи VK может держать наготове невидимым — ни то ни другое не капча (6.4.1, 2026-12)."""
+    for fr in getattr(page, "frames", None) or []:
+        if not any(x in (fr.url or "").lower() for x in CAPTCHA_URLS):
+            continue
+        try:
+            box = fr.frame_element().bounding_box() if fr.parent_frame else {"width": 999, "height": 999}
+            shown = bool(box) and box["width"] > 30 and box["height"] > 30 and (
+                not fr.parent_frame or fr.frame_element().is_visible())
+        except Exception:
+            shown = not fr.is_detached()      # не смогли узнать — осторожно считаем видимой
+        if shown:
+            return "окно «я не робот»"
+    # окно с картинкой старого вида; без шапки (капча вместо страницы) — весь текст
+    text = notices(page, NOTICES + ", .popup_box_container, .box_layout")
+    word = next((w for w in vk_login.CAPTCHA_MARKERS if w in text), "")
+    if word:
+        return f"слово «{word}» в окне VK"
+    word = next((w for w in vk_login.CAPTCHA_MARKERS if w in vk_login._body_text(page)), "")
+    if not word:
+        return ""
+    try:
+        header = page.locator(HEADER_MENU).first.is_visible()
+    except Exception:
+        header = False
+    if header:
+        say(f"на странице есть слово «{word}», но окна капчи нет — продолжаю")
+        return ""
+    return f"слово «{word}» на странице"
+
+
 def watch(page, before: str = "") -> None:
     """После каждого действия: капча или «слишком часто» — стоп для всей отправки.
     before — текст окон до действия: старое предупреждение не считаем новым."""
-    if vk_login._has_captcha(page):
+    why = captcha_on(page)
+    if why:
+        say(f"капча: {why}")
         raise Halt("VK показал капчу")
     close_promo(page)
     text = notices(page)
@@ -1020,7 +1059,7 @@ def session_ids(page) -> set[str]:
     except Exception:
         pass
     try:
-        href = page.locator("[data-testid=header-profile-menu-button]").first.get_attribute(
+        href = page.locator(HEADER_MENU).first.get_attribute(
             "href", timeout=3000) or ""
         tail = href.rstrip("/").rsplit("/", 1)[-1].lower()
         m = re.fullmatch(r"id(\d{1,20})", tail)
@@ -2420,6 +2459,14 @@ def run(task: dict) -> dict:
             raise Skip("занят: " + why)
 
         def inspect(context, page):
+            try:
+                return steps(context, page)
+            except Halt:
+                # без снимка остановку не проверить: на экране могла быть и не капча
+                diag(page, task, "halt")
+                raise
+
+        def steps(context, page):
             guard_promo(page)
             uid = preflight(context, page, task)
             ensure_russian(page, task, res)

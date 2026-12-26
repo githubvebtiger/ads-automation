@@ -516,6 +516,20 @@ def _shots_of(conn, name: str) -> list[dict]:
     return sorted(out, key=lambda s: s["ts"], reverse=True)
 
 
+def _ts(at) -> float:
+    """Время базы (UTC) → секунды; нет или не читается — 0."""
+    try:
+        d = datetime.fromisoformat(str(at or ""))
+    except ValueError:
+        return 0.0
+    return (d if d.tzinfo else d.replace(tzinfo=timezone.utc)).timestamp()
+
+
+def _is_old(shot: dict, started: float) -> bool:
+    """Снимок правки сделан до начала последней правки (started) — он от прошлой."""
+    return shot["id"].startswith("vk_edit/") and shot["ts"] < started - 1
+
+
 def _shot_text(shot: dict) -> str:
     """Текст страницы, записанный вместе со снимком: Grok ужимает картинки до 1024 точек,
     и мелкие надписи на них не прочесть."""
@@ -535,11 +549,13 @@ def t_screenshots(agent, args):
         if not db.get_account(conn, name):
             return {"error": f"аккаунта «{name}» в панели нет"}
         shots = _shots_of(conn, name)
+        started = _ts((db.vk_edit_latest(conn).get(name) or {}).get("started_at"))
     kind = str(args.get("kind") or "").strip()
     if kind:
         shots = [s for s in shots if s["id"].startswith(kind + "/")]
     out = {"name": name, "shots": [
-        {"id": s["id"], "at": datetime.fromtimestamp(s["ts"]).strftime("%Y-%m-%d %H:%M")}
+        {"id": s["id"], "at": datetime.fromtimestamp(s["ts"]).strftime("%Y-%m-%d %H:%M"),
+         **({"old": True} if _is_old(s, started) else {})}
         for s in shots]}
     if not shots:
         return {**out, "shown": [], "note": "снимков нет: их делают при входе и при сбое правки, "
@@ -570,6 +586,9 @@ def t_screenshots(agent, args):
                 texts[s["id"]] = text
             images.append({"type": "image", "mimeType": "image/png",
                            "data": base64.b64encode(data).decode("ascii")})
+    if any(_is_old(s, started) for s in want if s["id"] in shown):
+        out["note"] = ("среди показанных есть снимки с old: они от прошлых правок и к последней "
+                       "не относятся — не объясняй ими её ошибку")
     return {**out, "shown": shown, **({"skipped": skipped} if skipped else {}),
             "page_text": texts, "_images": images}
 
@@ -1468,8 +1487,8 @@ TOOLS = {
                     "Снимки экрана VK по аккаунту: шаги последнего входа (login/…) и сбои правки "
                     "страницы (vk_edit/…). Отдаёт список и сами картинки: без ids — самую свежую; "
                     f"картинки идут в порядке shown, до {MAX_SHOTS} за раз; page_text — текст той же "
-                    "страницы, если надписи на картинке не разобрать. Смотри на at: снимок "
-                    "мог остаться от прошлой попытки.",
+                    "страницы, если надписи на картинке не разобрать. Снимок с old: true — от "
+                    "прошлой правки, к последней не относится; у входа смотри на at.",
                     {"type": "object", "properties": {
                         **_ITEM["properties"],
                         "kind": {"type": "string", "enum": ["login", "vk_edit"],

@@ -178,6 +178,12 @@ def test_agent_sees_screenshots_of_the_account_only(client, monkeypatch, tmp_pat
     assert img == [PNG % b"in1"]
     text = d["page_text"]["login/01_landing"]                         # без токенов и не бесконечный
     assert "Вход" in text and "SECRET" not in text and len(text) == agent_mcp.SHOT_TEXT
+    with db.connect() as c:        # после снимков была ещё одна правка: они к ней не относятся
+        c.execute("INSERT INTO vk_edits(batch, name, params, status, result, started_at) "
+                  "VALUES('b', '1.1.3 Иван', '{}', 'failed', '{}', '2026-12-26T10:00:00+00:00')")
+    d, _ = _shots(client, key, name="1.1.3 Иван")
+    assert d["shots"][0] == {**d["shots"][0], "id": "vk_edit/lang", "old": True} and "old" in d["note"]
+    assert "old" not in d["shots"][1]                                 # у снимков входа — только время
     d, img = _shots(client, key, name="1.1.4 Олег")
     assert d["shots"] == [] and not img and "снимков нет" in d["note"]
     assert "в панели нет" in _tool(client, key, "screenshots", {"name": "нет такого"})["error"]
