@@ -40,6 +40,7 @@ import login_schedule
 import redact
 import tg_code
 import tg_config
+import tg_folders
 import tg_jobs
 import tg_lock
 import tg_login
@@ -317,8 +318,9 @@ def _fetch_list(job: Future, started: float) -> None:
     job.set_result(profiles)
 
 
-def _board_folders(names) -> dict:
-    """Папки живых профилей для доски: как _live_folders, но не дольше LIST_WAIT."""
+def _recent_list() -> tuple[float, list] | None:
+    """(когда начали запрос, профили) — свежий или недавний /list, не дольше LIST_WAIT.
+    None — антик не ответил, и прошлого списка ещё нет."""
     global _list_job
     age = time.monotonic() - _list_last[0] if _list_last else None
     with _list_lock:
@@ -332,7 +334,12 @@ def _board_folders(names) -> dict:
             job.result(timeout=LIST_WAIT if _list_last else LIST_FIRST_WAIT)
         except Exception:                         # не успел или антик недоступен
             pass
-    last = _list_last
+    return _list_last
+
+
+def _board_folders(names) -> dict:
+    """Папки живых профилей для доски: как _live_folders, но не дольше LIST_WAIT."""
+    last = _recent_list()
     if not last:
         return {}
     folders = _folders_in(last[1], names)
@@ -2340,12 +2347,14 @@ def api_tg_owners(u: dict = Depends(require("admin", "issuer"))):
         bound = {db.tg_norm_owner(db.get_nick(conn, str(r["chat_id"])))
                  for r in db.list_roles(conn)}
         bound.discard(None)
-    items = {}
+        # у кого группы уже есть и чей ник привязан — тоже сотрудники, даже если папки с
+        # ровно таким названием нет («[Рилликс] ТГ 1» даёт другое имя, чем «рилликс»)
+        named = bound | {g["owner"] for g in db.tg_groups(conn) if g.get("owner")}
+    items = {n: {"owner": n, "name": n, "bound": n in bound} for n in named}
     for f in folders:
         key = db.tg_norm_owner(_client_of(f))
-        if key:
-            items.setdefault(key, {"owner": key, "name": _client_of(f),
-                                   "bound": key in bound})
+        if key:                       # имя из папки — с заглавными, как его привыкли видеть
+            items[key] = {"owner": key, "name": _client_of(f), "bound": key in bound}
     return {"items": sorted(items.values(), key=lambda x: x["name"].lower())}
 
 
@@ -2823,6 +2832,297 @@ def api_tg_client_delete(client_id: int, u: dict = Depends(require("admin", "iss
                                    c.get("group_title") or "")
             db.tg_delete_client(conn, client_id)
         return {"ok": True}
+
+
+class TgClientsOwnerBody(BaseModel):
+    ids: list[int] = []
+    owner: str = ""
+
+
+def _tg_group_for(conn, number: int, owner: str) -> tuple[int, bool]:
+    """Группа сотрудника с этим номером: (id, только что создана)."""
+    g = db.tg_find_group(conn, number, owner)
+    return (g["id"], False) if g else (db.tg_add_group(conn, number, owner), True)
+
+
+def _tg_drop_if_empty(conn, group_id: int) -> None:
+    """Группа, созданная под перенос или загрузку, в которую ничего не легло."""
+    if not db.tg_clients(conn, group_id):
+        db.tg_delete_group(conn, group_id)
+
+
+@app.post("/api/tg/clients/assign")
+def api_tg_clients_assign(body: TgClientsOwnerBody,
+                          u: dict = Depends(require("admin", "issuer"))):
+    """Передаёт отдельные аккаунты сотруднику: файлы — в его папку, запись — в его
+    группу с тем же номером (нет такой — создаём). Код входа с этого момента берёт он."""
+    owner = db.tg_norm_owner(body.owner)
+    if not owner:
+        raise HTTPException(status_code=400, detail="Не выбран сотрудник")
+    try:
+        tg_store.employee_dir(owner)
+    except tg_store.TgStoreError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    moved, same, errors, made = [], 0, [], set()
+    with db.connect() as conn:
+        busy = db.tg_busy_clients(conn)
+        for cid in dict.fromkeys(body.ids):
+            c = db.tg_get_client(conn, cid)
+            if not c:
+                errors.append("аккаунт уже удалён — обновите страницу")
+                continue
+            name = c["name"]
+            if c["group_owner"] == owner:
+                same += 1
+                continue
+            if not c["group_owner"]:
+                errors.append(f"{name}: у его группы нет сотрудника — назначьте группе")
+                continue
+            if cid in busy:
+                errors.append(f"{name}: идёт фоновая задача")
+                continue
+            gid, new = _tg_group_for(conn, c["group_number"], owner)
+            if new:
+                made.add(gid)
+            if any(x["name"].casefold() == name.casefold() for x in db.tg_clients(conn, gid)):
+                errors.append(f"{name}: у сотрудника уже есть аккаунт с таким наименованием")
+                continue
+            g = db.tg_get_group(conn, gid)
+            src = tg_store.client_dir(c["group_owner"], c["group_number"], name,
+                                      c.get("group_title") or "")
+            dst = tg_store.client_dir(owner, g["number"], name, g.get("title") or "")
+            try:
+                with _tg_hold([tg_store.file_path(src, "session")]):
+                    tg_store.move_client(src, dst)
+                    try:
+                        db.tg_move_client(conn, cid, gid)
+                    except Exception:
+                        tg_store.move_client(dst, src)     # база не должна врать про диск
+                        raise
+            except HTTPException as exc:
+                errors.append(f"{name}: {exc.detail}")
+                continue
+            except tg_store.TgStoreError as exc:
+                errors.append(f"{name}: {exc}")
+                continue
+            moved.append(name)
+        for gid in made:
+            _tg_drop_if_empty(conn, gid)
+    return {"ok": True, "moved": moved, "same": same, "errors": errors}
+
+
+# --- Телеграм: папки антика -----------------------------------------------------
+# Профили Telegram лежат в папках антика, файлы сессий — у сайта. Здесь папка антика
+# показывается как группа: строка — профиль, а его сессия, проверки и задачи берутся
+# у аккаунта сайта с тем же наименованием (tg_folders).
+
+TG_ANTIK_DOWN = "Антик не ответил — список профилей не получен. Попробуйте ещё раз"
+TG_MOVE_MAX = 200
+
+
+class TgFoldersBody(BaseModel):
+    add: list[str] = []
+    remove: list[str] = []          # убрать и не показывать
+    forget: list[str] = []          # папки больше нет — забыть правку
+
+
+class TgMoveBody(BaseModel):
+    ids: list[str] = []             # id профилей антика
+    folder: str = ""
+    new: bool = False               # папки ещё нет: такая уже есть — отказ
+
+
+def _tg_antik_list() -> tuple[float, list] | None:
+    """Недавний /list или None. Пустой — тоже сбой: так антик отвечает, пока загружается."""
+    last = _recent_list()
+    return last if last and last[1] else None
+
+
+def _tg_folder_profiles(last) -> dict[str, list[dict]]:
+    """Профили по папкам. Перенос из панели виден сразу, хотя /list мог устареть."""
+    started, profiles = last
+    out: dict[str, list[dict]] = {}
+    for p in profiles:
+        if not isinstance(p, dict):
+            continue
+        move = _folder_moves.get(str(p.get("name") or ""))
+        folder = move[1] if move and move[0] >= started else undetectable._folder_of(p)
+        out.setdefault(folder, []).append(p)
+    return out
+
+
+@app.get("/api/tg/antik/folders")
+def api_tg_antik_folders(u: dict = Depends(require("admin", "issuer"))):
+    """Все папки антика: сколько в них профилей и какие показывает раздел. Добавленная
+    вручную папка, которой в антике больше нет, остаётся в списке с count=0 — её видно и
+    можно убрать. ok=False — антик молчит: тогда только добавленные, без чисел."""
+    last = _tg_antik_list()
+    have = {n: len(ps) for n, ps in _tg_folder_profiles(last).items()} if last else {}
+    with db.connect() as conn:
+        shown = tg_folders.shown(conn, have)
+    names = sorted({*have, *shown}, key=lambda n: (n == "", n.lower()))
+    return {"ok": bool(last), "items": [
+        {"name": n, "count": have.get(n, 0) if last else None, "shown": n in shown,
+         "hint": tg_folders.looks_tg(n)} for n in names]}
+
+
+@app.post("/api/tg/antik/folders")
+def api_tg_antik_folders_set(body: TgFoldersBody,
+                             u: dict = Depends(require("admin", "issuer"))):
+    with db.connect() as conn:
+        tg_folders.change(conn, body.add, body.remove, body.forget, by=str(u["chat_id"]))
+    return {"ok": True}
+
+
+@app.get("/api/tg/antik/profiles")
+def api_tg_antik_profiles(folder: str = "", u: dict = Depends(require("admin", "issuer"))):
+    """Аккаунты папки антика. У профиля с файлами на сайте — тот же вид и тот же id, что
+    в группе (поэтому работают все действия раздела); без файлов — status «none»."""
+    last = _tg_antik_list()
+    if not last:
+        raise HTTPException(status_code=503, detail=TG_ANTIK_DOWN)
+    profiles = _tg_folder_profiles(last).get(folder, [])
+    with db.connect() as conn:
+        clients = db.tg_all_clients(conn)
+        busy = db.tg_busy_clients(conn)
+        vk = {undetectable.norm_name(a["name"]) for a in db.list_accounts(conn)}
+    items = []
+    for r in tg_folders.rows(profiles, clients, folder, vk):
+        p, c = r["profile"], r["client"]
+        pid = str(p.get("id"))
+        d = _tg_client_view(c, busy) if c else {
+            "id": "p:" + pid, "status": "none", "error": r["error"], "busy": False}
+        d.update(name=str(p.get("name") or ""), pid=pid, vk=r["vk"],
+                 opened=str(p.get("status") or "").lower())
+        items.append(d)
+    return {"items": items}
+
+
+@app.post("/api/tg/antik/move")
+def api_tg_antik_move(body: TgMoveBody, u: dict = Depends(require("admin", "issuer"))):
+    """Переносит профили в другую папку антика. Замок с профиля не снимаем: Telegram в
+    нём может быть открыт у человека. Профиль, который ведёт и раздел VK, переносим его
+    же путём — иначе сверка папок вернула бы профиль обратно."""
+    folder = " ".join(body.folder.split()) if body.new else body.folder
+    if not folder.strip():
+        raise HTTPException(status_code=400, detail="Не указана папка")
+    if not body.ids or len(body.ids) > TG_MOVE_MAX:
+        raise HTTPException(status_code=400, detail=(
+            f"За раз можно перенести до {TG_MOVE_MAX} профилей" if body.ids else "Не выбраны профили"))
+    try:
+        profiles = [p for p in undetectable.list_profiles() if isinstance(p, dict)]
+    except Exception:
+        raise HTTPException(status_code=503, detail=TG_ANTIK_DOWN) from None
+    if not profiles:
+        raise HTTPException(status_code=503, detail=TG_ANTIK_DOWN)
+    if body.new:
+        have = {undetectable._folder_of(p) for p in profiles} | set(undetectable.list_group_names())
+        if folder.casefold() in {" ".join(n.split()).casefold() for n in have}:
+            raise HTTPException(status_code=409, detail=f"Папка «{folder}» в антике уже есть")
+    ids = set(body.ids)
+    picked = [p for p in profiles if str(p.get("id")) in ids]
+    norm = lambda p: undetectable.norm_name(p.get("name"))   # noqa: E731
+    total: dict[str, int] = {}
+    for p in profiles:
+        total[norm(p)] = total.get(norm(p), 0) + 1
+    # перенос идёт по наименованию: из одноимённых переехал бы не тот — не трогаем их
+    twins = [str(p.get("name") or "") for p in picked if total[norm(p)] > 1]
+    names = [str(p.get("name") or "") for p in picked if total[norm(p)] == 1]
+    with db.connect() as conn:
+        vk = {undetectable.norm_name(a["name"]): a["name"] for a in db.list_accounts(conn)}
+    in_vk = {n: vk[undetectable.norm_name(n)] for n in names if undetectable.norm_name(n) in vk}
+    reasons, texts = {}, {}
+    failed = _move_to_folder([n for n in names if n not in in_vk], folder, reasons, texts=texts)
+    if in_vk:
+        r = assign_folder(list(in_vk.values()), folder, allow_unlock=False)
+        failed += r["failed"]
+        reasons.update(r["reasons"])
+        texts.update(r["texts"])
+        moved_at = time.monotonic()                # имя в антике и в панели может различаться
+        _folder_moves.update({n: (moved_at, folder) for n, a in in_vk.items()
+                              if a not in r["failed"]})
+    moved = len(names) - len(failed)
+    if moved > 0:                                  # иначе аккаунты пропали бы из раздела
+        with db.connect() as conn:
+            tg_folders.change(conn, add=[folder], by=str(u["chat_id"]))
+    return {"ok": True, "moved": moved, "gone": len(ids) - len(picked), "folder": folder,
+            "failed": [{"name": n, "reason": reasons.get(n, "error"),
+                        "text": redact.clean(texts[n])[:200] if texts.get(n) else ""}
+                       for n in failed] + [{"name": n, "reason": "dups", "text": ""} for n in twins]}
+
+
+@app.post("/api/tg/antik/upload")
+async def api_tg_antik_upload(folder: str = Form(""), owner: str = Form(...),
+                              files: list[UploadFile] = File(...),
+                              u: dict = Depends(require("admin", "issuer"))):
+    """Файлы сессий для профилей папки антика. Группу выбирать не нужно: номер — из
+    наименования, сотрудник — из запроса; нет такой группы — создаётся."""
+    kinds = (tg_store.SESSION_EXT, tg_store.JSON_EXT)
+    blobs = []
+    for f in files:
+        fname = os.path.basename(f.filename or "")
+        ok = os.path.splitext(fname)[1].lower() in kinds
+        blobs.append((fname, await f.read() if ok else b""))
+    return await run_in_threadpool(_tg_antik_upload, folder, owner, blobs)
+
+
+def _tg_antik_upload(folder: str, owner: str, files: list[tuple[str, bytes]]) -> dict:
+    who = db.tg_norm_owner(owner)
+    if not who:
+        raise HTTPException(status_code=400, detail="Не выбран сотрудник")
+    try:
+        tg_store.employee_dir(who)
+    except tg_store.TgStoreError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    last = _tg_antik_list()
+    if not last:
+        raise HTTPException(status_code=503, detail=TG_ANTIK_DOWN)
+    here = {undetectable.norm_name(p.get("name"))
+            for p in _tg_folder_profiles(last).get(folder, [])}
+    errors, groups, made = [], {}, set()
+    with db.connect() as conn:
+        known = tg_folders.by_name(db.tg_all_clients(conn))
+        for fname, blob in files:
+            stem, ext = os.path.splitext(fname)
+            if ext.lower() not in (tg_store.SESSION_EXT, tg_store.JSON_EXT):
+                errors.append(f"{fname}: не .session и не .json")
+                continue
+            key = undetectable.norm_name(stem)
+            if key not in here:
+                errors.append(f"{fname}: в этой папке нет профиля с таким наименованием")
+                continue
+            same = known.get(key) or []
+            client = tg_folders.pick(same, folder)
+            if same and not client:
+                errors.append(f"{fname}: такой аккаунт есть у нескольких сотрудников — "
+                              "загрузите файлы в нужную группу")
+                continue
+            if client:                     # замена файлов: аккаунт остаётся у своего сотрудника
+                groups.setdefault(client["group_id"], []).append((client["name"] + ext, blob))
+                continue
+            try:
+                name, number = tg_store.parse_name(undetectable.clean_name(stem))
+            except tg_store.TgStoreError as exc:
+                errors.append(f"{fname}: {exc}")
+                continue
+            gid, new = _tg_group_for(conn, number, who)
+            if new:
+                made.add(gid)
+            groups.setdefault(gid, []).append((name + ext, blob))
+    saved = 0
+    for gid, blobs in groups.items():
+        try:
+            r = _tg_upload(gid, blobs)
+        except HTTPException as exc:
+            errors.append(str(exc.detail))
+            continue
+        saved += r["saved"]
+        errors += r["errors"]
+    if made:
+        with db.connect() as conn:
+            for gid in made:
+                _tg_drop_if_empty(conn, gid)
+    return {"ok": True, "saved": saved, "errors": errors}
 
 
 @app.get("/api/tg/my")

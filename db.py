@@ -1860,6 +1860,21 @@ def tg_get_client(conn, client_id: int) -> dict | None:
     return dict(row) if row else None
 
 
+def tg_all_clients(conn) -> list[dict]:
+    """Аккаунты всех групп — в том же виде, что tg_get_client."""
+    return [dict(r) for r in conn.execute(
+        "SELECT c.*, g.number AS group_number, g.owner AS group_owner, "
+        "       g.title AS group_title "
+        "FROM tg_clients c JOIN tg_groups g ON g.id=c.group_id ORDER BY c.name").fetchall()]
+
+
+def tg_move_client(conn, client_id: int, group_id: int) -> None:
+    """Переписывает аккаунт в другую группу. Файлы двигает вызывающий (tg_store)."""
+    conn.execute("UPDATE tg_clients SET group_id=?, updated_at=? WHERE id=?",
+                 (int(group_id), _now(), int(client_id)))
+    conn.commit()
+
+
 def tg_delete_client(conn, client_id: int) -> None:
     conn.execute("DELETE FROM tg_clients WHERE id=?", (int(client_id),))
     conn.commit()

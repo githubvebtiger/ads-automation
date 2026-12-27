@@ -224,6 +224,17 @@ def move_group(old_owner, new_owner, number: int, title: str = "") -> None:
     shutil.move(str(src), str(dst))
 
 
+def move_client(src: Path, dst: Path) -> None:
+    """Переносит папку аккаунта (вместе с её копиями) в группу другого сотрудника.
+    Пути — от client_dir. Поверх существующей папки не кладём: там чужая сессия."""
+    if not src.is_dir():
+        raise TgStoreError("файлов аккаунта нет на месте")
+    if dst.exists() and not _drop_empty(dst):
+        raise TgStoreError(f"у сотрудника уже есть папка «{dst.name}»")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(src), str(dst))
+
+
 def _drop_empty(path: Path) -> bool:
     try:
         path.rmdir()                  # непустую папку rmdir не удаляет

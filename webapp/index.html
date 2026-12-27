@@ -3558,35 +3558,60 @@ async function renderTg(){
   await loadTgGroups();
 }
 function tgLoadOwners(){ return TGOWNERS_REQ=api("/api/tg/owners").then(r=>{ TGOWNERS=r.items||[]; }).catch(()=>{ TGOWNERS=TGOWNERS||[]; }); }
+// Папка антика показывается как группа: тот же экран, строка — профиль папки. Её id —
+// «f:имя», у настоящих групп — число.
+let TGFOLDERS=null;                          // папки антика в разделе; null — ещё не получены
+const tgFolderObj=(name,count)=>({id:"f:"+name, folder:name, owner:"", clients:count, problems:0});
+const tgIsF=g=>!!g&&g.folder!==undefined;
+const tgIdOf=s=>/^\d+$/.test(s)?+s:s;        // id аккаунта сайта — число, профиля без файлов — «p:…»
+function tgCur(){ return typeof TGROUP==="string"
+  ?((TGFOLDERS||[]).find(x=>x.id===TGROUP)||(TGFOLDERS?null:tgFolderObj(TGROUP.slice(2),0)))
+  :(TGROUPS.find(x=>x.id===TGROUP)||null); }
+function tgRemember(){ try{ localStorage.setItem("tgOpen",String(TGROUP||"")); }catch(e){} }
+async function tgLoadFolders(){
+  let d; try{ d=await api("/api/tg/antik/folders"); }catch(e){ return null; }
+  if(!d.ok&&TGFOLDERS) return d;                 // антик молчит — остаёмся с прошлым списком
+  TGFOLDERS=(d.items||[]).filter(f=>f.shown).map(f=>tgFolderObj(f.name,f.count));
+  if(!d.ok&&typeof TGROUP==="string"&&!TGFOLDERS.some(f=>f.id===TGROUP)) TGFOLDERS.push(tgFolderObj(TGROUP.slice(2),null));
+  return d;
+}
 async function loadTgGroups(){
   try{ TGROUPS=(await api("/api/tg/groups")).items||[]; }
   catch(e){ const d=document.getElementById("tgmain"); if(d) d.innerHTML='<div class="empty">'+esc(e.message)+'</div>'; return; }
-  if(!TGROUP||!TGROUPS.some(g=>g.id===TGROUP)){
-    // открываем группу, где есть аккаунты: пустая ничья группа первой — это пустой экран
-    const g=TGROUPS.find(x=>x.clients>0)||TGROUPS[0];
-    TGROUP=g?g.id:null; tgResetView(); }
+  if(!TGROUP){ let was=""; try{ was=localStorage.getItem("tgOpen")||""; }catch(e){}   // что было открыто в прошлый раз
+    if(was) TGROUP=tgIdOf(was); }
+  // Список папок собирается из антика и может идти долго — группы его не ждут.
+  const folders=tgLoadFolders().then(()=>{ if(SECTION==="tg"&&(!TGROUP||!tgCur())&&!document.querySelector(".over,.emp-pop")){ tgPickFirst(); drawTgDetail(); } });
+  if(!TGROUPS.length&&!TGROUP) await folders;           // групп нет — открыть можно только папку
+  if(!tgCur()) tgPickFirst();
   await drawTgDetail();
   tgJobWatch();
 }
+function tgPickFirst(){
+  // открываем группу, где есть аккаунты: пустая ничья группа первой — это пустой экран
+  const g=TGROUPS.find(x=>x.clients>0)||(TGFOLDERS||[])[0]||TGROUPS[0];
+  TGROUP=g?g.id:null; tgResetView();
+}
 // Номер в подписи остаётся всегда: по нему аккаунты и сопоставляются с пачкой,
 // а «Рилликс» без номера пришлось бы держать в голове.
-function tgLabel(g){ return "Группа "+g.number+(g.title?" — "+g.title:""); }   // текстом: окна экранируют сами
+function tgLabel(g){ return tgIsF(g)?(g.folder||"Без папки"):"Группа "+g.number+(g.title?" — "+g.title:""); }   // текстом: окна экранируют сами
 function tgName(g){ return esc(tgLabel(g)); }                                      // для вставки в разметку
 // Состояние аккаунта одним словом — по нему и вкладки, и разбивка таблицы.
 //   problem — с файлами или сессией что-то не так (или проверка не прошла);
 //   fresh   — ещё не проверяли;  alive — проверена и жива.
 const TG_BAD=new Set(["dead","banned","config","files","network","flood","error"]);
-const TGGRP={problem:"Проблемы", fresh:"Не проверены", alive:"Живые"};
-const TGORDER={problem:0, fresh:1, alive:2};
+const TGGRP={problem:"Проблемы", fresh:"Не проверены", alive:"Живые", nofiles:"Без файлов сессии"};
+const TGORDER={problem:0, fresh:1, alive:2, nofiles:3};
 const tgSpam=c=>c.check_state==="alive"&&c.tg_info&&c.tg_info.spam==="limited";
-function tgBucket(c){ if(c.status!=="ready"||TG_BAD.has(c.check_state)||tgSpam(c)) return "problem";
+function tgBucket(c){ if(c.status==="none"&&!c.error) return "nofiles";
+  if(c.status!=="ready"||TG_BAD.has(c.check_state)||tgSpam(c)) return "problem";
   return c.check_state==="alive"?"alive":"fresh"; }
 function tgCheckable(c){ return c.status==="ready"&&!c.busy; }
 // Строка управления раздела — одна: выбор группы и то, что делают с её аккаунтами.
 // tools — правая часть (поиск, фильтр, кнопки); пока список грузится, её нет.
 function tgHead(g, tools){
-  const noOwner=g&&!g.owner?'<a class="pill w" role="button" tabindex="0" id="tgNoOwner" title="Файлы аккаунтов хранятся в папке сотрудника — назначьте его, чтобы загружать аккаунты">без сотрудника</a>':"";
-  return '<header class="top"><div class="cx"><h1><button class="pk" id="tgPick" title="Выбрать группу" aria-haspopup="true"><span>'+(g?tgName(g):"Групп нет")+'</span>'+ic("down")+'</button></h1>'+noOwner+'</div>'+
+  const noOwner=g&&!g.owner&&!tgIsF(g)?'<a class="pill w" role="button" tabindex="0" id="tgNoOwner" title="Файлы аккаунтов хранятся в папке сотрудника — назначьте его, чтобы загружать аккаунты">без сотрудника</a>':"";
+  return '<header class="top"><div class="cx"><h1><button class="pk" id="tgPick" title="Выбрать папку или группу" aria-haspopup="true">'+(tgIsF(g)?ic("folder"):"")+'<span>'+(g?tgName(g):"Групп нет")+'</span>'+ic("down")+'</button></h1>'+noOwner+'</div>'+
     (tools?'<div class="btns">'+tools+'</div>':'')+'</header>';
 }
 function wireTgTop(g){
@@ -3596,21 +3621,26 @@ function wireTgTop(g){
 }
 // выпадающий список групп с поиском — тот же, что список сотрудников; внизу «Создать»
 function openTgPicker(anchor){
-  const o=openPop(anchor, searchField("tgq",TGQ,"группа или сотрудник")+'<div class="lis" id="tgplist"></div><hr>'+
+  const o=openPop(anchor, searchField("tgq",TGQ,"папка, группа или сотрудник")+'<div class="lis" id="tgplist"></div><hr>'+
+    '<div class="mi" role="button" tabindex="0" id="tgAddF" title="Добавить папку антика в раздел или убрать лишнюю">'+ic("folder")+'<span>Папки из антика…</span></div>'+
     '<div class="mi" role="button" tabindex="0" id="tgAdd">'+ic("plus")+'<span>Создать группу</span></div>');
   const pop=o.pop;
-  const pickGroup=id=>{ o.close(); if(id!==TGROUP){ TGROUP=id; tgResetView(); drawTgDetail(); } };
+  const pickGroup=id=>{ o.close(); if(id!==TGROUP){ TGROUP=id; tgRemember(); tgResetView(); drawTgDetail(); } };
   const draw=()=>{ const q=TGQ.trim().toLowerCase();
     const l=q?TGROUPS.filter(g=>("группа "+g.number+" "+(g.title||"")+" "+(g.owner||"")).toLowerCase().includes(q)):TGROUPS;
-    pop.querySelector("#tgplist").innerHTML=l.length?l.map(g=>
+    const fl=(TGFOLDERS||[]).filter(f=>!q||tgLabel(f).toLowerCase().includes(q));
+    const fhtml=fl.map(f=>'<a class="li'+(f.id===TGROUP?" on":"")+'" role="button" tabindex="0" data-tgg="'+esc(f.id)+'">'+ic("folder")+'<span class="t"><b title="'+esc(tgLabel(f))+'">'+tgName(f)+'</b></span>'+
+        (f.clients===null?"":'<span class="pill" title="профилей в папке">'+f.clients+'</span>')+'</a>').join("");
+    pop.querySelector("#tgplist").innerHTML=(fhtml?'<div class="cap">Папки антика</div>'+fhtml+(l.length?'<div class="cap">Группы</div>':""):"")+(l.length?l.map(g=>
       '<a class="li'+(g.id===TGROUP?" on":"")+'" role="button" tabindex="0" data-tgg="'+g.id+'"><span class="t"><b>'+tgName(g)+'</b><span>'+(g.owner?esc(g.owner):"без сотрудника")+'</span></span>'+
         (g.problems?'<span class="pill bad" title="аккаунтов с проблемой">'+g.problems+'</span>':"")+
         '<span class="pill" title="аккаунтов в группе">'+g.clients+'</span></a>').join("")
-      :'<div class="cap">'+(TGROUPS.length?"Ничего не найдено":"Групп пока нет")+'</div>';
-    pop.querySelectorAll("[data-tgg]").forEach(e=>e.onclick=()=>pickGroup(+e.dataset.tgg));
+      :fhtml?"":'<div class="cap">'+(TGROUPS.length||(TGFOLDERS||[]).length?"Ничего не найдено":"Групп пока нет")+'</div>');
+    pop.querySelectorAll("[data-tgg]").forEach(e=>e.onclick=()=>pickGroup(tgIdOf(e.dataset.tgg)));
   };
   draw();
   pop.querySelector("#tgAdd").onclick=()=>{ o.close(); tgCreate(); };
+  pop.querySelector("#tgAddF").onclick=()=>{ o.close(); tgFoldersModal(); };
   const inp=pop.querySelector("#tgq"); inp.focus(); inp.oninput=()=>{ TGQ=inp.value; draw(); };
   inp.onkeydown=e=>{ if(e.key==="Enter"){ const f=pop.querySelector("[data-tgg]"); if(f) f.click(); } };
 }
@@ -3619,30 +3649,30 @@ function openTgPicker(anchor){
 // экран обновляется каждые несколько секунд и дёргаться под рукой не должен.
 async function drawTgDetail(){
   const main=document.getElementById("tgmain"); if(!main) return;
-  const g=TGROUPS.find(x=>x.id===TGROUP);          // вернёт true, если список на экране свежий
+  const g=tgCur();                                 // вернёт true, если список на экране свежий
   if(!g){ TGITEMS=null; TGDRAWN=null;
-    main.innerHTML=tgHead(null,"")+'<div class="tbl"><div class="empty"><b>Групп пока нет</b><span>Группа — это пачка аккаунтов одного сотрудника.</span>'+
-      '<button class="b2" id="tgAdd0">'+ic("plus")+'Создать группу</button></div></div>';
-    wireTgTop(null); main.querySelector("#tgAdd0").onclick=tgCreate; return true; }
+    main.innerHTML=tgHead(null,"")+'<div class="tbl"><div class="empty"><b>Папок и групп пока нет</b><span>Папки антика с «ТГ» в названии появляются здесь сами. Можно добавить другую папку или создать группу и загрузить в неё файлы.</span>'+
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center"><button class="b1" id="tgAddF0">Выбрать папки антика</button><button class="b2" id="tgAdd0">'+ic("plus")+'Создать группу</button></div></div></div>';
+    wireTgTop(null); main.querySelector("#tgAdd0").onclick=tgCreate; main.querySelector("#tgAddF0").onclick=tgFoldersModal; return true; }
   const fresh=TGDRAWN!==g.id;
   if(fresh){ main.innerHTML=tgHead(g,"")+'<div class="tbl"><div class="empty">Загрузка…</div></div>'; wireTgTop(g); }
   let items;
-  try{ items=(await api("/api/tg/clients?group_id="+g.id)).items||[]; }
+  try{ items=(await api(tgIsF(g)?"/api/tg/antik/profiles?folder="+encodeURIComponent(g.folder):"/api/tg/clients?group_id="+g.id)).items||[]; }
   catch(e){ if(fresh&&g.id===TGROUP){ main.innerHTML=tgHead(g,"")+'<div class="tbl"><div class="empty">'+esc(e.message)+'</div></div>'; wireTgTop(g); } return; }
   if(g.id!==TGROUP) return;                 // пока ждали ответ, выбрали другую группу
   TGITEMS=items; TGDRAWN=g.id;
-  const can=new Set(items.filter(tgCheckable).map(c=>c.id));
+  const can=new Set(items.filter(c=>c.pid||tgCheckable(c)).map(c=>c.id));
   [...TGSEL].forEach(id=>{ if(!can.has(id)) TGSEL.delete(id); });
   drawTgBody();
   return true;
 }
-const TGTABS=[["all","Все статусы"],["problem","Проблемы"],["fresh","Не проверены"],["alive","Живые"]];
+const TGTABS=[["all","Все статусы"],["problem","Проблемы"],["fresh","Не проверены"],["alive","Живые"],["nofiles","Без файлов сессии"]];
 // Отрисовка из уже загруженного списка: фильтр, поиск и отметки меняются без сети.
 function drawTgBody(){
-  const main=document.getElementById("tgmain"), g=TGROUPS.find(x=>x.id===TGROUP);
+  const main=document.getElementById("tgmain"), g=tgCur(), isF=tgIsF(g);
   if(!main||!g||TGDRAWN!==g.id) return;
   const items=TGITEMS||[];
-  const cnt={all:items.length,problem:0,fresh:0,alive:0}; items.forEach(c=>cnt[tgBucket(c)]++);
+  const cnt={all:items.length,problem:0,fresh:0,alive:0,nofiles:0}; items.forEach(c=>cnt[tgBucket(c)]++);
   g.clients=items.length; g.problems=cnt.problem;      // список групп — без запроса на каждую мелочь
   const ae=document.activeElement, typing=!!ae&&ae.id==="tgiq", caret=typing?ae.selectionStart:0;
   const was=main.querySelector("#tgscroll"); if(was) _tgScroll=was.scrollTop;
@@ -3656,15 +3686,17 @@ function drawTgBody(){
   const tools=searchField("tgiq",TGIQ,"аккаунт или @username")+
     '<button class="b2'+(TGTAB==="all"?"":" fon")+'" id="tgFilter" title="Показать только аккаунты с выбранным состоянием">'+(TGTAB==="all"?ft[1]:ft[1]+" · "+cnt[TGTAB])+ic("down")+'</button>'+
     '<button class="b1" id="tgCheckBtn">Проверить сессии</button>'+
-    '<button class="b2" id="tgMore" title="Ещё действия для группы">Ещё'+ic("down")+'</button>';
-  const headRow='<div class="tr t h"><input type="checkbox" id="tgselall" title="Отметить все — тогда проверятся только отмеченные" aria-label="Отметить все">'+
+    '<button class="b2" id="tgMore" title="Ещё действия для '+(isF?"папки":"группы")+'">Ещё'+ic("down")+'</button>';
+  const headRow='<div class="tr t h"><input type="checkbox" id="tgselall" title="Отметить все — тогда действия пойдут только по отмеченным" aria-label="Отметить все">'+
     '<div class="td">Аккаунт</div><div class="td">Сессия</div><div class="td">В Телеграме</div><div class="td">Проверена</div><div></div></div>';
   let body="", lastG=null;
   vis.forEach(c=>{ const b=tgBucket(c);
     if(b!==lastG){ body+='<div class="gh">'+TGGRP[b]+'<span>'+vis.filter(x=>tgBucket(x)===b).length+'</span></div>'; lastG=b; }
     body+=tgClientRow(c); });
   let content;
-  if(!items.length) content=g.owner
+  if(!items.length&&isF) content='<div class="empty"><b>'+(g.clients===0?"В папке нет профилей":"Профилей не нашлось")+'</b><span>Папку могли переименовать или удалить в антике. Её можно убрать из раздела — в антике ничего не изменится.</span>'+
+      '<button class="b2" id="tgHide0">Убрать из раздела</button></div>';
+  else if(!items.length) content=g.owner
     ? '<div class="empty"><b>В группе пока нет аккаунтов</b><span>Перетащите сюда пары файлов .session и .json или выберите их на компьютере.</span>'+
       '<button class="b2" id="tgUp0">Выбрать файлы</button></div>'
     : '<div class="empty"><b>Сотрудник не назначен</b><span>Файлы аккаунтов хранятся в папке сотрудника — без него загружать некуда.</span>'+
@@ -3676,47 +3708,68 @@ function drawTgBody(){
   wireTgTop(g); wireTgJobBar();
   const sc=main.querySelector("#tgscroll"); sc.scrollTop=_tgScroll;
   const setTab=t=>{ TGTAB=t; _tgScroll=0; drawTgBody(); };
-  main.querySelector("#tgFilter").onclick=ev=>openMenu(ev.currentTarget, TGTABS.map(x=>({label:x[1], note:cnt[x[0]], on:TGTAB===x[0], onClick:()=>setTab(x[0])})), {width:230});
+  main.querySelector("#tgFilter").onclick=ev=>openMenu(ev.currentTarget, TGTABS.filter(x=>isF||x[0]!=="nofiles").map(x=>({label:x[1], note:cnt[x[0]], on:TGTAB===x[0], onClick:()=>setTab(x[0])})), {width:230});
   const iq=main.querySelector("#tgiq"); iq.oninput=()=>{ TGIQ=iq.value; drawTgBody(); };
   if(typing){ iq.focus(); iq.setSelectionRange(caret,caret); }
   // флажки: отметки меняют подпись главной кнопки, без перерисовки таблицы
   const visIds=vis.filter(tgCheckable).map(c=>c.id);
   const selall=main.querySelector("#tgselall"), btn=main.querySelector("#tgCheckBtn");
-  const target=()=>{ const s=visIds.filter(id=>TGSEL.has(id)); return s.length?s:visIds; };
-  const sync=()=>{ const k=visIds.filter(id=>TGSEL.has(id)).length;
-    btn.textContent=k?("Проверить выбранные · "+k):("Проверить сессии · "+visIds.length);
-    btn.disabled=!visIds.length;
-    btn.title=btn.disabled?"Здесь нет аккаунтов, которые можно проверить":(k?"Проверятся только отмеченные аккаунты":"Подключиться к каждому аккаунту и узнать, жива ли сессия");
-    if(selall){ selall.checked=k>0&&k===visIds.length; selall.indeterminate=k>0&&k<visIds.length; selall.disabled=!visIds.length; } };
-  main.querySelectorAll(".tgsel").forEach(cb=>cb.onchange=()=>{ const id=+cb.dataset.id; cb.checked?TGSEL.add(id):TGSEL.delete(id); sync(); });
-  if(selall) selall.onchange=()=>{ visIds.forEach(id=>selall.checked?TGSEL.add(id):TGSEL.delete(id));
+  // В папке антика отметить можно и профиль без файлов (его можно перенести), поэтому
+  // отмеченные и те, с кем возможна работа, — разные списки.
+  const selIds=isF?vis.map(c=>c.id):visIds;
+  const picked=()=>selIds.filter(id=>TGSEL.has(id));
+  const target=()=>picked().length?visIds.filter(id=>TGSEL.has(id)):visIds;
+  const sync=()=>{ const k=picked().length, n=target().length;
+    btn.textContent=(k?"Проверить выбранные · ":"Проверить сессии · ")+n;
+    btn.disabled=!n;
+    btn.title=!n?"Здесь нет аккаунтов, которые можно проверить":(k?"Проверятся только отмеченные аккаунты":"Подключиться к каждому аккаунту и узнать, жива ли сессия");
+    if(selall){ selall.checked=k>0&&k===selIds.length; selall.indeterminate=k>0&&k<selIds.length; selall.disabled=!selIds.length; } };
+  main.querySelectorAll(".tgsel").forEach(cb=>cb.onchange=()=>{ const id=tgIdOf(cb.dataset.id); cb.checked?TGSEL.add(id):TGSEL.delete(id); sync(); });
+  if(selall) selall.onchange=()=>{ selIds.forEach(id=>selall.checked?TGSEL.add(id):TGSEL.delete(id));
     main.querySelectorAll(".tgsel:not(:disabled)").forEach(cb=>cb.checked=selall.checked); sync(); };
   sync();
   btn.onclick=()=>tgCheckMany(target(), btn);
-  main.querySelector("#tgMore").onclick=ev=>openMenu(ev.currentTarget, [
-    ...(g.owner?[{label:"Загрузить аккаунты", icon:"upload", onClick:()=>tgUploadModal(g)},
-      {label:"Создать сессию", icon:"plus", title:"Войти в аккаунт по номеру телефона и коду", onClick:()=>tgSessionModal(g)}]:[]),
-    {label:(visIds.some(id=>TGSEL.has(id))?"Настроить выбранные":"Настроить аккаунты"), icon:"sliders", disabled:!visIds.length,
-      title:visIds.length?"Имя, username, аватар, приватность, пароль 2FA":"Здесь нет аккаунтов, которые можно настроить", onClick:()=>tgSetupModal(g, target())},
-    {label:(visIds.some(id=>TGSEL.has(id))?"Пересоздать выбранные":"Пересоздать сессии"), icon:"key", disabled:!visIds.length,
-      title:visIds.length?"Войти в аккаунт заново и завершить прежнюю сессию":"Здесь нет аккаунтов, которым можно пересоздать сессию", onClick:()=>tgRenewMany(target())},
-    {label:(visIds.some(id=>TGSEL.has(id))?"Войти в антике выбранными":"Войти в антике"), icon:"login", disabled:!visIds.length,
-      title:visIds.length?"Открыть Telegram Web в профиле антика и войти по QR — без кода":"Здесь нет аккаунтов, которыми можно войти", onClick:()=>tgAntikMany(target())},
-    {sep:true},
-    {label:g.title?"Переименовать":"Дать название", icon:"edit", onClick:()=>tgRename(g)},
-    {label:g.owner?"Сменить сотрудника":"Назначить сотрудника", icon:"swap", onClick:()=>tgAssign(g)},
-    {sep:true},
+  const shared=[
     {label:"Задачи", icon:"history", title:"Итоги прошлых задач и очередь", onClick:tgJobsModal},
     {label:"Паузы и таймауты", icon:"timer", title:"Паузы между аккаунтами, таймаут связи, сроки кода входа — для всех групп", onClick:()=>tgPauseModal()},
-    {label:"Список устройств", icon:"monitor", title:"Устройства и версии для новых сессий — для всех групп", onClick:()=>tgDevicesModal()},
+    {label:"Список устройств", icon:"monitor", title:"Устройства и версии для новых сессий — для всех групп", onClick:()=>tgDevicesModal()}];
+  main.querySelector("#tgMore").onclick=ev=>{ const sel=picked().length>0, none=!target().length;
+   openMenu(ev.currentTarget, [
+    ...(isF?[{label:"Загрузить файлы сессий", icon:"upload", title:"Пары .session и .json для профилей этой папки", onClick:()=>tgUploadModal(g)}]:[]),
+    ...(g.owner?[{label:"Загрузить аккаунты", icon:"upload", onClick:()=>tgUploadModal(g)},
+      {label:"Создать сессию", icon:"plus", title:"Войти в аккаунт по номеру телефона и коду", onClick:()=>tgSessionModal(g)}]:[]),
+    {label:(sel?"Настроить выбранные":"Настроить аккаунты"), icon:"sliders", disabled:none,
+      title:!none?"Имя, username, аватар, приватность, пароль 2FA":"Здесь нет аккаунтов, которые можно настроить", onClick:()=>tgSetupModal(g, target())},
+    {label:(sel?"Пересоздать выбранные":"Пересоздать сессии"), icon:"key", disabled:none,
+      title:!none?"Войти в аккаунт заново и завершить прежнюю сессию":"Здесь нет аккаунтов, которым можно пересоздать сессию", onClick:()=>tgRenewMany(target())},
+    {label:(sel?"Войти в антике выбранными":"Войти в антике"), icon:"login", disabled:none,
+      title:!none?"Открыть Telegram Web в профиле антика и войти по QR — без кода":"Здесь нет аккаунтов, которыми можно войти", onClick:()=>tgAntikMany(target())},
     {sep:true},
-    {label:"Удалить группу", icon:"trash", danger:true, onClick:()=>tgDeleteGroup(g)} ]);
+    ...(isF?[
+      {label:sel?"Перенести выбранные в папку…":"Перенести в папку…", icon:"folder", disabled:!selIds.length, title:"Перенести профили в другую папку антика",
+        onClick:()=>tgMoveModal(items.filter(c=>(sel?picked():selIds).includes(c.id)))},
+      {label:sel?"Сменить сотрудника у выбранных":"Сменить сотрудника", icon:"swap", disabled:none, title:none?"Здесь нет аккаунтов с файлами":"Кто видит аккаунты у себя и берёт код входа",
+        onClick:()=>tgGive(items.filter(c=>target().includes(c.id)))},
+      ...(g.folder?[{label:"Переименовать папку", icon:"edit", disabled:!items.length, onClick:()=>tgRenameFolder(g, items)}]:[]),
+      {sep:true}, ...shared, {sep:true},
+      {label:"Убрать папку из раздела", icon:"x", title:"В антике ничего не изменится", onClick:()=>tgHideFolder(g)}
+    ]:[
+      {label:g.title?"Переименовать":"Дать название", icon:"edit", onClick:()=>tgRename(g)},
+      {label:g.owner?"Сменить сотрудника":"Назначить сотрудника", icon:"swap", onClick:()=>tgAssign(g)},
+      {sep:true}, ...shared, {sep:true},
+      {label:"Удалить группу", icon:"trash", danger:true, onClick:()=>tgDeleteGroup(g)} ]) ]); };
+  const hd0=main.querySelector("#tgHide0"); if(hd0) hd0.onclick=()=>tgHideFolder(g);
   const up0=main.querySelector("#tgUp0"); if(up0) up0.onclick=()=>tgUploadModal(g);
   const as0=main.querySelector("#tgAssign0"); if(as0) as0.onclick=()=>tgAssign(g);
   main.querySelectorAll("[data-tgcode]").forEach(b=>b.onclick=()=>tgAskCode(+b.dataset.tgcode));
+  main.querySelectorAll("[data-tgfiles]").forEach(b=>b.onclick=()=>tgUploadModal(g));
   // в строке одно действие («Код»), остальные — в меню «⋯»
-  main.querySelectorAll("[data-tgmore]").forEach(b=>b.onclick=()=>{ const c=items.find(x=>x.id===+b.dataset.tgmore); if(!c) return;
+  main.querySelectorAll("[data-tgmore]").forEach(b=>b.onclick=()=>{ const c=items.find(x=>String(x.id)===b.dataset.tgmore); if(!c) return;
     const can=tgCheckable(c);
+    const move={label:"Перенести в папку…", icon:"folder", onClick:()=>tgMoveModal([c])};
+    if(c.status==="none") return openMenu(b, [
+      {label:"Загрузить файлы", icon:"upload", disabled:!!c.error, title:c.error||"Пара .session и .json с тем же именем", onClick:()=>tgUploadModal(g)},
+      {label:"Создать сессию", icon:"plus", disabled:!!c.error, title:c.error||"Войти в аккаунт по номеру телефона и коду", onClick:()=>tgSessionFor(c)}, move]);
     openMenu(b, [
       {label:"Проверить сессию", icon:"refresh", disabled:!can, title:can?"":(c.busy?"Уже в очереди задачи":"Сначала исправьте файлы"), onClick:()=>tgCheck({client_ids:[c.id]})},
       {label:"Пересоздать сессию", icon:"key", disabled:!can||TG_UNFIT.has(c.check_state),
@@ -3727,8 +3780,9 @@ function drawTgBody(){
         title:!can?(c.busy?"Уже в очереди задачи":"Сначала исправьте файлы"):(TG_UNFIT.has(c.check_state)?"По последней проверке сессия не работает":
           "Открыть Telegram Web в профиле антика «"+c.name+"» и войти по QR"+(c.tg_info&&c.tg_info.antik_at?" · прошлый вход "+agoText(c.tg_info.antik_at):"")),
         onClick:()=>tgAntikMany([c.id])},
+      ...(isF?[{sep:true}, move, {label:"Сменить сотрудника", icon:"swap", disabled:!!c.busy, note:c.group_owner||"", title:c.busy?"Идёт фоновая задача":"Кто видит аккаунт у себя и берёт код входа", onClick:()=>tgGive([c])}]:[]),
       {sep:true},
-      {label:"Удалить аккаунт", icon:"trash", danger:true, disabled:!!c.busy, title:c.busy?"Идёт фоновая задача":"", onClick:()=>tgDeleteClient(c.id, c.name)} ]); });
+      {label:isF?"Удалить файлы с сайта":"Удалить аккаунт", icon:"trash", danger:true, disabled:!!c.busy, title:c.busy?"Идёт фоновая задача":"", onClick:()=>tgDeleteClient(c.id, c.name)} ]); });
   tgPaintWaits();
 }
 // Состояние сессии — текстом с цветной точкой; причина проблемы — строкой под ним,
@@ -3740,6 +3794,8 @@ const TG_STATE={
 function tgStateCell(c){
   let t, k="", note="";
   if(c.busy){ t="В очереди задачи"; k="run"; }
+  else if(c.status==="none"&&!c.error) t="Нет файлов сессии";
+  else if(c.status==="none"){ t="Не понять, какой это аккаунт"; k="bad"; note=c.error; }
   else if(c.status!=="ready"){ t="Файлы не в порядке"; k="bad"; note=c.error||""; }
   else if(tgSpam(c)){ const u=c.tg_info.spam_until; t="Спамблок"; k="bad";
     note="сессия жива, но писать нельзя — "+(u?"до "+u:"бессрочно")+(c.tg_info.spam_at?" · по ответу @SpamBot "+agoText(c.tg_info.spam_at):""); }
@@ -3760,14 +3816,20 @@ function tgClientRow(c){
       (i.username?' <span class="mu">@'+esc(i.username)+'</span>':"")+
       (i.premium?' <span class="tag">premium</span>':""))
     :'<span class="mu">—</span>';
+  // строка папки антика: чей аккаунт, открыт ли профиль и ведёт ли его ещё и раздел VK
+  const sub=!c.pid?"":[c.group_owner?"сотрудник: "+esc(c.group_owner):"",
+    c.opened==="started"?'<span title="Профиль сейчас открыт на сервере">открыт</span>':c.opened==="locked"?'<span class="w" title="Профиль открыт у кого-то или закрыт неправильно: перенести его нельзя, пока замок не снят в антике">замок в антике</span>':"",
+    c.vk?'<span title="Этот же профиль есть в разделе «Аккаунты»">есть в VK</span>':""].filter(Boolean).join(" · ");
+  const sel=can||!!c.pid;
   return '<div class="tr t row">'+
-    '<input type="checkbox" class="tgsel" data-id="'+c.id+'" '+(TGSEL.has(c.id)?"checked ":"")+(can?"":"disabled ")+'aria-label="Отметить '+esc(c.name)+'" title="'+(can?"Отметить":(c.busy?"Идёт фоновая задача":"Нельзя проверить, пока файлы не в порядке"))+'">'+
-    '<div class="td"><div class="nmw"><span class="nm" title="'+esc(c.name)+'">'+esc(c.name)+'</span></div></div>'+
+    '<input type="checkbox" class="tgsel" data-id="'+esc(c.id)+'" '+(TGSEL.has(c.id)?"checked ":"")+(sel?"":"disabled ")+'aria-label="Отметить '+esc(c.name)+'" title="'+(sel?"Отметить":(c.busy?"Идёт фоновая задача":"Нельзя проверить, пока файлы не в порядке"))+'">'+
+    '<div class="td"><div class="nmw"><span class="nm" title="'+esc(c.name)+'">'+esc(c.name)+'</span></div>'+(sub?'<div class="s2"><span>'+sub+'</span></div>':"")+'</div>'+
     '<div class="td">'+tgStateCell(c)+'</div>'+
     '<div class="td one">'+who+'</div>'+
     '<div class="td mu">'+(c.checked_at?agoHtml(c.checked_at,"text","только что"):"—")+'</div>'+
-    '<div class="acts"><button class="b2 sm" data-tgcode="'+c.id+'" title="Получить код входа из Telegram"'+(ok?"":" disabled")+'>Код</button>'+
-      '<button class="ib" data-tgmore="'+c.id+'" title="Ещё действия" aria-label="Ещё действия, '+esc(c.name)+'">'+ic("more")+'</button></div></div>';
+    '<div class="acts">'+(c.status==="none"?'<button class="b2 sm" data-tgfiles="1" title="Загрузить .session и .json для этого профиля"'+(c.error?" disabled":"")+'>Файлы</button>'
+      :'<button class="b2 sm" data-tgcode="'+c.id+'" title="Получить код входа из Telegram"'+(ok?"":" disabled")+'>Код</button>')+
+      '<button class="ib" data-tgmore="'+esc(c.id)+'" title="Ещё действия" aria-label="Ещё действия, '+esc(c.name)+'">'+ic("more")+'</button></div></div>';
 }
 // --- фоновые задачи: проверка сессий --------------------------------------------
 // Сайт только ставит задачу и перечитывает её ход: проверка двадцати аккаунтов идёт
@@ -4110,21 +4172,141 @@ function tgSetupModal(g, ids){
   document.body.appendChild(o);
   form();
 }
+// --- папки антика ------------------------------------------------------------------
+// Какие папки антика показывать в разделе: с «ТГ» в названии сервер отмечает сам,
+// остальное добавляет и убирает человек.
+async function tgFoldersModal(){
+  const o=document.createElement("div"); o.className="over";
+  o.innerHTML='<div class="modal" style="width:460px"><div style="padding:18px 22px;border-bottom:1px solid var(--line)">'+
+    '<div style="font-size:16px;font-weight:600">Папки из антика</div>'+
+    '<div style="font-size:13px;color:var(--muted);margin:3px 0 12px">Папки с «ТГ» в названии отмечены сами. Здесь можно добавить другие и убрать лишние — список общий для всех, кто выдаёт. В антике ничего не меняется.</div>'+
+    searchField("tgfq","","название папки")+'</div>'+
+    '<div id="tgflist" style="max-height:50vh;overflow-y:auto;padding:8px 12px"><div class="empty">Загрузка…</div></div>'+
+    '<div class="wf"><button class="b2" id="tgfno">Отмена</button><button class="b1" id="tgfok" disabled>Сохранить</button></div></div>';
+  const close=()=>{ document.removeEventListener("keydown",onKey); o.remove(); };
+  const onKey=e=>{ if(e.key==="Escape") close(); };
+  o.onclick=e=>{ if(e.target===o) close(); };
+  o.querySelector("#tgfno").onclick=close;
+  document.addEventListener("keydown",onKey);
+  document.body.appendChild(o);
+  const box=o.querySelector("#tgflist"), inp=o.querySelector("#tgfq"), ok=o.querySelector("#tgfok"); inp.focus();
+  let d; try{ d=await api("/api/tg/antik/folders"); }catch(e){ box.innerHTML='<div class="empty">'+esc(e.message)+'</div>'; return; }
+  if(!d.ok){ box.innerHTML='<div class="empty"><b>Антик не ответил</b><span>Список папок не получен. Закройте окно и попробуйте ещё раз.</span></div>'; return; }
+  const all=d.items.slice().sort((a,b)=>(b.shown-a.shown)||(b.hint-a.hint)), on=new Set(all.filter(f=>f.shown).map(f=>f.name));
+  const draw=()=>{ const q=inp.value.trim().toLowerCase(), l=all.filter(f=>!q||(f.name||"без папки").toLowerCase().includes(q));
+    box.innerHTML=l.length?l.map(f=>'<label class="li"><input type="checkbox" data-i="'+all.indexOf(f)+'"'+(on.has(f.name)?" checked":"")+'>'+
+        '<span class="t"><b title="'+esc(f.name)+'">'+(f.name?esc(f.name):"Без папки")+'</b></span><span class="pill" title="профилей в папке">'+f.count+'</span></label>').join("")
+      :'<div class="empty">Ничего не найдено</div>';
+    box.querySelectorAll("input").forEach(cb=>cb.onchange=()=>{ const n=all[+cb.dataset.i].name; cb.checked?on.add(n):on.delete(n); sync(); }); };
+  const diff=()=>({add:all.filter(f=>!f.shown&&on.has(f.name)).map(f=>f.name), remove:all.filter(f=>f.shown&&!on.has(f.name)).map(f=>f.name)});
+  const sync=()=>{ const x=diff(); ok.disabled=!x.add.length&&!x.remove.length; };
+  inp.oninput=draw; draw();
+  ok.onclick=async()=>{ const x=diff(); ok.disabled=true;
+    try{ await api("/api/tg/antik/folders",{method:"POST",body:JSON.stringify(x)}); }catch(e){ toast(e.message); return sync(); }
+    close(); await tgLoadFolders();
+    if(x.add.length){ TGROUP="f:"+x.add[0]; tgRemember(); tgResetView(); }
+    toast(x.add.length?"Папки добавлены":"Папки убраны из раздела");
+    await loadTgGroups(); };
+}
+async function tgHideFolder(g){
+  try{ await api("/api/tg/antik/folders",{method:"POST",body:JSON.stringify({remove:[g.folder]})}); }catch(e){ return toast(e.message); }
+  toast("Папка «"+tgLabel(g)+"» убрана из раздела"); TGROUP=null; tgRemember();
+  await tgLoadFolders(); await loadTgGroups();
+}
+const TG_MOVE_WHY={started:"профиль открыт — закройте его и повторите", locked:"замок в антике — закройте профиль или снимите замок",
+  antik:"антик не ответил — повторите", error:"антик отклонил перенос — повторите", not_moved:"антик не перенёс — повторите",
+  dups:"в антике несколько профилей с таким наименованием — оставьте один"};
+const tgScrollList=rows=>'<div style="max-height:50vh;overflow-y:auto">'+rows.join("")+'</div>';
+// Перенос; вернёт ответ сервера или null. Что не переехало и почему — окном: в
+// уведомлении причины по десятку профилей не прочитать.
+async function tgMove(list, folder, isNew){
+  let r; toast("Переношу "+list.length+" "+plural(list.length,"профиль","профиля","профилей")+"…",60000);
+  try{ r=await api("/api/tg/antik/move",{method:"POST",body:JSON.stringify({ids:list.map(c=>c.pid), folder:folder, new:!!isNew})}); }
+  catch(e){ toast(e.message,6000); return null; }
+  toast(r.moved?"В папку «"+r.folder+"»: "+r.moved:"Ничего не перенесено");
+  if(r.failed.length) tgInfoModal("Не перенесено: "+r.failed.length, tgScrollList(r.failed.map(f=>'<div style="padding:6px 0"><b style="font-weight:500">'+esc(f.name)+'</b><div class="mu" style="font-size:13px">'+
+    esc((TG_MOVE_WHY[f.reason]||TG_MOVE_WHY.error)+(f.text?" («"+f.text+"»)":""))+'</div></div>')));
+  TGSEL.clear();
+  return r;
+}
+async function tgMoveModal(list){
+  if(!list.length) return toast("Ничего не выбрано");
+  let d; try{ d=await api("/api/folders"); }catch(e){ return toast(e.message); }
+  if(d.error) return toast("Антик не ответил — список папок не получен. Попробуйте ещё раз",6000);
+  const cur=tgCur(), here=tgIsF(cur)?cur.folder:null, mine=new Set((TGFOLDERS||[]).map(f=>f.folder));
+  const all=(d.folders||[]).filter(f=>f!==here).sort((a,b)=>mine.has(b)-mine.has(a));      // папки раздела — первыми
+  const o=document.createElement("div"); o.className="over";
+  o.innerHTML='<div class="modal" style="width:440px"><div style="padding:18px 22px;border-bottom:1px solid var(--line)">'+
+    '<div style="font-size:16px;font-weight:600">В какую папку?</div><div style="font-size:13px;color:var(--muted);margin:3px 0 12px">'+
+      (list.length===1?esc(list[0].name):list.length+" "+plural(list.length,"профиль","профиля","профилей"))+'</div>'+
+    searchField("tgmq","","найти папку или вписать новую")+'</div>'+
+    '<div id="tgmlist" style="max-height:50vh;overflow-y:auto;padding:8px 12px"></div>'+
+    '<div class="wf"><button class="b2" id="tgmno">Отмена</button></div></div>';
+  const close=()=>{ document.removeEventListener("keydown",onKey); o.remove(); };
+  const onKey=e=>{ if(e.key==="Escape") close(); };
+  o.onclick=e=>{ if(e.target===o) close(); };
+  o.querySelector("#tgmno").onclick=close;
+  document.addEventListener("keydown",onKey);
+  document.body.appendChild(o);
+  const box=o.querySelector("#tgmlist"), inp=o.querySelector("#tgmq"); inp.focus();
+  const go=async(folder,isNew)=>{ close(); if(await tgMove(list,folder,isNew)) await loadTgGroups(); };
+  const draw=()=>{ const t=inp.value.trim(), q=t.toLowerCase(), l=all.filter(f=>!q||f.toLowerCase().includes(q));
+    const fresh=t&&!(d.folders||[]).some(f=>f.toLowerCase()===q);
+    box.innerHTML=l.map(f=>'<a class="li" role="button" tabindex="0" data-i="'+all.indexOf(f)+'">'+ic("folder")+'<span class="t"><b title="'+esc(f)+'">'+esc(f)+'</b></span></a>').join("")+
+      (fresh?'<a class="li" role="button" tabindex="0" id="tgmnew">'+ic("plus")+'<span class="t"><b>Новая папка «'+esc(t)+'»</b></span></a>':"")||'<div class="empty">Других папок нет</div>';
+    box.querySelectorAll("[data-i]").forEach(e=>e.onclick=()=>go(all[+e.dataset.i],false));
+    const n=box.querySelector("#tgmnew"); if(n) n.onclick=()=>go(t,true); };
+  inp.oninput=draw; draw();
+}
+// Переименовать папку антик через свой API не даёт: переносим все профили в новую.
+async function tgRenameFolder(g, items){
+  const t=await tgTextModal("Новое название папки", g.folder, "например ТГ Рилликс 1",
+    "Сайт создаст папку с этим названием и перенесёт в неё все профили ("+items.length+"). Прежняя папка останется в антике пустой.");
+  if(t===null||!t||t===g.folder) return;
+  const r=await tgMove(items, t, true); if(!r) return;
+  if(r.moved){ TGROUP="f:"+r.folder; tgRemember(); tgResetView();
+    if(!r.failed.length) try{ await api("/api/tg/antik/folders",{method:"POST",body:JSON.stringify({forget:[g.folder]})}); }catch(e){}
+    await tgLoadFolders(); }
+  await loadTgGroups();
+}
+// Сотрудник — тот, кто видит аккаунт у себя и берёт код. Папка антика при этом не
+// меняется: это файлы на сайте.
+async function tgGive(list){
+  if(!list.length) return toast("Здесь нет аккаунтов с файлами");
+  const owner=await tgPickEmployee(list.length===1?list[0].name+" — кому?":"Кому передать "+list.length+" "+plural(list.length,"аккаунт","аккаунта","аккаунтов")+"?", false);
+  if(!owner) return;
+  let r; try{ r=await api("/api/tg/clients/assign",{method:"POST",body:JSON.stringify({ids:list.map(c=>c.id), owner:owner})}); }catch(e){ return toast(e.message); }
+  toast(r.moved.length?"Передано: "+r.moved.length:(r.same?"Уже у этого сотрудника":"Ничего не передано"));
+  if(r.errors.length) tgInfoModal("Не передано: "+r.errors.length, tgScrollList(r.errors.map(e=>'<div style="padding:5px 0">'+esc(e)+'</div>')));
+  TGSEL.clear(); await loadTgGroups();
+}
+// Сессия для профиля, у которого на сайте нет файлов: группа нужного номера у сотрудника
+// находится или создаётся сама.
+async function tgSessionFor(c){
+  const m=/^\d+\.(\d+)\.\d+\s+\S/.exec(c.name.trim());
+  if(!m) return toast("Наименование профиля должно быть вида «1.2.3 Имя клиента»",5000);
+  const owner=await tgPickEmployee(c.name+" — кому?", false); if(!owner) return;
+  let g=TGROUPS.find(x=>x.number===+m[1]&&x.owner===owner);
+  if(!g){ try{ await api("/api/tg/groups",{method:"POST",body:JSON.stringify({number:+m[1],owner:owner,title:""})}); TGROUPS=(await api("/api/tg/groups")).items||[]; }
+    catch(e){ return toast(e.message); }
+    g=TGROUPS.find(x=>x.number===+m[1]&&x.owner===owner); if(!g) return; }
+  tgSessionModal(g, c.name.trim().replace(/\s+/g," "));
+}
 // --- загрузка файлов -------------------------------------------------------------
 // Перенос файлов мышью работает по всему разделу: постоянной зоны на пол-экрана нет,
 // слой «отпустите файлы» появляется, только когда над страницей несут файлы.
 function wireTgDrag(){
   const wrap=document.getElementById("tgwrap"), ov=document.getElementById("tgdragov"); if(!wrap||!ov) return;
   const files=ev=>!!ev.dataTransfer&&[...ev.dataTransfer.types].includes("Files");
-  const cur=()=>TGROUPS.find(x=>x.id===TGROUP);
-  wrap.ondragenter=ev=>{ const g=cur(); if(!files(ev)||!g||!g.owner||document.querySelector(".over")) return;
+  const cur=tgCur;
+  wrap.ondragenter=ev=>{ const g=cur(); if(!files(ev)||!g||!(g.owner||tgIsF(g))||document.querySelector(".over")) return;
     document.getElementById("tgdragto").innerHTML="загрузим в «"+tgName(g)+"»"; ov.style.display="block"; };
   // без этого файл, отпущенный мимо, браузер открыл бы вместо сайта
   wrap.ondragover=ev=>{ if(files(ev)) ev.preventDefault(); };
   wrap.ondrop=ev=>{ if(!files(ev)) return; ev.preventDefault(); ov.style.display="none";
     const g=cur();
-    if(!g) return toast("Сначала создайте группу");
-    if(!g.owner) return toast("Сначала назначьте группе сотрудника");
+    if(!g) return toast("Сначала выберите папку или создайте группу");
+    if(!g.owner&&!tgIsF(g)) return toast("Сначала назначьте группе сотрудника");
     if(ev.dataTransfer.files.length) tgUploadModal(g, ev.dataTransfer.files); };
   ov.ondragleave=ev=>{ if(ev.target===ov) ov.style.display="none"; };
 }
@@ -4135,7 +4317,7 @@ function tgUploadModal(g, files){
   const o=document.createElement("div"); o.className="over";
   o.innerHTML='<div class="modal" style="width:540px"><div style="padding:18px 22px;border-bottom:1px solid var(--line)">'+
     '<div style="font-size:16px;font-weight:600">Загрузить аккаунты</div>'+
-    '<div style="font-size:13px;color:var(--muted);margin-top:3px">'+tgName(g)+' · '+esc(g.owner)+'</div></div>'+
+    '<div style="font-size:13px;color:var(--muted);margin-top:3px">'+tgName(g)+(g.owner?' · '+esc(g.owner):"")+'</div></div>'+
     '<div id="tgupbody" style="padding:18px 22px;overflow-y:auto"></div>'+
     '<div id="tgupfoot" style="padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:10px"></div>'+
     '<input type="file" id="tgfiles" multiple accept=".session,.json" style="display:none"></div>';
@@ -4149,8 +4331,8 @@ function tgUploadModal(g, files){
         '<div style="font-size:14px;font-weight:500">Перетащите файлы сюда</div>'+
         // про клик — отдельно и цветом ссылки: иначе зона читается как «только мышью»
         '<div style="font-size:13px;margin-top:4px;color:var(--muted)">или <span class="lnk" style="font-weight:500">выберите на компьютере</span></div></div>'+
-      '<div style="font-size:13px;color:var(--muted);line-height:1.7;margin-top:12px">Парами: '+code("1."+g.number+".3 Имя.session")+' и '+code("1."+g.number+".3 Имя.json")+'<br>'+
-        'Имя аккаунта берётся из имени файла. Второе число в нём — номер группы, здесь это <b style="color:var(--sub)">'+g.number+'</b>.</div>';
+      '<div style="font-size:13px;color:var(--muted);line-height:1.7;margin-top:12px">'+(tgIsF(g)?'Парами: .session и .json. Имя файла — как наименование профиля в этой папке, например '+code("1.2.3 Имя.session")+'.</div>':'Парами: '+code("1."+g.number+".3 Имя.session")+' и '+code("1."+g.number+".3 Имя.json")+'<br>'+
+        'Имя аккаунта берётся из имени файла. Второе число в нём — номер группы, здесь это <b style="color:var(--sub)">'+g.number+'</b>.</div>');
     foot.innerHTML='<button class="btn" id="tgupx">Закрыть</button>';
     foot.querySelector("#tgupx").onclick=close;
     const zone=body.querySelector("#tgdrop");
@@ -4163,16 +4345,18 @@ function tgUploadModal(g, files){
     zone.ondrop=ev=>{ ev.preventDefault(); hi(false); if(ev.dataTransfer.files.length) send(ev.dataTransfer.files); };
   };
   const send=async list=>{
-    busy=true;
+    busy=true; list=[...list];                         // выбор сотрудника ниже ждёт, а список файлов поля живой
+    let owner="";
+    if(tgIsF(g)){ owner=await tgPickEmployee("Кому эти аккаунты?", false); if(!owner){ busy=false; inp.value=""; return pick(); } }
     body.innerHTML='<div class="ck-banner wait" style="margin-top:0">Загрузка '+list.length+' '+plural(list.length,"файла","файлов","файлов")+'…</div>';
     foot.innerHTML="";
     const fd=new FormData();
-    fd.append("group_id", g.id);
+    if(tgIsF(g)){ fd.append("folder", g.folder); fd.append("owner", owner); } else fd.append("group_id", g.id);
     for(const f of list) fd.append("files", f, f.name);
     const h={}; if(tg&&tg.initData) h["X-Telegram-Init-Data"]=tg.initData;
     let d=null, fail="";
     try{
-      const r=await fetch("/api/tg/upload",{method:"POST",headers:h,body:fd});
+      const r=await fetch(tgIsF(g)?"/api/tg/antik/upload":"/api/tg/upload",{method:"POST",headers:h,body:fd});
       if(!r.ok){ let m="Ошибка "+r.status; try{ m=(await r.json()).detail||m; }catch(e){} throw new Error(m); }
       d=await r.json();
     }catch(e){ fail=e.message; }
@@ -4208,8 +4392,8 @@ function tgNextName(g){
   (TGITEMS||[]).forEach(c=>{ const m=/^(\d+)\.(\d+)\.(\d+)/.exec(c.name); if(m&&+m[2]===g.number){ first=+m[1]; max=Math.max(max,+m[3]); } });
   return first+"."+g.number+"."+(max+1)+" ";
 }
-function tgSessionModal(g){
-  const st={name:tgNextName(g), phone:"", proxy:"", pass:""};
+function tgSessionModal(g, name){
+  const st={name:name||tgNextName(g), phone:"", proxy:"", pass:""};
   let token=null, busy=false, step="form";
   const o=document.createElement("div"); o.className="over";
   o.innerHTML='<div class="modal tgs" style="width:480px"><div style="padding:18px 22px;border-bottom:1px solid var(--line)">'+
@@ -4322,7 +4506,7 @@ async function tgCreate(){
   if(owner===null) return;
   try{ const r=await api("/api/tg/groups",{method:"POST",
       body:JSON.stringify({number:n, owner:owner, title:got.title})});
-    TGROUP=r.id; tgResetView(); }
+    TGROUP=r.id; tgRemember(); tgResetView(); }
   catch(e){ return toast(e.message); }
   toast("Группа "+n+" создана");
   await loadTgGroups();
@@ -4478,11 +4662,12 @@ async function tgDeleteGroup(g){
   await loadTgGroups();
 }
 async function tgDeleteClient(id, name){
-  if(!await confirmModal({title:"Удалить аккаунт?", danger:true, okText:"Удалить", icon:"🗑",
-    message:esc(name)+" — файлы уйдут в корзину на сервере."})) return;
+  const inF=tgIsF(tgCur());
+  if(!await confirmModal({title:inF?"Удалить файлы с сайта?":"Удалить аккаунт?", danger:true, okText:"Удалить", icon:"🗑",
+    message:esc(name)+" — файлы уйдут в корзину на сервере."+(inF?" Профиль в антике останется.":"")})) return;
   try{ await api("/api/tg/clients/"+id,{method:"DELETE"}); }
   catch(e){ return toast(e.message); }
-  toast("Аккаунт удалён");
+  toast(inF?"Файлы удалены с сайта":"Аккаунт удалён");
   await loadTgGroups();
 }
 // Код в разделе админа: отсчёт рисуем из состояния, а не держим на самой кнопке —
