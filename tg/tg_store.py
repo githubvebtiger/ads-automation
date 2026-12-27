@@ -31,10 +31,11 @@ import time
 from pathlib import Path
 from urllib.parse import quote
 
-import tg_config
+from tg import tg_config
+from core.paths import ROOT
 
 STORAGE = Path(os.environ.get("VK_TG_STORAGE",
-                              Path(__file__).parent / "storage_tg")).resolve()
+                              ROOT / "storage_tg")).resolve()
 
 # Имя клиента: три числа через точку, затем имя. Первое число — клиент/проект,
 # второе — ГРУППА (по нему раскладываем), третье — порядковый номер внутри группы.

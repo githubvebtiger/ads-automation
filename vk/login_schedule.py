@@ -77,7 +77,7 @@ DEFAULT = {"interval_sec": DEFAULT_INTERVAL, "window_on": False,
 def load(conn) -> dict:
     """Текущие настройки. Битое значение в БД не должно останавливать входы —
     тогда берём умолчания для этого поля."""
-    import db
+    from core import db
     out = dict(DEFAULT)
     raw = db.get_setting(conn, KEY_INTERVAL)
     if raw is not None:
@@ -97,7 +97,7 @@ def load(conn) -> dict:
 
 
 def save(conn, cfg: dict, by: str = "") -> dict:
-    import db
+    from core import db
     cfg = validate(cfg.get("interval_sec"), cfg.get("window_on"),
                    cfg.get("window_from"), cfg.get("window_to"))
     db.set_setting(conn, KEY_INTERVAL, str(cfg["interval_sec"]), by)
@@ -107,9 +107,9 @@ def save(conn, cfg: dict, by: str = "") -> dict:
 
 
 def parallel(conn) -> int:
-    """Сколько входов вести сразу (1 или 2). Меняется командой `python login_schedule.py 2`,
+    """Сколько входов вести сразу (1 или 2). Меняется командой `python -m vk.login_schedule 2`,
     бот перечитывает перед каждой волной."""
-    import db
+    from core import db
     try:
         n = int(db.get_setting(conn, KEY_PARALLEL) or os.environ.get("VK_LOGIN_CONCURRENCY") or 1)
     except ValueError:
@@ -164,10 +164,10 @@ def describe(cfg: dict, now: datetime) -> dict:
 
 
 def main(argv: list[str]) -> int:
-    """python login_schedule.py [1|2] — сколько входов вести сразу; без числа — показать."""
-    import db
+    """python -m vk.login_schedule [1|2] — сколько входов вести сразу; без числа — показать."""
+    from core import db
     if len(argv) > 1 or (argv and argv[0] not in [str(n + 1) for n in range(PARALLEL_MAX)]):
-        print(f"Укажите число от 1 до {PARALLEL_MAX}: python login_schedule.py 2")
+        print(f"Укажите число от 1 до {PARALLEL_MAX}: python -m vk.login_schedule 2")
         return 2
     with db.connect() as conn:
         if argv:

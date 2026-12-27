@@ -28,9 +28,9 @@ from pathlib import Path
 
 # Общий разбор JSON и прокси лежит в корне проекта — скрипты запускаются из ops/.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-import tg_config  # noqa: E402
-import tg_lock  # noqa: E402
-import tg_store  # noqa: E402
+from tg import tg_config  # noqa: E402
+from tg import tg_lock  # noqa: E402
+from tg import tg_store  # noqa: E402
 
 CONNECT_TIMEOUT = 45.0
 

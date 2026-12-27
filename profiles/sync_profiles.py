@@ -9,8 +9,8 @@
 необратимо). Реальное выполнение — с флагом --apply.
 
 Запуск на сервере:
-    python sync_profiles.py            # сухой прогон (показать намеченное)
-    python sync_profiles.py --apply    # выполнить
+    python -m profiles.sync_profiles            # сухой прогон (показать намеченное)
+    python -m profiles.sync_profiles --apply    # выполнить
 """
 
 import logging
@@ -20,10 +20,7 @@ import re
 import sys
 import time
 
-import db
-import redact
-import sheets
-import undetectable
+from core import db, redact, sheets, undetectable
 
 PROXY_TYPE = os.environ.get("VK_PROXY_TYPE", "http")
 # Облачная группа для НОВЫХ профилей (create). Пусто = оставить локальным (без tocloud).
@@ -646,7 +643,7 @@ def main() -> None:
     with db.connect() as conn:
         accounts = sheets.read_all_accounts()
         skipped: list = []
-        import worker
+        from service import worker
         antik = worker.antik_snapshot()   # осколки по живому /list: их логин не держится
         n = ingest(conn, accounts, skipped=skipped, antik=antik)
         conn.commit()   # снять блокировку записи до сетевых вызовов process_actions

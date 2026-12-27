@@ -2,7 +2,7 @@
 
 import pytest
 
-import undetectable as u
+from core import undetectable as u
 
 
 # --- фейковый ответ requests ---------------------------------------------------

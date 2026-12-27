@@ -9,7 +9,7 @@
 
 * **По одному аккаунту и с паузой** между теми, кого действительно правили: пачка
   правок подряд с одного сервера — повод для VK присмотреться. Два сразу включает
-  `python vk_edit.py 2` (обратно — `1`), без перезапуска сайта; аккаунты с одним
+  `python -m vk.vk_edit 2` (обратно — `1`), без перезапуска сайта; аккаунты с одним
   прокси вместе не идут никогда.
 * **Ничего не трогаем, если не уверены**: аккаунт занят входом/заменой, разлогинен,
   в профиле другой ID — пропуск с причиной, админ видит её в строке аккаунта.
@@ -33,12 +33,11 @@ import time
 from datetime import date
 from pathlib import Path
 
-import db
-import redact
-import tg_code
-from tg_lock import ProcessLock
+from core import db, redact
+from tg import tg_code
+from tg.tg_lock import ProcessLock
+from core.paths import ROOT
 
-ROOT = Path(__file__).parent
 SCRIPT = ROOT / "ops" / "vk_edit.py"
 LOG_DIR = ROOT / "logs" / "vk_edit"          # там же снимки страниц от скрипта
 
@@ -721,9 +720,9 @@ runner = Runner()
 
 
 def main(argv: list[str]) -> int:
-    """python vk_edit.py [1|2] — сколько профилей править сразу; без числа — показать."""
+    """python -m vk.vk_edit [1|2] — сколько профилей править сразу; без числа — показать."""
     if len(argv) > 1 or (argv and argv[0] not in [str(n + 1) for n in range(PARALLEL_MAX)]):
-        print(f"Укажите число от 1 до {PARALLEL_MAX}: python vk_edit.py 2")
+        print(f"Укажите число от 1 до {PARALLEL_MAX}: python -m vk.vk_edit 2")
         return 2
     with db.connect() as conn:
         if argv:

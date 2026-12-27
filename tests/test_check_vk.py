@@ -6,9 +6,9 @@ import sys
 
 import pytest
 
-import db
-import manual_hold
-import undetectable
+from core import db
+from profiles import manual_hold
+from core import undetectable
 from ops import check_vk as cv
 
 

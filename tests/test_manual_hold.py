@@ -4,8 +4,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-import bot
-import manual_hold
+from service import bot
+from profiles import manual_hold
 
 
 @pytest.fixture(autouse=True)
@@ -60,7 +60,7 @@ def test_sweep_skips_held_profile(monkeypatch):
 
     monkeypatch.setattr(bot.db, "connect", lambda *a, **k: FakeConn())
     monkeypatch.setattr(bot.db, "list_accounts", lambda conn: accounts)
-    import undetectable
+    from core import undetectable
     monkeypatch.setattr(undetectable, "started_profiles", lambda: started)
     monkeypatch.setattr(undetectable, "stop_profile", lambda pid: stopped.append(pid))
 
@@ -74,14 +74,14 @@ def test_two_processes_do_not_erase_each_other(tmp_path):
     import subprocess
     import sys
     from pathlib import Path
-    code = ("import sys, manual_hold as m; from pathlib import Path\n"
+    code = ("import sys; from profiles import manual_hold as m; from pathlib import Path\n"
             "m.FILE = Path(sys.argv[1]); me = sys.argv[2]\n"
             "m.hold('keep-' + me, 30)\n"
             "for i in range(60):\n"
             "    m.hold(me, 30); got = m.held()\n"
             "    assert me in got and 'keep-' + me in got, got\n"
             "    m.release(me)\n")
-    root = Path(manual_hold.__file__).parent
+    root = Path(manual_hold.__file__).parent.parent
     ps = [subprocess.Popen([sys.executable, "-c", code, str(manual_hold.FILE), n], cwd=root,
                            stderr=subprocess.PIPE, text=True) for n in ("a", "b", "c")]
     errs = [p.communicate(timeout=60)[1] for p in ps]

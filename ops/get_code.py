@@ -36,9 +36,9 @@ from typing import Any
 
 # Общий разбор JSON и прокси лежит в корне проекта — скрипт запускается из ops/.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-import tg_config  # noqa: E402
-import tg_lock  # noqa: E402
-import tg_store  # noqa: E402
+from tg import tg_config  # noqa: E402
+from tg import tg_lock  # noqa: E402
+from tg import tg_store  # noqa: E402
 
 try:
     from telethon import TelegramClient

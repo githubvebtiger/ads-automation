@@ -4,8 +4,8 @@ import types
 
 import pytest
 
-import bot
-import db
+from service import bot
+from core import db
 
 A, B = "1.1.1 Иван Ильич", "1.1.2 Пётр Ильич"
 
@@ -240,9 +240,12 @@ def test_ticket_text_on_a_server_without_russian_locale(tg, loc):
 
 def test_no_russian_letters_inside_strftime():
     import ast
-    from pathlib import Path
-    root, bad = Path(bot.__file__).parent, []
-    for f in [*root.glob("*.py"), *root.glob("ops/*.py")]:
+    from core.paths import ROOT
+    files = [*ROOT.glob("*.py"), *(f for d in ("core", "vk", "profiles", "tg", "service", "panel", "ops")
+                                   for f in ROOT.glob(d + "/*.py"))]
+    bad = []
+    assert len(files) > 50                    # папку переименовали — проверка не должна опустеть
+    for f in files:
         for n in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
             if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "strftime":
                 bad += [f"{f.name}:{n.lineno}" for a in n.args for c in ast.walk(a)

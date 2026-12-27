@@ -2,7 +2,7 @@
 
 import pytest
 
-import vk_login as v
+from vk import vk_login as v
 
 
 # --- фейки Playwright ----------------------------------------------------------

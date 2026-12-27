@@ -47,8 +47,8 @@ from pathlib import Path
 import tg_common
 from tg_common import ScriptError
 
-import tg_config  # noqa: E402  (путь к корню проекта добавляет tg_common)
-import tg_store  # noqa: E402
+from tg import tg_config  # noqa: E402  (путь к корню проекта добавляет tg_common)
+from tg import tg_store  # noqa: E402
 
 INPUT_WAIT = 300.0            # сколько ждём код или пароль от человека, секунд
 PASSWORD_TIMEOUT = 120.0      # расчёт проверки пароля бывает долгим

@@ -7,12 +7,12 @@
 иначе VK снова даст флуд. Перебить кулдаун — флаг --force.
 
 Запуск (на VPS):
-    python retry_failed.py vk-16023844688          # конкретные имена (без кулдауна)
-    python retry_failed.py --failed                # все failed
-    python retry_failed.py --flood                 # все flood (с учётом кулдауна)
-    python retry_failed.py --exhausted             # те, у кого кончились попытки
-    python retry_failed.py --all                   # failed + flood + captcha + bad_proxy + error* + exhausted
-    python retry_failed.py --all --force           # и не ждать кулдаун флуда
+    python -m vk.retry_failed vk-16023844688          # конкретные имена (без кулдауна)
+    python -m vk.retry_failed --failed                # все failed
+    python -m vk.retry_failed --flood                 # все flood (с учётом кулдауна)
+    python -m vk.retry_failed --exhausted             # те, у кого кончились попытки
+    python -m vk.retry_failed --all                   # failed + flood + captcha + bad_proxy + error* + exhausted
+    python -m vk.retry_failed --all --force           # и не ждать кулдаун флуда
 """
 
 import os
@@ -25,8 +25,8 @@ for _s in (sys.stdout, sys.stderr):
     except (AttributeError, ValueError):
         pass
 
-import db
-import worker
+from core import db
+from service import worker
 
 # Сколько минут после flood не трогать аккаунт (VK снимает ограничение по времени).
 # Значение берём у воркера, чтобы ручной и авто-ретрай не разъезжались.

@@ -27,9 +27,10 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import cookie_convert   # единая нормализация логина (_login_key); модуль без зависимостей
+from core import cookie_convert   # единая нормализация логина (_login_key); модуль без зависимостей
+from core.paths import ROOT
 
-DB_PATH = Path(os.environ.get("VK_DB_PATH", Path(__file__).parent / "data" / "ads.db"))
+DB_PATH = Path(os.environ.get("VK_DB_PATH", ROOT / "data" / "ads.db"))
 
 # Поля, которые приходят из таблицы (ввод). Системные (cloud_id/profile_id/status)
 # при upsert НЕ затираются — ими управляет сама система.
@@ -988,7 +989,7 @@ def known_names(conn, names) -> dict:
     аккаунт: иначе заявка на «2.2.1 Иван» заводила вторую запись рядом с «2.2.1  Иван»
     (2026-12). Из нескольких подходящих — живая и непустая, затем совпавшая буква в букву.
     Нет ни одной — имя новое: сразу без лишних пробелов и слитного номера."""
-    from undetectable import clean_name, norm_name
+    from core.undetectable import clean_name, norm_name
     names = [str(n or "").strip() for n in names]
     want, found = {norm_name(n) for n in names if n}, {}
     if want:

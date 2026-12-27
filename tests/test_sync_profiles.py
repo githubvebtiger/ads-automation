@@ -4,9 +4,9 @@ import sqlite3
 
 import pytest
 
-import db
-import sync_profiles as sp
-import undetectable
+from core import db
+from profiles import sync_profiles as sp
+from core import undetectable
 
 
 @pytest.fixture
@@ -1058,7 +1058,7 @@ def test_antik_outage_does_not_lift_the_stop(conn, monkeypatch):
 
 def test_exhausted_replacement_never_goes_to_login(conn, monkeypatch):
     """Попытки пересоздания кончились: в антике старый профиль, входить в него нельзя."""
-    import worker
+    from service import worker
     _row(conn, "1 A")
     a = Antik(monkeypatch, {"id": "P", "name": "1 A"}, sticky=True)
     for _ in range(sp.RECREATE_MAX_ATTEMPTS):
@@ -1217,7 +1217,7 @@ def test_remembered_folder_survives_empty_getinfo(conn, monkeypatch):
 def test_unfinished_replacement_keeps_its_login(conn):
     """Замена на паузе, профиля в антике нет: логин не освобождаем, иначе после
     «Продолжить» один VK-аккаунт оказался бы в двух профилях."""
-    import worker
+    from service import worker
     _row(conn, "1 A", pid="GONE", login="+5")
     db.pause_account(conn, "1 A")
     antik = worker.AntikSnapshot([{"id": "ZZ", "name": "чужой"}], confirmed=["1 A"])
@@ -1347,7 +1347,7 @@ def test_profile_in_its_folder_is_not_reported(conn):
 
 def test_name_from_antik_resumes_stopped_replacement(conn, monkeypatch):
     """Валерия переименовали в Романа: замена стоит, после «имя из антика» идёт сама."""
-    import antik_names
+    from profiles import antik_names
     old, new = "5.1.1 Валерий Антонович", "5.1.1 Роман Антонович"
     _row(conn, old, cid="C1")
     a = Antik(monkeypatch, {"id": "P", "cloud_id": "C1", "name": new})

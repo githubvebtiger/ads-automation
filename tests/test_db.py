@@ -4,7 +4,7 @@ import sqlite3
 
 import pytest
 
-import db
+from core import db
 
 
 @pytest.fixture

@@ -61,8 +61,8 @@ import tg_common
 import tg_setup
 from tg_common import ScriptError
 
-import tg_config  # noqa: E402  (путь к корню проекта добавляет tg_common)
-import tg_store  # noqa: E402
+from tg import tg_config  # noqa: E402  (путь к корню проекта добавляет tg_common)
+from tg import tg_store  # noqa: E402
 
 SERVICE = 777000              # служебный аккаунт Telegram: от него приходят коды входа
 CODE_TIMEOUT = 90.0           # сколько ждём код в прежней сессии, секунд

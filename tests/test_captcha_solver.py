@@ -2,7 +2,7 @@
 
 import pytest
 
-import captcha_solver as cs
+from vk import captcha_solver as cs
 
 
 def test_parse_proxy_host_port_login_pass():

@@ -2,7 +2,7 @@
 
 from datetime import datetime, timedelta, timezone
 
-import retry_failed as r
+from vk import retry_failed as r
 
 
 def _acc(name, status, mins_ago=0):

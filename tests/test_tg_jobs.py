@@ -17,13 +17,10 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-import bot
-import db
-import tg_code
-import tg_jobs
-import tg_store
-import webapp
-import webauth
+from service import bot
+from core import db
+from tg import tg_code, tg_jobs, tg_store
+from panel import webapp, webauth
 
 TOKEN = "123456:TEST_TOKEN_abcDEF"
 GOOD = {"app_id": 2040, "app_hash": "0123456789abcdef", "device": "PC",
@@ -627,7 +624,7 @@ def test_check_script_does_not_call_a_flooded_or_banned_account_dead(monkeypatch
 
 def test_check_script_does_not_open_a_session_another_process_holds(monkeypatch, capsys,
                                                                     tmp_path):
-    import tg_lock
+    from tg import tg_lock
     other = tg_lock.session_lock(tmp_path / "1.2.1 Иван.session")
     assert other.acquire()
     try:
@@ -827,7 +824,7 @@ def test_busy_answer_from_the_script_keeps_the_previous_check(env):
 
 def test_files_are_not_touched_while_another_process_works_with_the_session(site, env):
     """Идёт запрос кода (в этой копии сайта или в соседней): файл сессии открыт."""
-    import tg_lock
+    from tg import tg_lock
     cid = _account(env, "1.2.1 Иван")
     h = _hdr(999)
     other = tg_lock.session_lock(tg_store.session_file("рилликс", 2, "1.2.1 Иван"))
@@ -892,12 +889,12 @@ def test_upload_with_a_forbidden_character_is_a_line_in_the_report_not_a_crash(s
 
 
 def test_locks_live_next_to_the_database_not_in_a_per_user_temp_folder(monkeypatch, tmp_path):
-    import tg_lock
+    from tg import tg_lock
     monkeypatch.delenv("VK_TG_LOCK_DIR", raising=False)
     monkeypatch.setenv("VK_DB_PATH", str(tmp_path / "data" / "ads.db"))
     assert tg_lock.lock_dir() == tmp_path / "data" / "tg-locks"
     monkeypatch.delenv("VK_DB_PATH")
-    assert tg_lock.lock_dir() == Path(tg_lock.__file__).parent / "data" / "tg-locks"
+    assert tg_lock.lock_dir() == Path(tg_lock.__file__).parent.parent / "data" / "tg-locks"
 
 
 def test_site_starts_even_if_the_queue_cannot_be_taken_right_now(env, monkeypatch):

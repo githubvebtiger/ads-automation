@@ -63,8 +63,8 @@ def filter_alive(accounts, proxy_type: str = PROXY_TYPE, timeout: int = CHECK_TI
 
 def main() -> None:
     """Проверка прокси у уже заведённых аккаунтов БД.
-        python proxy_check.py          # все аккаунты с прокси
-        python proxy_check.py --bot    # только добавленные через бота
+        python -m core.proxy_check          # все аккаунты с прокси
+        python -m core.proxy_check --bot    # только добавленные через бота
     """
     import sys
 
@@ -74,7 +74,7 @@ def main() -> None:
         except (AttributeError, ValueError):
             pass
 
-    import db
+    from core import db
     only_bot = "--bot" in sys.argv[1:]
     with db.connect() as conn:
         accounts = [a for a in db.list_accounts(conn) if a.get("proxy")]

@@ -15,11 +15,11 @@ import os
 import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
-from tg_lock import ProcessLock
+from tg.tg_lock import ProcessLock
+from core.paths import ROOT
 
-FILE = Path(__file__).parent / "logs" / "manual_hold.json"
+FILE = ROOT / "logs" / "manual_hold.json"
 DEFAULT_MINUTES = 60
 LOCK_WAIT = 5.0          # запись — доли секунды; дольше занято — пишем без замка, как раньше
 

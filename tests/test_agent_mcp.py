@@ -10,11 +10,11 @@ pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient   # noqa: E402
 
-import agent_mcp                             # noqa: E402
-import bot                                   # noqa: E402
-import db                                    # noqa: E402
-import webauth                               # noqa: E402
-import webapp                                # noqa: E402
+from panel import agent_mcp                             # noqa: E402
+from service import bot                                   # noqa: E402
+from core import db                                    # noqa: E402
+from panel import webauth                               # noqa: E402
+from panel import webapp                                # noqa: E402
 
 TOKEN = "123456:TEST_TOKEN_abcDEF"
 
@@ -331,7 +331,7 @@ def test_existing_request_is_not_claimed_and_failed_with_request_goes_to_fulfill
 
 
 def test_agent_edits_vk_profile_with_auto_fields(client, monkeypatch, tmp_path):
-    import vk_edit
+    from vk import vk_edit
     from test_vk_edit import CITIES, JPG, _photos
     monkeypatch.setattr(vk_edit.runner, "wake", lambda: None)
     root = _photos(tmp_path)
@@ -368,7 +368,7 @@ def test_agent_edits_vk_profile_with_auto_fields(client, monkeypatch, tmp_path):
 
 
 def test_vk_edit_rules_for_agent(client, monkeypatch):
-    import vk_edit
+    from vk import vk_edit
     monkeypatch.setattr(vk_edit.runner, "wake", lambda: None)
     with db.connect() as c:
         for n in ("3.1.1 Ли", "3.1.2 Анна Белова", "3.1.3 Вера Ким"):
@@ -522,7 +522,7 @@ def test_agent_review_fixes_for_overview(client, monkeypatch, tmp_path):
 
 def test_namesakes_in_a_batch_share_one_photo(client, monkeypatch, tmp_path):
     """Тёзки в пачке (одно имя, разные отчества) получают одно фото — так и задумано."""
-    import vk_edit
+    from vk import vk_edit
     from test_vk_edit import _photos
     monkeypatch.setattr(vk_edit.runner, "wake", lambda: None)
     root = _photos(tmp_path)
@@ -542,7 +542,7 @@ def test_namesakes_in_a_batch_share_one_photo(client, monkeypatch, tmp_path):
 
 
 def test_agent_replaces_its_own_queued_vk_edit(client, monkeypatch):
-    import vk_edit
+    from vk import vk_edit
     monkeypatch.setattr(vk_edit.runner, "wake", lambda: None)
     names = ("5.1.1 Ия Ким", "5.1.2 Яна Ли", "5.1.3 Ада Хо")
     with db.connect() as c:
@@ -575,7 +575,7 @@ def test_agent_replaces_its_own_queued_vk_edit(client, monkeypatch):
 
 
 def test_replace_keeps_old_edit_when_new_one_cannot_be_queued(client, monkeypatch):
-    import vk_edit
+    from vk import vk_edit
     monkeypatch.setattr(vk_edit.runner, "wake", lambda: None)
     names = ("6.1.1 Ия Ким", "6.1.2 Яна Ли", "6.1.3 Ада Хо")
     with db.connect() as c:
@@ -601,7 +601,7 @@ def test_replace_keeps_old_edit_when_new_one_cannot_be_queued(client, monkeypatc
 
 
 def test_agent_edit_closes_profile_by_default(client, monkeypatch):
-    import vk_edit
+    from vk import vk_edit
     monkeypatch.setattr(vk_edit.runner, "wake", lambda: None)
     names = ("7.1.1 Ия Ким", "7.1.2 Яна Ли", "7.1.3 Ада Хо")
     with db.connect() as c:
@@ -658,7 +658,7 @@ def test_set_proxy_answers_with_warnings_while_antik_is_slow(client, monkeypatch
 
 def _antik(monkeypatch, profiles, refuse=()):
     """Антик с папками: tocloud и update {group} переносят, refuse — отклоняет."""
-    import undetectable
+    from core import undetectable
     moves = []
 
     def put(pid, group):
@@ -705,7 +705,7 @@ def test_agent_moves_local_profiles_to_their_folder(client, monkeypatch):
 
 def test_agent_move_never_unlocks_and_does_not_hang(client, monkeypatch):
     import threading
-    import undetectable
+    from core import undetectable
     with db.connect() as c:
         db.upsert_account(c, {"name": "1 A"})
         db.set_folder(c, "1 A", "[Рилликс] 2")
@@ -773,13 +773,13 @@ def test_agent_sees_folder_contents_and_where_the_missing_went(client, monkeypat
     ("7.5.12Игорь", "7.5.12"), ("7.5.2", "7.5.2"), ("7.5.2.Игорь", "7.5.2"),
     ("Игорь 7.5.2", ""), ("7 Игорь", ""), ("", "")])
 def test_slot_is_read_even_when_glued_to_the_name(name, want):
-    import folder_check
+    from profiles import folder_check
     assert folder_check.slot(name) == want
 
 
 def test_folder_check_remembers_accounts_the_sync_moved_out(client, monkeypatch):
     """Сверка уже переписала папку в панели — след остаётся в журнале."""
-    import worker
+    from service import worker
     profiles = [{"id": "P1", "name": "1.1.1 А", "cloud_group": "[Г] 1"},
                 {"id": "P2", "name": "1.1.2 Б", "cloud_group": "[Х] 9"}]
     _antik(monkeypatch, profiles)
@@ -801,8 +801,8 @@ def _p(pid, name, group):
 @pytest.fixture
 def checker(client, monkeypatch, tmp_path):
     """Антик со списком профилей; запуск скрипта перехвачен. → (ключ, что запускали)."""
-    import undetectable
-    import vk_check
+    from core import undetectable
+    from vk import vk_check
     monkeypatch.setattr(agent_mcp, "CHECK_CSV", tmp_path / "vk_check.csv")
     monkeypatch.setattr(vk_check, "_proc", None)
     monkeypatch.setattr(undetectable, "list_profiles", lambda: [
@@ -832,7 +832,7 @@ def test_agent_starts_check_by_folder(client, checker, tmp_path):
 
 
 def test_agent_check_is_refused_when_it_should_be(client, checker, monkeypatch):
-    import vk_check
+    from vk import vk_check
     key, runs = checker
     assert "назови" in _tool(client, key, "vk_check_start", {})["error"]      # весь антик — нельзя
     assert "нет" in _tool(client, key, "vk_check_start", {"folder": "Мисти"})["error"]
@@ -852,7 +852,7 @@ def test_agent_check_is_refused_when_it_should_be(client, checker, monkeypatch):
 
 def test_agent_sees_progress_and_stops_only_its_own(client, checker):
     from datetime import datetime, timedelta
-    import vk_check
+    from vk import vk_check
     key, _ = checker
     assert "ещё не" in _tool(client, key, "vk_check_status", {})["note"]
     with db.connect() as c:
@@ -879,7 +879,7 @@ def test_agent_sees_progress_and_stops_only_its_own(client, checker):
 
 
 def test_take_antik_names(client, monkeypatch):
-    import undetectable
+    from core import undetectable
     key, old, new = _key(client), "5.1.1 Валерий Антонович", "5.1.1 Роман Антонович"
     with db.connect() as c:
         for i, (n, f) in enumerate([(old, "[Гоблин] Демвос 1"), ("6.1.1  Олег", "[Нокс] Альва 1")]):

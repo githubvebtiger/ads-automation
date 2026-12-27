@@ -8,12 +8,12 @@ pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient   # noqa: E402
 
-import bot                                   # noqa: E402
-import db                                    # noqa: E402
-import undetectable                          # noqa: E402
-import worker                                # noqa: E402
-import webauth                               # noqa: E402
-import webapp                                # noqa: E402
+from service import bot                                   # noqa: E402
+from core import db                                    # noqa: E402
+from core import undetectable                          # noqa: E402
+from service import worker                                # noqa: E402
+from panel import webauth                               # noqa: E402
+from panel import webapp                                # noqa: E402
 
 TOKEN = "123456:TEST_TOKEN_abcDEF"
 
@@ -956,7 +956,7 @@ def test_account_log_records_events(client):
 
 def test_set_proxy_saves_to_db(client, monkeypatch):
     """Назначение прокси пачкой пишет прокси в БД (даже если профиля в Undetectable нет)."""
-    import undetectable
+    from core import undetectable
 
     def _no_api(*a, **k):
         raise RuntimeError("no undetectable in tests")
@@ -976,7 +976,7 @@ def test_set_proxy_saves_to_db(client, monkeypatch):
 def test_proxy_autofill_from_same_number_other_pack(client, monkeypatch):
     """Автозаполнение прокси: тот же A и C (номер+подаккаунт), другая пачка B —
     1.1.2 берёт прокси у 1.5.2 и помечается флагом «проверить»."""
-    import undetectable
+    from core import undetectable
 
     def _no_api(*a, **k):
         raise RuntimeError("no api")
@@ -1376,7 +1376,7 @@ def test_status_includes_reasons(client):
 
 def test_proxy_autofill_nofound_other_number(client, monkeypatch):
     """Другой номер аккаунта (A) — не совпадает по (A,C), берём только своих."""
-    import undetectable
+    from core import undetectable
 
     def _no_api(*a, **k):
         raise RuntimeError("no api")
@@ -1496,7 +1496,7 @@ def test_retry_only_problem_status(client):
 
 
 def test_account_shots_and_serve(client, monkeypatch, tmp_path):
-    import webapp
+    from panel import webapp
     monkeypatch.setattr(webapp, "LOGS_DIR", tmp_path)
     (tmp_path / "1.1.1 Иван_03_after_login.png").write_bytes(b"\x89PNG\r\n\x1a\n")
     (tmp_path / "1.1.1 Иван_03_after_login_dom.txt").write_text("dom")   # не png — не в списке
@@ -1697,7 +1697,7 @@ def test_board_does_not_wait_for_a_stuck_antik(client, monkeypatch):
     """Антик завис на /list — доска всё равно отдаёт свежие статусы и прошлые папки,
     а второй запрос к нему не уходит."""
     import threading
-    import webapp as w
+    from panel import webapp as w
     monkeypatch.setattr(w, "LIST_WAIT", 0.2)
     monkeypatch.setattr(w, "LIST_REUSE", 0)
     monkeypatch.setattr(w, "LIST_STALE", 0)
@@ -1731,7 +1731,7 @@ def test_board_does_not_wait_for_a_stuck_antik(client, monkeypatch):
 
 
 def test_profile_proxy_str_formats():
-    import webapp as w
+    from panel import webapp as w
     assert w._profile_proxy_str({"proxy": "http://1.2.3.4:8080:u:p"}) == "1.2.3.4:8080:u:p"
     assert w._profile_proxy_str({"proxy": "1.2.3.4:8080"}) == "1.2.3.4:8080"
     assert w._profile_proxy_str({"proxy": {"host": "5.6.7.8", "port": 11223,
@@ -2644,7 +2644,7 @@ def test_cookies_load_same_login_from_two_files_is_one_multi_entry(client):
 
 
 def test_clean_stem_strips_browser_duplicate_suffix():
-    import webapp
+    from panel import webapp
     assert webapp._clean_stem("601116592660_pw_netscape (1).txt") == "601116592660_pw_netscape"
     assert webapp._clean_stem("1.2.3 Имя.txt") == "1.2.3 Имя"
     assert webapp._password_from_stem(webapp._clean_stem("79_p@ss_netscape (12).txt")) == "p@ss"
@@ -2811,7 +2811,7 @@ def test_antik_sync_button_pings_admins_about_confirmed_orphans_once(client, mon
 
 
 def test_antik_sync_button_tidies_names_first(client, monkeypatch):
-    import undetectable
+    from core import undetectable
     profiles = [{"id": "P1", "name": "7.5.2Игорь А", "cloud_group": "Г"}]
     monkeypatch.setattr(undetectable, "list_profiles", lambda **k: [dict(p) for p in profiles])
     monkeypatch.setattr(undetectable, "update_profile", lambda pid, cfg: profiles[0].update(cfg))
@@ -3125,7 +3125,7 @@ def test_assign_folder_reports_reasons_and_unlocked(client, monkeypatch):
 def test_board_uses_a_fresh_profile_list_at_once(client, monkeypatch):
     """Список моложе LIST_STALE — доска отвечает сразу, а новый тянется фоном."""
     import threading
-    import webapp as w
+    from panel import webapp as w
     hold, calls = threading.Event(), []
 
     def listed(**k):
@@ -3184,7 +3184,7 @@ def test_retry_asks_antik_once_and_outside_the_transaction(client, monkeypatch):
 
 def test_cookie_upload_does_not_block_the_event_loop(client, monkeypatch):
     import threading
-    import webapp as w
+    from panel import webapp as w
     seen = []
     real = w._cookies_load
     monkeypatch.setattr(w, "_cookies_load", lambda *a: seen.append(threading.current_thread().name) or real(*a))

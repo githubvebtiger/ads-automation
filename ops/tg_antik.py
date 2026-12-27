@@ -30,7 +30,7 @@ import time
 from pathlib import Path
 
 import tg_common
-import tg_config
+from tg import tg_config
 import tg_qr
 from tg_common import ScriptError
 
@@ -227,7 +227,7 @@ async def _check_user(page, me, strict: bool = False) -> bool:
 
 
 async def run(session: Path, json_path: Path | None, timeout: float) -> dict:
-    import undetectable
+    from core import undetectable
     json_path = json_path or session.with_suffix(".json")
     cfg = tg_common.load_config(session, json_path)
     name = session.stem

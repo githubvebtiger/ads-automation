@@ -2,7 +2,7 @@
 
 import pytest
 
-import sheets as s
+from core import sheets as s
 
 
 MAPPING = {

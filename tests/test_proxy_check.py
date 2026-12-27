@@ -1,6 +1,6 @@
 """Тесты проверки прокси — requests замокан, без сети."""
 
-import proxy_check
+from core import proxy_check
 
 
 def test_proxy_url_with_auth():

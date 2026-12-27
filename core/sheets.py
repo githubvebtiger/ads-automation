@@ -12,10 +12,10 @@ gspread импортируется ЛЕНИВО внутри I/O-функций,
 """
 
 import os
-from pathlib import Path
+from core.paths import ROOT
 
 # Ключ по умолчанию ищем в папке проекта (имя фиксированное и в .gitignore).
-DEFAULT_KEY_PATH = Path(__file__).parent / "gsheets-key.json"
+DEFAULT_KEY_PATH = ROOT / "gsheets-key.json"
 
 SCOPES = [
     "https://www.googleapis.com/auth/spreadsheets",

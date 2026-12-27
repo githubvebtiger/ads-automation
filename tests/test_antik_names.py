@@ -1,9 +1,9 @@
 """«Взять имя из антика»: профиль переименовали в антике — то же имя в панели."""
 import pytest
 
-import antik_names
-import db
-import manual_hold
+from profiles import antik_names
+from core import db
+from profiles import manual_hold
 
 OLD, NEW = "5.1.1 Валерий Антонович", "5.1.1 Роман Антонович"
 
@@ -184,7 +184,7 @@ class _Antik:
     """Антик, который переименовывает: ignore — отвечает «успешно», но имя не меняет."""
 
     def __init__(self, monkeypatch, profiles, ignore=(), locked=()):
-        import undetectable as u
+        from core import undetectable as u
         self.profiles, self.sent = profiles, []
 
         def update(pid, cfg):
@@ -257,7 +257,7 @@ def test_tidy_leaves_busy_waiting_and_twin_records(conn, monkeypatch):
 
 
 def test_tidy_survives_silent_antik_and_can_be_switched_off(conn, monkeypatch):
-    import undetectable as u
+    from core import undetectable as u
 
     def down(**k):
         raise u.UndetectableError("нет связи")
@@ -281,8 +281,8 @@ def test_new_records_are_created_with_a_clean_name(conn):
 
 def test_known_orphans_and_duplicates_are_not_reported_again_after_tidy(conn, monkeypatch):
     """Имя исправили — для сверок это та же запись, а не новая находка (2026-12)."""
-    import bot
-    import undetectable as u
+    from service import bot
+    from core import undetectable as u
     live = [_p(f"L{i}", f"1.1.{i} Жив") for i in range(1, 11)]
     monkeypatch.setattr(u, "list_profiles", lambda **k: [dict(p) for p in live])
     for i in range(1, 11):

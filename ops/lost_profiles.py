@@ -15,10 +15,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-import bot            # noqa: E402
-import db             # noqa: E402
-import folder_check   # noqa: E402
-import undetectable   # noqa: E402
+from service import bot            # noqa: E402
+from core import db             # noqa: E402
+from profiles import folder_check   # noqa: E402
+from core import undetectable   # noqa: E402
 
 CHECK_CSV = ROOT / "data" / "vk_check.csv"
 OUT_CSV = ROOT / "data" / "lost_profiles.csv"

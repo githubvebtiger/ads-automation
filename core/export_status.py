@@ -3,13 +3,12 @@
 Запускать изредка/по расписанию — чтобы люди видели актуальные статусы в таблице.
 Пишет батчем (без задержек), только изменившиеся ячейки.
 
-    python export_status.py
+    python -m core.export_status
 """
 
 import sys
 
-import db
-import sheets
+from core import db, sheets
 
 for _s in (sys.stdout, sys.stderr):
     try:

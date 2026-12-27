@@ -6,10 +6,10 @@
 без пауз между ними — общего flood-лимита VK между разными аккаунтами нет.
 
 Запуск:
-    python bench_login.py                 # все аккаунты из БД, параллельность 3
-    python bench_login.py 10              # первые 10 аккаунтов
-    python bench_login.py 10 5            # первые 10, по 5 параллельно
-    VK_SOURCE=json python bench_login.py  # источник accounts.json вместо БД
+    python -m vk.bench_login                 # все аккаунты из БД, параллельность 3
+    python -m vk.bench_login 10              # первые 10 аккаунтов
+    python -m vk.bench_login 10 5            # первые 10, по 5 параллельно
+    VK_SOURCE=json python -m vk.bench_login  # источник accounts.json вместо БД
 
 Переменные окружения:
     VK_SOURCE            db | json | undetectable (по умолчанию db)
@@ -18,7 +18,7 @@
     VK_BENCH_CONCURRENCY параллельность по умолчанию (если не задана 2-м аргументом)
 
 Замер на реальных профилях (не из БД):
-    VK_SOURCE=undetectable python bench_login.py 10 3
+    VK_SOURCE=undetectable python -m vk.bench_login 10 3
 """
 
 import os
@@ -33,7 +33,7 @@ for _stream in (sys.stdout, sys.stderr):
     except (AttributeError, ValueError):
         pass
 
-from main import RESULT_MESSAGES, login_account, resolve_account_profile_id
+from vk.main import RESULT_MESSAGES, login_account, resolve_account_profile_id
 
 
 def _load_accounts() -> list[dict]:
@@ -45,16 +45,16 @@ def _load_accounts() -> list[dict]:
     """
     source = os.environ.get("VK_SOURCE", "db").lower()
     if source == "json":
-        import batch_login
+        from vk import batch_login
         return batch_login.load_accounts()
     if source in ("undetectable", "und", "u"):
-        import undetectable
+        from core import undetectable
         return [
             {"name": p.get("name"), "cloud_id": p.get("cloud_id"),
              "profile_id": p.get("id"), "vk_login": "", "vk_password": ""}
             for p in undetectable.list_profiles() if isinstance(p, dict)
         ]
-    import db
+    from core import db
     with db.connect() as conn:
         return db.list_accounts(conn)
 
@@ -70,7 +70,7 @@ def login_one_timed(account: dict) -> dict:
     на многих профилях открытые Chrome копятся и кладут VPS (CPU 100%). Поэтому
     после замера всегда останавливаем профиль. VK_BENCH_KEEP_OPEN=1 — не закрывать.
     """
-    import undetectable
+    from core import undetectable
     ref = _ref(account)
     pid = resolve_account_profile_id(account)
     if pid is None:

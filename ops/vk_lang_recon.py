@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "ops"))
 
 import check_vk       # noqa: E402
-import undetectable   # noqa: E402
+from core import undetectable   # noqa: E402
 
 OUT = ROOT / "data" / "vk_lang_recon.txt"
 LINES = []
@@ -275,7 +275,7 @@ PANEL_ID = ""
 
 
 def load(name: str, path: Path):
-    """There are two vk_edit.py (root and ops), so both are loaded by path, not by name."""
+    """There are two vk_edit.py (vk/ and ops/), so both are loaded by path, not by name."""
     import importlib.util
     spec = importlib.util.spec_from_file_location(name, path)
     mod = importlib.util.module_from_spec(spec)
@@ -283,7 +283,7 @@ def load(name: str, path: Path):
     return mod
 
 
-vk_edit_root = load("vk_edit_root", ROOT / "vk_edit.py")          # norm_vk_id: how the panel reads the ID
+vk_edit_root = load("vk_edit_root", ROOT / "vk" / "vk_edit.py")          # norm_vk_id: how the panel reads the ID
 vk_edit_script = load("vk_edit_script", ROOT / "ops" / "vk_edit.py")   # session_ids: what the edit script reads
 
 

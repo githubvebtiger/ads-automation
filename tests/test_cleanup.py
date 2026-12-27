@@ -1,8 +1,7 @@
 """Тесты очистки аккаунтов — на временной БД и без сети (Undetectable замокан)."""
 
-import cleanup_accounts
-import db
-import undetectable
+from profiles import cleanup_accounts
+from core import db, undetectable
 
 
 def _seed(monkeypatch, tmp_path, no_profiles=True):

@@ -5,10 +5,10 @@
 запросить по ним замену через бота по имени.
 
 Запуск (на VPS, где работает Undetectable):
-    python make_test_profiles.py 10                  # создать 10 в «Default Group»
-    python make_test_profiles.py 10 "Имя группы"     # своя СУЩЕСТВУЮЩАЯ облачная группа
-    python make_test_profiles.py --delete 10         # удалить test-1..test-10
-    python make_test_profiles.py --local 10          # создать локально (без облака)
+    python -m profiles.make_test_profiles 10                  # создать 10 в «Default Group»
+    python -m profiles.make_test_profiles 10 "Имя группы"     # своя СУЩЕСТВУЮЩАЯ облачная группа
+    python -m profiles.make_test_profiles --delete 10         # удалить test-1..test-10
+    python -m profiles.make_test_profiles --local 10          # создать локально (без облака)
 
 Прокси тестовым профилям (чтобы при замене наследовались):
     * файл test-proxies.txt рядом со скриптом — по одному на строку,
@@ -18,12 +18,11 @@
 VK_PROXY_TYPE задаёт тип прокси (по умолчанию http).
 
 ВАЖНО: группа должна СУЩЕСТВОВАТЬ в Undetectable, иначе tocloud даст 'Unknown group'.
-Список существующих групп: python -c "import undetectable as u; print(u.list_folders())"
+Список существующих групп: python -c "from core import undetectable as u; print(u.list_folders())"
 """
 
 import os
 import sys
-from pathlib import Path
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -31,12 +30,12 @@ for _s in (sys.stdout, sys.stderr):
     except (AttributeError, ValueError):
         pass
 
-import db
-import undetectable
+from core import db, undetectable
+from core.paths import ROOT
 
 PREFIX = "test-"
 PROXY_TYPE = os.environ.get("VK_PROXY_TYPE", "http")
-PROXY_FILE = Path(__file__).parent / "test-proxies.txt"
+PROXY_FILE = ROOT / "test-proxies.txt"
 DEFAULT_GROUP = "Default Group"
 
 

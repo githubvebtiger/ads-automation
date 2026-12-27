@@ -38,12 +38,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-import db             # noqa: E402
-import manual_hold    # noqa: E402
-import redact         # noqa: E402
-import undetectable   # noqa: E402
-import vk_check       # noqa: E402
-import vk_login       # noqa: E402
+from core import db             # noqa: E402
+from profiles import manual_hold    # noqa: E402
+from core import redact         # noqa: E402
+from core import undetectable   # noqa: E402
+from vk import vk_check       # noqa: E402
+from vk import vk_login       # noqa: E402
 
 OUT = ROOT / "data" / "vk_check.csv"
 FIELDS = ["проверен", "папка", "аккаунт", "итог", "подробности", "id профиля"]

@@ -33,14 +33,14 @@ playwright install chromium
 ## Запуск
 
 ```bash
-python main.py                 # первый аккаунт из accounts.json
-python main.py "Имя профиля"   # конкретный профиль
+python -m vk.main              # первый аккаунт из accounts.json
+python -m vk.main "Имя профиля" # конкретный профиль
 ```
 
 ## Батч-вход (несколько аккаунтов)
 
 ```bash
-python batch_login.py     # все аккаунты с profile_id из accounts.json
+python -m vk.batch_login  # все аккаунты с profile_id из accounts.json
 ```
 
 Аккаунты обрабатываются **последовательно с паузой** (VK ставит flood control при
@@ -59,7 +59,7 @@ python batch_login.py     # все аккаунты с profile_id из accounts.
 | `VK_RECREATE_INTERVAL` | частота пересоздания профилей воркером (с) | `120` |
 | `VK_LOGIN_INTERVAL` | темп входов по умолчанию, пока его не задали в панели (с между входами) | `90` |
 | `VK_LOGIN_TICK` | как часто бот проверяет, можно ли войти (с); сам темп и окно — в панели, «Сотрудники» → ⏱ | `10` |
-| `VK_LOGIN_CONCURRENCY` | сколько профилей логинить сразу, 1 или 2 (команда `python login_schedule.py 2` важнее) | `1` |
+| `VK_LOGIN_CONCURRENCY` | сколько профилей логинить сразу, 1 или 2 (команда `python -m vk.login_schedule 2` важнее) | `1` |
 | `VK_AUTH_URL` | прямой вход через форму `id.vk.ru/auth` (со свежим `{uuid}` на каждый вход), минуя лендинг и клик «Войти»; форма не появилась — откат на `VK_HOME_URL`. Пусто = только лендинг | `id.vk.ru/auth?…` |
 | `VK_CLOUD_GROUP` | облачная группа для НОВЫХ профилей (пусто = оставить локальным; группа должна существовать) | — |
 | `VK_PROXY_TYPE` | тип прокси при создании профиля | `http` |
@@ -86,15 +86,15 @@ python batch_login.py     # все аккаунты с profile_id из accounts.
 | `VK_BOT_USERNAME` | имя бота без `@` — для кнопки «Войти через Telegram» на сайте | — |
 | `VK_WEBAPP_SECRET` | секрет подписи cookie-сессии (по умолчанию — производный от токена) | — |
 
-### Замер времени входа (`bench_login.py`)
+### Замер времени входа (`vk/bench_login.py`)
 
 Разовая диагностика — войти в N аккаунтов **параллельно** и увидеть, сколько
 занял каждый вход и вся волна (не продакшн-путь, им занимается воркер в боте):
 
 ```bash
-python bench_login.py            # все аккаунты из БД, по 3 параллельно
-python bench_login.py 10         # первые 10 аккаунтов
-python bench_login.py 10 5       # первые 10, по 5 параллельно
+python -m vk.bench_login         # все аккаунты из БД, по 3 параллельно
+python -m vk.bench_login 10      # первые 10 аккаунтов
+python -m vk.bench_login 10 5    # первые 10, по 5 параллельно
 ```
 
 Выводит мин/среднее/макс времени входа, общее wall-clock волны и долю успешных.
@@ -114,7 +114,7 @@ python bench_login.py 10 5       # первые 10, по 5 параллельн�
 | `GSHEET_STATUS_COL` | заголовок колонки статуса (по умолчанию `status`) |
 
 Колонки листа: `name, login, password, proxy, cloud_id, profile_id, status`
-(маппинг — `DEFAULT_MAPPING` в `sheets.py`). Профиль ищется портабельно
+(маппинг — `DEFAULT_MAPPING` в `core/sheets.py`). Профиль ищется портабельно
 (`cloud_id → name → profile_id`), поэтому `name` должен быть задан.
 
 ## Тесты
@@ -134,7 +134,7 @@ python -m pytest -q
 
 Форма VK ID периодически меняет вёрстку. На каждом шаге скрипт кладёт скриншоты в `logs/`
 (`01_login_page.png`, `03_after_login.png`, `05_after_password.png` …). По ним точечно
-поправим селекторы в `vk_login.py` (списки `LOGIN_SELECTORS` / `PASSWORD_SELECTORS` / `SUBMIT_SELECTORS`).
+поправим селекторы в `vk/vk_login.py` (списки `LOGIN_SELECTORS` / `PASSWORD_SELECTORS` / `SUBMIT_SELECTORS`).
 
 ## Эксплуатация (24/7 на VPS) — runbook
 
@@ -251,10 +251,14 @@ python backup_db.py --keep 30  # хранить последние 30
 
 | Файл | Назначение |
 |------|------------|
-| `undetectable.py` | Local API Undetectable: список/старт/стоп профиля, точка CDP |
-| `vk_login.py` | Вход в VK через Playwright, определение результата по куке `remixsid` |
-| `main.py` | Связывает всё: профиль → запуск → логин |
-| `bot.py` | Telegram-бот + фоновый воркер (пересоздание/логин/ретрай/метёлка) |
-| `backup_db.py` | Резервная копия SQLite (VACUUM INTO + ретеншн) |
+| `core/` | Общее: база (`db`), Local API антика (`undetectable`), таблицы (`sheets`), прокси, уборка диска, корень проекта (`paths`) |
+| `vk/` | VK: вход (`vk_login`, `main`), правка профиля (`vk_edit`), проверка аккаунтов (`vk_check`), темп входов (`login_schedule`) |
+| `profiles/` | Профили в антике: пересоздание (`sync_profiles`), имена, папки, брони, удаление |
+| `tg/` | Аккаунты Telegram: файлы сессий, задачи, коды, вход, папки антика |
+| `service/` | Telegram-бот (`bot`) и фоновый исполнитель заявок (`worker`) |
+| `panel/` | Сайт: API (`webapp`), вход на сайт (`webauth`), подключение ИИ-агента (`agent_mcp`) |
+| `webapp/` | Страница сайта и значки |
+| `tests/` | Тесты |
+| `bot.py`, `webapp.py`, `backup_db.py` | Точки запуска задач планировщика AdsBot, AdsWebApp и AdsBotBackup — остаются в корне |
 | `ops/` | PowerShell: автозапуск-служба и супервайзер с перезапуском |
 | `accounts.json` | Локальные данные аккаунтов |

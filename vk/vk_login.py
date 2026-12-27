@@ -24,13 +24,13 @@ import os
 import random
 import re
 import uuid
-from pathlib import Path
 from urllib.parse import urlparse
 
-import cookie_convert
-from captcha_solver import CaptchaSolverError, get_api_key, solve_vk_captcha
+from core import cookie_convert
+from vk.captcha_solver import CaptchaSolverError, get_api_key, solve_vk_captcha
+from core.paths import ROOT
 
-LOGS_DIR = Path(__file__).parent / "logs"
+LOGS_DIR = ROOT / "logs"
 
 # Ход капчи пишем в ОБЩИЙ лог бота: служба запускается планировщиком без консоли,
 # и print уходил в никуда — причина отказа терялась. Логгер — потомок 'vkbot',

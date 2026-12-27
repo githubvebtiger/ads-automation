@@ -20,11 +20,11 @@ pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient   # noqa: E402
 
-import bot                                   # noqa: E402
-import db                                    # noqa: E402
-import undetectable                          # noqa: E402
-import webapp                                # noqa: E402
-import webauth                               # noqa: E402
+from service import bot                                   # noqa: E402
+from core import db                                    # noqa: E402
+from core import undetectable                          # noqa: E402
+from panel import webapp                                # noqa: E402
+from panel import webauth                               # noqa: E402
 
 TOKEN = "123456:TEST_TOKEN_abcDEF"
 

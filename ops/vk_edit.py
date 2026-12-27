@@ -43,9 +43,9 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "ops"))
 
 import check_vk       # noqa: E402
-import undetectable   # noqa: E402
-import vk_login       # noqa: E402
-from tg_lock import ProcessLock  # noqa: E402
+from core import undetectable   # noqa: E402
+from vk import vk_login       # noqa: E402
+from tg.tg_lock import ProcessLock  # noqa: E402
 
 PERSONAL_URL = "https://id.vk.ru/account/#/personal"
 CONTACTS_URL = "https://vk.ru/edit/contacts"

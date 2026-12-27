@@ -3,7 +3,7 @@
 import os
 import time
 
-import housekeeping as hk
+from core import housekeeping as hk
 
 DAY = 86400
 

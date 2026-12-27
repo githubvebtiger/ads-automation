@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-import db
-import vk_edit
+from core import db
+from vk import vk_edit
 
 import importlib.util  # noqa: E402
 
@@ -211,7 +211,7 @@ def test_runner_pause_survives_empty_queue_and_cancel(base):
 
 
 def test_runner_waits_for_old_script_after_restart(base):
-    from tg_lock import ProcessLock
+    from tg.tg_lock import ProcessLock
     _acc("A")
     with db.connect() as c:
         (a,) = db.vk_edit_add(c, "b1", [("A", {"city": "X"})])
@@ -298,9 +298,8 @@ fastapi = pytest.importorskip("fastapi")
 @pytest.fixture
 def client(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
-    import bot
-    import webapp
-    import webauth
+    from service import bot
+    from panel import webapp, webauth
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db")
     for env in ("TELEGRAM_ADMINS", "TELEGRAM_ISSUERS", "TELEGRAM_USERS"):
         monkeypatch.delenv(env, raising=False)
@@ -514,7 +513,7 @@ def test_run_stops_steps_when_time_is_up(monkeypatch):
 
 
 def test_run_refuses_while_old_script_runs(monkeypatch, tmp_path):
-    from tg_lock import ProcessLock
+    from tg.tg_lock import ProcessLock
     _open(monkeypatch)
     old = ProcessLock(tmp_path / "run.lock")
     assert old.acquire()
@@ -1286,7 +1285,7 @@ def test_photo_menu_item_in_dropdown_not_only_dialog():
 
 
 def test_edit_view_shows_what_was_asked(client):
-    import webapp
+    from panel import webapp
     v = webapp._vk_edit_view({"status": "ok", "params": {
         "first": "Илья", "last": "Петров", "sex": "m", "bday": "01.02.1993",
         "photo": "001.jpg", "photo_label": "1.1.1.jpg"}, "result": {}})
@@ -1296,7 +1295,7 @@ def test_edit_view_shows_what_was_asked(client):
 
 
 def test_edit_view_turns_old_raw_errors_into_words(client):
-    import webapp
+    from panel import webapp
     raw = ('сбой: TimeoutError: Locator.click: Timeout 30000ms exceeded.\nCall log:\n  - waiting '
            'for get_by_role("combobox", name="Пол')
     v = webapp._vk_edit_view({"status": "partial", "params": {"sex": "m"}, "result": {
@@ -2844,7 +2843,7 @@ def test_parallel_setting_is_bounded(base, capsys):
 
 
 def test_restart_waits_for_both_old_scripts(base):
-    from tg_lock import ProcessLock
+    from tg.tg_lock import ProcessLock
     old = ProcessLock(vk_edit.run_lock_path(1))
     assert old.acquire()
     try:

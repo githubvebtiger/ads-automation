@@ -2,7 +2,7 @@
 
 import time
 
-import webauth
+from panel import webauth
 
 TOKEN = "123456:TEST_TOKEN_abcDEF"
 

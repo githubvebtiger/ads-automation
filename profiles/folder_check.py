@@ -8,8 +8,7 @@
 import re
 from collections import Counter, defaultdict
 
-import db
-import undetectable
+from core import db, undetectable
 
 norm = undetectable.norm_name
 _SYNC = re.compile(r"^папка из антика: (?P<new>.*) \(в панели было: (?P<old>.*)\)$")
@@ -156,8 +155,8 @@ def lost(conn, profiles, results=None) -> dict:
     """Записи панели без профиля в антике, разложенные по причинам (KINDS). results —
     {норм. имя: итог последней проверки аккаунтов}. suspicious — записей так много, что
     антик, похоже, отдал не весь список: выводы делать рано."""
-    import cookie_convert
-    import worker
+    from core import cookie_convert
+    from service import worker
     results = results or {}
     profiles = [p for p in profiles if isinstance(p, dict)]
     accounts = db.list_accounts(conn)

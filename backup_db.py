@@ -14,7 +14,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-import db
+from core import db
 
 KEEP_DEFAULT = int(os.environ.get("VK_BACKUP_KEEP", "14"))
 

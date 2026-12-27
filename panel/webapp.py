@@ -32,26 +32,19 @@ from pydantic import BaseModel
 
 from pathlib import Path
 
-import antik_names
-import bot
-import worker
-import db
-import login_schedule
-import redact
-import tg_code
-import tg_config
-import tg_folders
-import tg_jobs
-import tg_lock
-import tg_login
-import tg_settings
-import tg_store
-import undetectable
-import vk_edit
-import webauth
+from profiles import antik_names
+from service import bot, worker
+from core import db
+from vk import login_schedule
+from core import redact
+from tg import tg_code, tg_config, tg_folders, tg_jobs, tg_lock, tg_login, tg_settings, tg_store
+from core import undetectable
+from vk import vk_edit
+from panel import webauth
+from core.paths import ROOT
 
-WEBAPP_DIR = Path(__file__).parent / "webapp"
-LOGS_DIR = Path(__file__).parent / "logs"     # скриншоты/дампы входа (logs/<имя>_XX_*.png)
+WEBAPP_DIR = ROOT / "webapp"
+LOGS_DIR = ROOT / "logs"     # скриншоты/дампы входа (logs/<имя>_XX_*.png)
 INIT_MAX_AGE = int(os.environ.get("VK_WEBAPP_INIT_MAX_AGE", "86400"))
 # Сессия сайта в браузере. Раньше жила сутки от входа и не продлевалась — выкидывало
 # посреди работы. Теперь живёт SESSION_MAX_AGE с ПОСЛЕДНЕГО захода: раз в
@@ -1424,7 +1417,7 @@ async def api_cookies_load(files: list[UploadFile] = File(...),
 
 
 def _cookies_load(files: list[tuple[str, bytes]], u: dict) -> dict:
-    import cookie_convert
+    from core import cookie_convert
     saved, unmatched, no_auth, errors = [], [], [], []
     # Один логин стоял у нескольких аккаунтов → куки легли во все (дубль данных).
     # Структурой {login, accounts:[{name, folder, status, label, pending}]} — окно рисует
@@ -1606,7 +1599,7 @@ def api_cookies_set(body: CookiesSetBody, u: dict = Depends(require("admin", "is
     """Куки ОДНОГО аккаунта из вставленного текста/файла (имя аккаунта задаётся явно,
     имя файла не важно). Пустой текст — снять куки. Возвращает число кук и есть ли
     среди них remixsid (без неё профиль откроется гостем)."""
-    import cookie_convert
+    from core import cookie_convert
     name = (body.name or "").strip()
     text = (body.text or "").strip()
     with db.connect() as conn:
@@ -1944,7 +1937,7 @@ PROXY_RETRY_BUDGET = 30
 
 # Свой файл: сайт — отдельный процесс, bot.log ведёт бот, а вывод print на сервере никуда
 # не пишется (причины отказов по прокси так и терялись, 2026-12)
-LOG_FILE = Path(__file__).parent / "logs" / "webapp.log"
+LOG_FILE = ROOT / "logs" / "webapp.log"
 
 
 def _wlog(text: str) -> None:
@@ -4035,7 +4028,7 @@ def favicon():
                         headers={"Cache-Control": "public, max-age=86400"})
 
 
-import agent_mcp  # noqa: E402  — подключение ИИ-агента по MCP (/mcp)
+from panel import agent_mcp  # noqa: E402  — подключение ИИ-агента по MCP (/mcp)
 
 app.include_router(agent_mcp.router)
 

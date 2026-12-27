@@ -14,16 +14,10 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-import bot
-import db
-import tg_code
-import tg_config
-import tg_jobs
-import tg_login
-import tg_settings
-import tg_store
-import webapp
-import webauth
+from service import bot
+from core import db
+from tg import tg_code, tg_config, tg_jobs, tg_login, tg_settings, tg_store
+from panel import webapp, webauth
 
 TOKEN = "123456:TEST_TOKEN_abcDEF"
 GOOD = {"app_id": 2040, "app_hash": "0123456789abcdef", "device": "PC",

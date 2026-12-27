@@ -1,6 +1,6 @@
 """Ручной вход в VK по аккаунту ИЗ БАЗЫ. Окно НЕ закрывается — ни скриптом, ни ботом.
 
-Зачем отдельно от main.py: `python main.py <имя>` читает accounts.json, а рабочие
+Зачем отдельно от main.py: `python -m vk.main <имя>` читает accounts.json, а рабочие
 аккаунты живут в БД. И этого мало: окно, открытое руками, всё равно гасила метёлка
 бота (закрывает любой профиль из нашей БД, оставшийся Started). Поэтому здесь:
 
@@ -28,11 +28,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from playwright.sync_api import sync_playwright   # noqa: E402
 
-import db             # noqa: E402
-import main           # noqa: E402
-import manual_hold    # noqa: E402
-import undetectable   # noqa: E402
-from vk_login import ensure_logged_in             # noqa: E402
+from core import db             # noqa: E402
+from vk import main           # noqa: E402
+from profiles import manual_hold    # noqa: E402
+from core import undetectable   # noqa: E402
+from vk.vk_login import ensure_logged_in             # noqa: E402
 
 LOGS = Path(__file__).resolve().parent.parent / "logs"
 

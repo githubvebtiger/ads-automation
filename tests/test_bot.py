@@ -5,9 +5,9 @@ import sqlite3
 
 import pytest
 
-import bot
-import db
-import worker
+from service import bot
+from core import db
+from service import worker
 
 
 # --- _safe_reply: устойчивость к битой Markdown-разметке -----------------------
@@ -439,7 +439,7 @@ def test_sweep_started_profiles_only_managed(monkeypatch, tmp_path):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db")
     with db.connect() as c:
         db.upsert_account(c, {"name": "vk-1"}, now="T1")     # управляемый
-    import undetectable
+    from core import undetectable
     monkeypatch.setattr(undetectable, "started_profiles", lambda: [
         {"id": "P1", "name": "vk-1", "status": "Started"},    # наш — гасим
         {"id": "P2", "name": "manual-window", "status": "Started"},  # чужой — не трогаем
@@ -565,7 +565,7 @@ def test_summarize_counts():
 # --- ссылка-автологин на сайт --------------------------------------------------
 
 def test_web_login_link_round_trips(monkeypatch):
-    import webauth
+    from panel import webauth
     monkeypatch.setattr(bot, "WEBAPP_URL", "https://app.example.com")
     monkeypatch.setattr(bot, "load_token", lambda: "123:TOK")
     monkeypatch.delenv("VK_WEBAPP_SECRET", raising=False)
@@ -585,7 +585,7 @@ def test_web_login_link_none_without_url(monkeypatch):
 def test_web_login_link_takes_another_host(monkeypatch):
     """Тестовая копия — тот же токен, другой домен: подпись общая, значит ссылка
     подходит обеим копиям, и подменять надо только адрес."""
-    import webauth
+    from panel import webauth
     monkeypatch.setattr(bot, "WEBAPP_URL", "https://app.example.com")
     monkeypatch.setattr(bot, "load_token", lambda: "123:TOK")
     monkeypatch.delenv("VK_WEBAPP_SECRET", raising=False)
@@ -735,7 +735,7 @@ def test_job_login_respects_window_and_pace(monkeypatch, tmp_path):
     в окне — не чаще interval_sec. Пустая очередь темп не сдвигает."""
     import types
     from datetime import datetime as _dt, timezone as _tz
-    import login_schedule
+    from vk import login_schedule
 
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "bot.db")
     clock = {"mono": 1000.0, "now": _dt(2026, 9, 27, 12, 0, tzinfo=_tz.utc)}   # 15:00 МСК
@@ -800,7 +800,7 @@ def _mk_acc(c, name, pid):
 
 def test_orphan_scan_flags_new_then_dedups(monkeypatch, tmp_path):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db")
-    import undetectable
+    from core import undetectable
     with db.connect() as c:
         for i in range(8):
             _mk_acc(c, f"live{i}", f"p{i}")
@@ -816,7 +816,7 @@ def test_orphan_scan_flags_new_then_dedups(monkeypatch, tmp_path):
 
 def test_orphan_scan_skips_suspiciously_small_list(monkeypatch, tmp_path):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db")
-    import undetectable
+    from core import undetectable
     with db.connect() as c:
         for i in range(4):
             _mk_acc(c, f"a{i}", f"p{i}")
@@ -828,7 +828,7 @@ def test_orphan_scan_skips_suspiciously_small_list(monkeypatch, tmp_path):
 
 def test_orphan_scan_none_when_list_empty(monkeypatch, tmp_path):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db")
-    import undetectable
+    from core import undetectable
     with db.connect() as c:
         _mk_acc(c, "x", "p1")
         c.commit()
@@ -956,7 +956,7 @@ def test_vk_blocked_is_a_problem_status():
 def test_orphan_scan_threshold_ignores_deleted_rows(monkeypatch, tmp_path):
     """Доля «подозрительно много» — от живых строк с профилем: пачка удалённых строк не
     должна разбавлять защиту от неполного /list."""
-    import undetectable
+    from core import undetectable
     db_path = tmp_path / "t.db"
     monkeypatch.setattr(db, "DB_PATH", db_path, raising=False)
     with db.connect() as c:
@@ -978,7 +978,7 @@ def test_orphan_scan_threshold_ignores_deleted_rows(monkeypatch, tmp_path):
 
 def test_disk_alert_after_cleanup_not_more_than_twice_a_day(monkeypatch, tmp_path):
     """Мало места и уборка не помогла — пинг админам; повторно — не чаще раза в 12 ч."""
-    import housekeeping
+    from core import housekeeping
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db", raising=False)
     monkeypatch.setattr(housekeeping, "free_gb", lambda path: 3.0)
     monkeypatch.setattr(housekeeping, "prune_logs", lambda *a, **k: (0, 0))   # не трогаем настоящие logs/
@@ -1003,7 +1003,7 @@ def test_disk_alert_after_cleanup_not_more_than_twice_a_day(monkeypatch, tmp_pat
 
 def test_disk_alert_survives_broken_database(monkeypatch, tmp_path):
     """Диск полон, база не пишет — пинг всё равно не чаще раза в 12 ч (память)."""
-    import housekeeping
+    from core import housekeeping
     monkeypatch.setattr(housekeeping, "free_gb", lambda path: 0.5)
     monkeypatch.setattr(housekeeping, "prune_logs", lambda *a, **k: (0, 0))
     monkeypatch.setitem(bot._DISK_STATE, "alert_at", 0.0)
@@ -1024,7 +1024,7 @@ def test_disk_alert_survives_broken_database(monkeypatch, tmp_path):
 
 
 def test_disk_ok_does_nothing(monkeypatch):
-    import housekeeping
+    from core import housekeeping
     monkeypatch.setattr(housekeeping, "free_gb", lambda path: 70.0)
     called = []
 

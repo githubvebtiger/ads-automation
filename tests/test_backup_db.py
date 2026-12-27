@@ -3,7 +3,7 @@
 import sqlite3
 
 import backup_db
-import db
+from core import db
 
 
 def _make_db(path):

@@ -5,11 +5,10 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-import db
-import tg_folders
-import tg_store
-import undetectable
-import webapp
+from core import db
+from tg import tg_folders, tg_store
+from core import undetectable
+from panel import webapp
 from tests.test_tg import GOOD_JSON
 
 FOLDER = "[Нокс] ТГ 1"

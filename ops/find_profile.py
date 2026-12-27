@@ -15,8 +15,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import db            # noqa: E402
-import undetectable  # noqa: E402
+from core import db            # noqa: E402
+from core import undetectable  # noqa: E402
 
 for _s in (sys.stdout, sys.stderr):
     try:

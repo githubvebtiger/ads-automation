@@ -13,10 +13,10 @@ import re
 import time
 from collections import Counter, defaultdict
 
-import db
-import manual_hold
-import undetectable
-from sync_profiles import CONFLICT_STATUS, IDLE_STATUSES
+from core import db
+from profiles import manual_hold
+from core import undetectable
+from profiles.sync_profiles import CONFLICT_STATUS, IDLE_STATUSES
 
 # Статусы, при которых запись никто не держит в работе. Остальные (вход, повтор, капча,
 # пауза поверх входа) — нет: идущий вход записал бы итог на прежнее имя, в никуда.

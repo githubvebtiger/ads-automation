@@ -19,15 +19,10 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-import bot
-import db
-import tg_code
-import tg_config
-import tg_jobs
-import tg_lock
-import tg_store
-import webapp
-import webauth
+from service import bot
+from core import db
+from tg import tg_code, tg_config, tg_jobs, tg_lock, tg_store
+from panel import webapp, webauth
 
 TOKEN = "123456:TEST_TOKEN_abcDEF"
 NAME = "1.2.1 Иван"

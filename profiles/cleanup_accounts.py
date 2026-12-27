@@ -7,10 +7,10 @@
 (когда нужно снять с учёта реальный аккаунт, а его рабочий профиль сохранить).
 
 Запуск (на VPS, бот лучше остановить для полной очистки):
-    python cleanup_accounts.py vk-1 vk-2 ...        # полное удаление (профиль + БД)
-    python cleanup_accounts.py --bot --yes          # полное, все добавленные через бота (--yes обязателен)
-    python cleanup_accounts.py --bot --queue        # убрать из очереди, профили оставить
-    python cleanup_accounts.py vk-1 --queue         # из очереди один, профиль оставить
+    python -m profiles.cleanup_accounts vk-1 vk-2 ...        # полное удаление (профиль + БД)
+    python -m profiles.cleanup_accounts --bot --yes          # полное, все добавленные через бота (--yes обязателен)
+    python -m profiles.cleanup_accounts --bot --queue        # убрать из очереди, профили оставить
+    python -m profiles.cleanup_accounts vk-1 --queue         # из очереди один, профиль оставить
 """
 
 import sys
@@ -21,8 +21,7 @@ for _s in (sys.stdout, sys.stderr):
     except (AttributeError, ValueError):
         pass
 
-import db
-import undetectable
+from core import db, undetectable
 
 
 def _delete_profiles(name: str) -> tuple[int, int]:
@@ -94,7 +93,7 @@ def main() -> None:
     args = [a for a in args if a not in ("--queue", "--yes")]
     if not args:
         sys.exit("Укажи имена или --bot (опц. --queue). "
-                 "Пример: python cleanup_accounts.py --bot --queue")
+                 "Пример: python -m profiles.cleanup_accounts --bot --queue")
     if args[0] == "--bot":
         names = bot_added_names()
         if not names:

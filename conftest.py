@@ -13,7 +13,7 @@ def _disable_roles_cache():
     """Тесты меняют роли напрямую через db и ждут мгновенного эффекта в _role().
     Кэш ролей бота это бы ломал — в тестах отключаем (TTL=0) и чистим перед каждым."""
     try:
-        import bot
+        from service import bot
     except Exception:
         return
     bot.ROLES_CACHE_TTL = 0

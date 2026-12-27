@@ -3,9 +3,9 @@ import csv
 
 import pytest
 
-import db
-import folder_check
-import undetectable
+from core import db
+from profiles import folder_check
+from core import undetectable
 from ops import lost_profiles
 
 

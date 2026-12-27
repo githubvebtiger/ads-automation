@@ -2,8 +2,8 @@
 
 import json
 
-import batch_login as b
-from vk_login import VkLoginResult
+from vk import batch_login as b
+from vk.vk_login import VkLoginResult
 
 
 def acc(pid=None, name=None):
@@ -184,7 +184,7 @@ def test_on_result_error_does_not_break_batch(tmp_path):
 
 def test_run_batch_writes_status_to_db(tmp_path):
     import sqlite3
-    import db
+    from core import db
     c = sqlite3.connect(":memory:")
     c.row_factory = sqlite3.Row
     db.init(c)

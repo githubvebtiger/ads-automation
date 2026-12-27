@@ -32,6 +32,7 @@ import random
 import re
 from pathlib import Path
 from urllib.parse import unquote
+from core.paths import ROOT
 
 
 class ConfigError(Exception):
@@ -458,7 +459,7 @@ def image_kind(blob: bytes) -> str:
 # сессии (tg_renew). Устройство для новой сессии берём из списка настоящих моделей,
 # версий приложения и систем — умолчание Telethon («PC 64bit») выдаёт бота сразу.
 
-POOL_PATH = Path(__file__).parent / "ops" / "tg_devices.json"
+POOL_PATH = ROOT / "ops" / "tg_devices.json"
 POOL_KEYS = ("device", "app_version", "sdk", "lang_pack", "system_lang_pack")
 # Под какими ещё названиями устройство и система лежат в JSON продавцов. Меняя
 # отпечаток, правим и их: два разных устройства в одном файле хуже любого из них.

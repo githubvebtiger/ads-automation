@@ -18,8 +18,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
-import db
-import undetectable
+from core import db, undetectable
 
 LOGIN_SUCCESS = ("logged_in", "already_logged_in")
 
@@ -40,7 +39,7 @@ RETRY_COOLDOWN_MIN = {
 
 def recreate_pending(conn, **kw):
     """Выполнить очередь действий (create/delete/replace). Возвращает список результатов."""
-    import sync_profiles
+    from profiles import sync_profiles
     return sync_profiles.process_actions(conn, apply=True, **kw)
 
 
@@ -69,7 +68,7 @@ class AntikSnapshot:
     работаем по базе, как раньше."""
 
     def __init__(self, profiles, confirmed=None):
-        from undetectable import norm_name, base_name
+        from core.undetectable import norm_name, base_name
         self._norm, self._base = norm_name, base_name
         self.profiles = profiles                       # None — антик недоступен
         self.confirmed = None if confirmed is None else set(confirmed)
@@ -117,7 +116,7 @@ def antik_snapshot(timeout: float = ANTIK_CHECK_TIMEOUT) -> AntikSnapshot:
     дублей: живой /list (короткий таймаут) + осколки, подтверждённые прошлой фоновой
     сверкой. Антик недоступен — snapshot.ok=False. Сеть — вызывать ДО транзакции."""
     try:
-        import undetectable
+        from core import undetectable
         profiles = undetectable.list_profiles(timeout=timeout)
     except Exception:
         profiles = None
@@ -231,7 +230,7 @@ def _classify_proxy(acc: dict, result: str, proxy_alive=None) -> str:
     checker = proxy_alive
     if checker is None:
         try:
-            import proxy_check
+            from core import proxy_check
             checker = proxy_check.is_alive
         except Exception:
             return result
@@ -252,8 +251,8 @@ def _handoff_to_human(acc: dict, resolve=None, save=None) -> bool:
         return False
     try:
         if resolve is None or save is None:
-            import main
-            import undetectable
+            from vk import main
+            from core import undetectable
             resolve = resolve or main.resolve_account_profile_id
             save = save or undetectable.set_saved_password
         pid = resolve(acc)
@@ -285,7 +284,7 @@ def _classify_error(exc: Exception) -> str:
 def _wave(queue: list[dict], n: int) -> list[dict]:
     """Первые n из очереди, без одинаковых прокси и логинов: два входа сразу с одного
     адреса или в один аккаунт VK — верный повод для лимита. Пропущенный войдёт следующим."""
-    from vk_edit import proxy_key
+    from vk.vk_edit import proxy_key
     wave, seen = [], set()
     for acc in queue:
         keys = {k for k in (("proxy", proxy_key(acc.get("proxy"))),

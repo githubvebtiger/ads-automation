@@ -13,7 +13,7 @@ guard-проверки («а есть ли живой профиль?») пол�
 
 import pytest
 
-import undetectable
+from core import undetectable
 
 
 def _refuse(*args, **kwargs):
@@ -34,7 +34,7 @@ def _no_live_undetectable(monkeypatch):
 @pytest.fixture(autouse=True)
 def _no_shared_profile_list(monkeypatch):
     """Список профилей, запомненный для доски, не должен переходить из теста в тест."""
-    import webapp
+    from panel import webapp
     monkeypatch.setattr(webapp, "_list_job", None)
     monkeypatch.setattr(webapp, "_list_last", None)
     monkeypatch.setattr(webapp, "_folder_moves", {})
@@ -44,14 +44,14 @@ def _no_shared_profile_list(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _webapp_log_in_tmp(monkeypatch, tmp_path):
-    import webapp
+    from panel import webapp
     monkeypatch.setattr(webapp, "LOG_FILE", tmp_path / "logs" / "webapp.log")
 
 
 @pytest.fixture(autouse=True)
 def _vk_edit_logs_in_tmp(monkeypatch, tmp_path):
     """Журналы правок профилей — в папку теста, а не в logs/ проекта."""
-    import vk_edit
+    from vk import vk_edit
     monkeypatch.setattr(vk_edit, "LOG_DIR", tmp_path / "vk_edit_logs")
 
 

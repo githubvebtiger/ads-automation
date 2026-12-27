@@ -1,8 +1,8 @@
 """Точка входа MVP: запустить профиль Undetectable и залогинить его в VK.
 
 Использование:
-    python main.py                 # первый аккаунт из accounts.json
-    python main.py "Имя профиля"   # конкретный профиль (по имени или ID)
+    python -m vk.main                 # первый аккаунт из accounts.json
+    python -m vk.main "Имя профиля"   # конкретный профиль (по имени или ID)
 
 Требования:
     * программа Undetectable запущена, Local API доступен (127.0.0.1:25325);
@@ -14,7 +14,6 @@ import json
 import os
 import sys
 import time
-from pathlib import Path
 
 # На Windows консоль часто в cp1251 — принудительно выводим в UTF-8,
 # иначе стрелки/эмодзи в сообщениях роняют скрипт с UnicodeEncodeError.
@@ -26,11 +25,11 @@ for _stream in (sys.stdout, sys.stderr):
 
 from playwright.sync_api import sync_playwright
 
-import cookie_convert
-import undetectable
-from vk_login import VkLoginResult, ensure_logged_in
+from core import cookie_convert, undetectable
+from vk.vk_login import VkLoginResult, ensure_logged_in
+from core.paths import ROOT
 
-ACCOUNTS_FILE = Path(__file__).parent / "accounts.json"
+ACCOUNTS_FILE = ROOT / "accounts.json"
 
 # Таймаут подключения к браузеру профиля по CDP (сек). Зависший/битый профиль
 # не должен держать слот волны 3 минуты (дефолт Playwright = 180с) — отсекаем раньше.
@@ -116,7 +115,7 @@ def login_account(account: dict, verbose: bool = False, profile_id: str | None =
     поэтому браузер можно гасить — при повторном открытии будет «уже залогинен».
     Это критично для пачек/24-7: иначе открытые браузеры копятся и кладут сервер.
     None → берём из VK_CLOSE_AFTER_LOGIN (по умолчанию закрываем). Интерактивный
-    `python main.py` передаёт False, чтобы окно осталось открытым для осмотра.
+    `python -m vk.main` передаёт False, чтобы окно осталось открытым для осмотра.
     """
     if close_after is None:
         close_after = CLOSE_AFTER_LOGIN
@@ -139,7 +138,7 @@ def login_account(account: dict, verbose: bool = False, profile_id: str | None =
     # входе битый браузер (или «уже запущен» с мёртвым CDP) — вход не проходит,
     # пока метёлка/рестарт его не погасят. Гасим сами ПЕРЕД входом, чтобы каждая
     # попытка шла с чистого браузера. Только в автоматическом пути (close_after):
-    # интерактивный `python main.py` намеренно цепляется к уже открытому окну.
+    # интерактивный `python -m vk.main` намеренно цепляется к уже открытому окну.
     if close_after and undetectable.is_started(profile_id):
         log("→ Профиль был запущен — останавливаю перед входом (свежий старт).")
         undetectable.stop_profile_verified(profile_id)
@@ -155,7 +154,7 @@ def login_account(account: dict, verbose: bool = False, profile_id: str | None =
     # и 30+ файлов вешали панель; здесь досылка распределяется по очереди входа.
     # Только куки ТЕКУЩЕГО логина аккаунта: куки прежнего (аккаунту выдали новые
     # креды) открыли бы профиль в старом, часто забаненном аккаунте (db.cookies_usable).
-    import db
+    from core import db
     parsed = db.cookies_to_inject(account)
     injected_sids: set[str] = set()     # remixsid, которые подложили из базы
     if parsed is None and (account.get("cookies") or "").strip():

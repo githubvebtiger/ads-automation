@@ -1,6 +1,6 @@
 """Журнал замен: одна запись на замену, стадии и итог."""
 
-import db
+from core import db
 
 
 def _use(tmp_path, monkeypatch):

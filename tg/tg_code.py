@@ -25,10 +25,11 @@ import threading
 import time
 from pathlib import Path
 
-import tg_config
+from tg import tg_config
+from core.paths import ROOT
 
 SCRIPT = Path(os.environ.get(
-    "VK_TG_CODE_SCRIPT", Path(__file__).parent / "ops" / "get_code.py"))
+    "VK_TG_CODE_SCRIPT", ROOT / "ops" / "get_code.py"))
 
 CONNECT_TIMEOUT = float(os.environ.get("VK_TG_CONNECT_TIMEOUT", "45"))
 # Сколько ждём НОВЫЙ код. Держим коротким: всё это время человек смотрит в экран,

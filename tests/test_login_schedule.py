@@ -4,8 +4,8 @@ from datetime import datetime, timezone
 
 import pytest
 
-import db
-import login_schedule as ls
+from core import db
+from vk import login_schedule as ls
 
 
 def _msk(h, m=0):
@@ -127,7 +127,7 @@ def test_describe_for_panel():
 
 
 def test_parallel_logins_setting(monkeypatch, tmp_path, capsys):
-    import db
+    from core import db
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "p.db")
     monkeypatch.delenv("VK_LOGIN_CONCURRENCY", raising=False)
     with db.connect() as c:

@@ -11,9 +11,9 @@ from pathlib import Path
 
 import pytest
 
-import db
-import tg_jobs
-import webapp
+from core import db
+from tg import tg_jobs
+from panel import webapp
 from test_tg_jobs import GOOD, _account, _err, _hdr, _items, _ops, _runner, env  # noqa: F401
 from test_tg_jobs import _client as _c
 
@@ -736,7 +736,7 @@ def test_browser_timeout_still_closes_the_profile(monkeypatch, tmp_path):
     session.write_bytes(b"S")
     (tmp_path / "1.2.1 Иван.json").write_text(json.dumps(GOOD), encoding="utf-8")
     u = _Antik([{"id": "p1", "name": "1.2.1 Иван"}])
-    monkeypatch.setitem(sys.modules, "undetectable", u)
+    monkeypatch.setattr("core.undetectable", u)
 
     class Me:
         id, username, first_name, last_name, premium = 7, "ivan", "Иван", None, False

@@ -17,8 +17,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import sync_profiles  # noqa: E402  (берём оттуда список разрешений — чтобы совпадало с продом)
-import undetectable  # noqa: E402
+from profiles import sync_profiles  # noqa: E402  (берём оттуда список разрешений — чтобы совпадало с продом)
+from core import undetectable  # noqa: E402
 
 for _s in (sys.stdout, sys.stderr):
     try:

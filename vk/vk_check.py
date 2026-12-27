@@ -22,10 +22,10 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-import db
-from tg_lock import ProcessLock
+from core import db
+from tg.tg_lock import ProcessLock
+from core.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent
 SCRIPT = ROOT / "ops" / "check_vk.py"
 LOG = ROOT / "logs" / "vk_check.log"        # вывод последней проверки, запущенной с сайта
 START_WAIT = 10.0           # столько ждём, что скрипт правда начал; дольше агент не ждёт ответа

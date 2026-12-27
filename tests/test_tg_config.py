@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-import tg_config
+from tg import tg_config
 
 # JSON в том виде, в каком его отдаёт продавец: язык системы назван
 # system_lang_code, есть оба названия языка приложения и куча посторонних полей.
@@ -373,7 +373,7 @@ def test_only_a_real_401_is_called_unauthorized(script, tmp_path, monkeypatch):
 def test_script_does_not_open_a_session_another_process_holds(script, tmp_path, monkeypatch,
                                                               capsys):
     """Вторая копия сайта или скрипт, переживший перезапуск: сессию вторым не открываем."""
-    import tg_lock
+    from tg import tg_lock
     settings = _settings(script, tmp_path, SELLER)
     other = tg_lock.session_lock(settings.session_path)
     assert other.acquire()

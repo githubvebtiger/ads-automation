@@ -57,8 +57,8 @@ from pathlib import Path
 import tg_common
 from tg_common import ScriptError
 
-import tg_config  # noqa: E402  (путь к корню проекта добавляет tg_common)
-import tg_store  # noqa: E402
+from tg import tg_config  # noqa: E402  (путь к корню проекта добавляет tg_common)
+from tg import tg_store  # noqa: E402
 
 # Пауза между шагами, секунд: пачка изменений профиля за секунду — признак бота.
 STEP_PAUSE = (8.0, 15.0)

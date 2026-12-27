@@ -9,7 +9,7 @@ import subprocess
 
 import pytest
 
-import tg_code
+from tg import tg_code
 
 
 @pytest.fixture(autouse=True)

@@ -39,14 +39,12 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-import db
-import tg_code
-import tg_config
-import tg_settings
-import tg_store
-from tg_lock import ProcessLock      # замок исполнителя: один на базу
+from core import db
+from tg import tg_code, tg_config, tg_settings, tg_store
+from tg.tg_lock import ProcessLock      # замок исполнителя: один на базу
+from core.paths import ROOT
 
-OPS = Path(__file__).parent / "ops"
+OPS = ROOT / "ops"
 
 # Сколько ждём освобождения аккаунта, если по нему сейчас берут код: дольше, чем
 # запрос кода может длиться. 180 с — под исходные сроки (45 + 90 + 30 = 165 с); если

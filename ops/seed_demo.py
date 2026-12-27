@@ -23,7 +23,7 @@ for _s in (sys.stdout, sys.stderr):
     except (AttributeError, ValueError):
         pass
 
-import db
+from core import db
 
 PREFIX = "test-vk-"
 DEFAULT_COUNT = 80

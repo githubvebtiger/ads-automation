@@ -9,11 +9,10 @@ from pathlib import Path
 
 import pytest
 
-import db
-import undetectable
-import vk_check
+from core import db, undetectable
+from vk import vk_check
 
-ROOT = Path(vk_check.__file__).resolve().parent
+ROOT = Path(vk_check.__file__).resolve().parent.parent
 
 
 @pytest.fixture
@@ -45,7 +44,8 @@ def real(monkeypatch, tmp_path):
     script.write_text(f"""import sys
 from pathlib import Path
 sys.path.insert(0, {str(ROOT)!r})
-import manual_hold, undetectable
+from core import undetectable
+from profiles import manual_hold
 from ops import check_vk
 tmp = Path({str(tmp_path)!r})
 manual_hold.FILE, check_vk.OUT = tmp / "hold.json", tmp / "out.csv"

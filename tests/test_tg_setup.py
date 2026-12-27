@@ -18,14 +18,10 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-import bot
-import db
-import tg_code
-import tg_config
-import tg_jobs
-import tg_store
-import webapp
-import webauth
+from service import bot
+from core import db
+from tg import tg_code, tg_config, tg_jobs, tg_store
+from panel import webapp, webauth
 
 TOKEN = "123456:TEST_TOKEN_abcDEF"
 GOOD = {"app_id": 2040, "app_hash": "0123456789abcdef", "device": "PC",
@@ -521,7 +517,7 @@ def test_cli_marks_a_failure_before_the_steps_as_untouched(mod, monkeypatch, cap
 
 
 def test_cli_does_not_open_a_session_another_process_holds(mod, monkeypatch, capsys, tmp_path):
-    import tg_lock
+    from tg import tg_lock
     path = _client_dir(tmp_path)
     other = tg_lock.session_lock(path / (NAME + ".session"))
     assert other.acquire()

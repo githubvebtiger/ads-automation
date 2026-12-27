@@ -1,11 +1,11 @@
 """Переносит аккаунты в облачную группу Undetectable (чтобы их видела команда).
 
 Запуск (на VPS, где Undetectable):
-    python move_to_cloud.py "Default Group"             # все добавленные через бота
-    python move_to_cloud.py "Default Group" vk-1 vk-2   # конкретные имена
+    python -m profiles.move_to_cloud "Default Group"             # все добавленные через бота
+    python -m profiles.move_to_cloud "Default Group" vk-1 vk-2   # конкретные имена
 
 Группа должна СУЩЕСТВОВАТЬ, иначе Undetectable даст 'Unknown group'.
-Список групп: python -c "import undetectable as u; print(u.list_folders())"
+Список групп: python -c "from core import undetectable as u; print(u.list_folders())"
 """
 
 import sys
@@ -16,14 +16,13 @@ for _s in (sys.stdout, sys.stderr):
     except (AttributeError, ValueError):
         pass
 
-import db
-import undetectable
+from core import db, undetectable
 
 
 def main() -> None:
     args = sys.argv[1:]
     if not args:
-        sys.exit('Укажи облачную группу. Пример: python move_to_cloud.py "Default Group"')
+        sys.exit('Укажи облачную группу. Пример: python -m profiles.move_to_cloud "Default Group"')
     group = args[0]
     names = args[1:]
 

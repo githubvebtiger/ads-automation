@@ -26,23 +26,20 @@ import difflib
 import json
 import random
 import re
-import sys
 import threading
 from datetime import date, datetime, timedelta, timezone
-from pathlib import Path
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-import antik_names
-import bot
-import db
-import folder_check
-import redact
-import undetectable
-import vk_check
-import vk_edit
+from profiles import antik_names
+from service import bot
+from core import db
+from profiles import folder_check
+from core import redact, undetectable
+from vk import vk_check, vk_edit
+from core.paths import ROOT
 
 router = APIRouter()
 
@@ -86,7 +83,8 @@ INSTRUCTIONS = (
 
 def _w():
     """Модуль сайта: его функции и проверки (импорт здесь — webapp подключает нас сам)."""
-    return sys.modules.get("webapp") or __import__("webapp")
+    from panel import webapp
+    return webapp
 
 
 # --- вход ---------------------------------------------------------------------
@@ -363,7 +361,7 @@ def t_vk_profile_edit(agent, args):
     want_auto = [n for n, it in zip(names, items) if n not in refused and
                  any(str(it.get(k) or "").strip().lower() == AUTO for k in ("photo", "city"))]
     match = W.api_vk_photos_match(W.NamesBody(names=want_auto), agent)["items"] if want_auto else {}
-    import vk_edit
+    from vk import vk_edit
     plan, notes, photo_of = [], {}, {}
     for n, it in zip(names, items):
         if n in refused:
@@ -947,7 +945,7 @@ def t_retry_login(agent, args):
 
 # --- обзор: проверка аккаунтов, поиск, лента, сводка ---------------------------------
 
-CHECK_CSV = Path(__file__).resolve().parent / "data" / "vk_check.csv"   # пишет ops/check_vk.py
+CHECK_CSV = ROOT / "data" / "vk_check.csv"   # пишет ops/check_vk.py
 MAX_LIST = 300                  # строк в ответе обзорных инструментов
 
 

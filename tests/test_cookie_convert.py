@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-import cookie_convert as cc
+from core import cookie_convert as cc
 
 
 TAB = "\t"

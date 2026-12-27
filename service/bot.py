@@ -23,6 +23,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from core.paths import ROOT
 
 # UTF-8 вывод на Windows (cp1251 иначе роняет кириллицу/эмодзи в логах).
 for _stream in (sys.stdout, sys.stderr):
@@ -31,7 +32,7 @@ for _stream in (sys.stdout, sys.stderr):
     except (AttributeError, ValueError):
         pass
 
-LOG_FILE = Path(__file__).parent / "logs" / "bot.log"
+LOG_FILE = ROOT / "logs" / "bot.log"
 LOG_TAIL_LINES = int(os.environ.get("VK_LOG_TAIL_LINES", "50"))
 log = logging.getLogger("vkbot")
 
@@ -106,12 +107,12 @@ async def _safe_reply(message, text, **kwargs):
             return await message.reply_text(text, **kwargs)
         raise
 
-import antik_names
-import db
-import login_schedule
-import manual_hold
-import webauth
-import worker
+from profiles import antik_names
+from core import db
+from vk import login_schedule
+from profiles import manual_hold
+from panel import webauth
+from service import worker
 
 # Фоновый воркер (сек / параллельность).
 RECREATE_INTERVAL = int(os.environ.get("VK_RECREATE_INTERVAL", "120"))   # пересоздание профилей
@@ -152,10 +153,10 @@ CHECK_PROXY_ON_ADD = os.environ.get("VK_CHECK_PROXY_ON_ADD", "1") == "1"
 # Сколько заявок показывать кнопками «Выдать»; больше — только список + пачка.
 REQUESTS_BUTTONS_MAX = int(os.environ.get("VK_REQUESTS_BUTTONS_MAX", "5"))
 
-TOKEN_FILE = Path(__file__).parent / "telegram-token.txt"
-ADMINS_FILE = Path(__file__).parent / "telegram-admins.txt"
-ISSUERS_FILE = Path(__file__).parent / "telegram-issuers.txt"
-USERS_FILE = Path(__file__).parent / "telegram-users.txt"
+TOKEN_FILE = ROOT / "telegram-token.txt"
+ADMINS_FILE = ROOT / "telegram-admins.txt"
+ISSUERS_FILE = ROOT / "telegram-issuers.txt"
+USERS_FILE = ROOT / "telegram-users.txt"
 
 
 def load_token(explicit: str | None = None) -> str:
@@ -1011,7 +1012,7 @@ async def cmd_by_employee(update, context):
 
 
 async def cmd_apply(update, context):
-    import sync_profiles
+    from profiles import sync_profiles
     if _role(update.effective_chat.id, update.effective_user.username) != "admin":
         await update.message.reply_text("Команда доступна только админу.")
         return
@@ -1167,7 +1168,7 @@ async def on_callback(update, context):
         if not names:
             await q.message.reply_text("Список устарел — повторите.")
             return
-        import cleanup_accounts
+        from profiles import cleanup_accounts
         removed = await asyncio.to_thread(cleanup_accounts.remove_from_queue, names)
         await q.message.reply_text(
             f"Убрано из очереди: {removed}. Профили в Undetectable не тронуты.",
@@ -1180,7 +1181,7 @@ async def on_callback(update, context):
             await q.message.reply_text("Команда доступна только админу.")
             return
         flag = data.split(":", 1)[1]
-        import retry_failed
+        from vk import retry_failed
 
         def _do():
             with db.connect() as conn:
@@ -1447,7 +1448,7 @@ UNKNOWN_CHECK_TIMEOUT = 20      # проверка опечаток не дол�
 def _unknown_profiles(names: list[str]) -> set[str]:
     """Имена, которых НЕТ в Undetectable (для предупреждения об опечатках).
     Best-effort: если Undetectable недоступен — возвращаем пусто (не блокируем)."""
-    import undetectable
+    from core import undetectable
     if not names:
         return set()
     try:            # один /list на всю заявку: по запросу на имя она подавалась минутами
@@ -1532,7 +1533,7 @@ async def on_text(update, context):
             await update.message.reply_text("Команда доступна только админу.")
             return
         await update.message.reply_text("Проверяю прокси всех аккаунтов…")
-        import proxy_check
+        from core import proxy_check
 
         def run():
             with db.connect() as conn:
@@ -1601,7 +1602,7 @@ async def on_text(update, context):
         bad = []
         if CHECK_PROXY_ON_ADD:
             await update.message.reply_text(f"Проверяю прокси ({len(accounts)})…")
-            import proxy_check
+            from core import proxy_check
             accounts, bad = await asyncio.to_thread(proxy_check.filter_alive, accounts)
         if not accounts:
             await update.message.reply_text(
@@ -1631,7 +1632,7 @@ async def on_text(update, context):
         if role != "admin":
             await update.message.reply_text("Удаление доступно только админу.")
             return
-        import cleanup_accounts
+        from profiles import cleanup_accounts
         if text.strip().lower() in ("все", "всё", "all"):
             names = await asyncio.to_thread(cleanup_accounts.bot_added_names)
         else:
@@ -1920,7 +1921,7 @@ async def _job_login(context):
     Запускается часто (LOGIN_TICK), а входит только когда пускает расписание:
     окно по МСК и не чаще interval_sec (см. login_schedule)."""
     global _login_last_start, _login_window_was_open
-    import main  # лениво (тянет Playwright)
+    from vk import main  # лениво (тянет Playwright)
 
     def load():
         with db.connect() as conn:
@@ -2067,7 +2068,7 @@ def _sweep_started_profiles() -> list[str]:
     Забронированные человеком (manual_hold) НЕ трогаем: иначе окно, открытое для
     ручной отладки, метёлка закрывает прямо под руками. У брони есть срок, так что
     защита от утечки браузеров сохраняется."""
-    import undetectable
+    from core import undetectable
     with db.connect() as conn:
         managed = {undetectable.norm_name(a["name"]) for a in db.list_accounts(conn)}
     busy = {undetectable.norm_name(n) for n in manual_hold.held()}
@@ -2142,7 +2143,7 @@ def _orphan_scan(info: dict | None = None, only=None, notify=None):
     Сеть (/list) ДО транзакции БД — внутри `with db.connect()` только чтение и одна
     запись настройки, без сетевых вызовов (иначе держали бы единственный слот
     писателя SQLite во время сети и роняли панель)."""
-    import undetectable
+    from core import undetectable
     info = {} if info is None else info
     try:
         profiles = undetectable.list_profiles()
@@ -2239,8 +2240,7 @@ def _dup_scan():
 async def _housekeep(context, reason: str) -> dict | None:
     """Уборка диска (housekeeping.run) — под _worker_lock: во время волны входа профиль
     открыт, его папку трогать нельзя. Одна за раз: флаг ставим ДО ожидания блокировки."""
-    import housekeeping
-    import undetectable
+    from core import housekeeping, undetectable
     import time as _time
     if _DISK_STATE["running"]:
         return None
@@ -2252,7 +2252,7 @@ async def _housekeep(context, reason: str) -> dict | None:
         async with _worker_lock:
             res = await asyncio.to_thread(
                 housekeeping.run, housekeeping.PROFILES_DIR,
-                Path(__file__).parent / "logs", undetectable.list_profiles)
+                ROOT / "logs", undetectable.list_profiles)
     except Exception:
         log.exception("уборка диска (%s): ошибка", reason)
         return None
@@ -2271,8 +2271,8 @@ async def _job_housekeep(context):
 
 def _disk_free_gb() -> float:
     """Свободно на диске бота и на диске профилей антика — меньшее из двух."""
-    import housekeeping
-    paths = [str(Path(__file__).parent)]
+    from core import housekeeping
+    paths = [str(ROOT)]
     if os.path.isdir(housekeeping.PROFILES_DIR):
         paths.append(housekeeping.PROFILES_DIR)
     return min(housekeeping.free_gb(p) for p in paths)
@@ -2301,7 +2301,7 @@ async def _job_disk(context):
     чистим старые скриншоты, полная уборка — не чаще раза в 6 ч (она ждёт конца волны
     входа), и, если места всё равно мало, пинг админам (не чаще раза в 12 ч) — чтобы
     узнать до того, как кончится место и встанет база."""
-    import housekeeping
+    from core import housekeeping
     import time as _time
     try:
         free = await asyncio.to_thread(_disk_free_gb)
@@ -2312,7 +2312,7 @@ async def _job_disk(context):
         return
     log.warning("мало места на диске: %.1f ГБ — чищу", free)
     try:
-        await asyncio.to_thread(housekeeping.prune_logs, Path(__file__).parent / "logs")
+        await asyncio.to_thread(housekeeping.prune_logs, ROOT / "logs")
     except Exception:
         log.exception("уборка скриншотов: ошибка")
     # Полная уборка ждёт конца волны входа (блокировка) — запускаем ФОНОМ, чтобы проверка

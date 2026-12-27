@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import os
 from pathlib import Path
+from core.paths import ROOT
 
 
 class ProcessLock:
@@ -72,7 +73,7 @@ def lock_dir() -> Path:
     explicit = os.environ.get("VK_TG_LOCK_DIR")
     if explicit:
         return Path(explicit)
-    base = Path(os.environ.get("VK_DB_PATH") or Path(__file__).parent / "data" / "ads.db")
+    base = Path(os.environ.get("VK_DB_PATH") or ROOT / "data" / "ads.db")
     return base.parent / "tg-locks"
 
 

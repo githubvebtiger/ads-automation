@@ -1,7 +1,7 @@
 """Диагностика формы входа VK ID в реальном профиле (для отладки автоматизации).
 
 Запуск на сервере (где Undetectable + профили):
-    python diag_login.py "1.1.1 Егор Юрьевич"
+    python -m vk.diag_login "1.1.1 Егор Юрьевич"
 
 Ничего не логинит и не создаёт: открывает профиль, идёт на vk.com, снимает
 структуру страницы (фреймы, кнопки, заголовки, флаги детекта автоматизации),
@@ -14,16 +14,16 @@ logs/diag_<имя>.txt (+ скриншоты diag_*.png). Профиль в ко
 
 import sys
 import time
-from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-import main
-import undetectable
-from vk_login import (OTHER_OPTIONS_SELECTORS, LOGIN_SELECTORS,
+from vk import main
+from core import undetectable
+from vk.vk_login import (OTHER_OPTIONS_SELECTORS, LOGIN_SELECTORS,
                       SIGNIN_MARK_SELECTORS, VK_HOME_URL)
+from core.paths import ROOT
 
-LOGS = Path(__file__).parent / "logs"
+LOGS = ROOT / "logs"
 LOGS.mkdir(exist_ok=True)
 
 _lines = []
@@ -37,7 +37,7 @@ def out(msg=""):
 def _account(name):
     """Берём аккаунт из БД (нужны cloud_id/name для резолва профиля)."""
     try:
-        import db
+        from core import db
         with db.connect() as conn:
             acc = db.get_account(conn, name)
         if acc:
@@ -233,6 +233,6 @@ def run(name):
 if __name__ == "__main__":
     target = sys.argv[1] if len(sys.argv) > 1 else None
     if not target:
-        out("Укажи имя аккаунта: python diag_login.py \"1.1.1 Егор Юрьевич\"")
+        out("Укажи имя аккаунта: python -m vk.diag_login \"1.1.1 Егор Юрьевич\"")
         sys.exit(1)
     run(target)

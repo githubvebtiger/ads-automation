@@ -5,7 +5,7 @@ VK ставит flood control при частых попытках входа, �
 Это ядро будущего 24/7-планировщика на VPS.
 
 Запуск:
-    python batch_login.py        # все аккаунты с profile_id из accounts.json
+    python -m vk.batch_login        # все аккаунты с profile_id из accounts.json
 
 Настройка через переменные окружения:
     VK_PAUSE_BETWEEN_SEC  пауза между аккаунтами (по умолчанию 1500 = 25 мин)
@@ -28,10 +28,11 @@ for _stream in (sys.stdout, sys.stderr):
     except (AttributeError, ValueError):
         pass
 
-import sheets
-from main import (ACCOUNTS_FILE, RESULT_MESSAGES, login_account,
+from core import sheets
+from vk.main import (ACCOUNTS_FILE, RESULT_MESSAGES, login_account,
                   resolve_account_profile_id)
-from vk_login import VkLoginResult
+from vk.vk_login import VkLoginResult
+from core.paths import ROOT
 
 def _env_int(name: str, default: int) -> int:
     """int из env с откатом на default — кривое значение не должно ронять импорт/сервис."""
@@ -45,7 +46,7 @@ PAUSE_BETWEEN_SEC = _env_int("VK_PAUSE_BETWEEN_SEC", 1500)
 FLOOD_RETRY_SEC = _env_int("VK_FLOOD_RETRY_SEC", 1500)
 FLOOD_RETRIES = _env_int("VK_FLOOD_RETRIES", 1)
 RESULTS_FILE = Path(os.environ.get(
-    "VK_RESULTS_FILE", str(Path(__file__).parent / "logs" / "results.jsonl")))
+    "VK_RESULTS_FILE", str(ROOT / "logs" / "results.jsonl")))
 
 
 def _utcnow_iso() -> str:
@@ -158,7 +159,7 @@ def main() -> None:
                   f"(ненайденные профили пропускаются)")
 
     if source == "db":
-        import db
+        from core import db
         # одно соединение на весь прогон; статус коммитим по каждому аккаунту,
         # чтобы не держать блокировку БД (с ботом — параллельный доступ).
         with db.connect() as conn:

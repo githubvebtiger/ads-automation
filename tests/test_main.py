@@ -4,8 +4,8 @@ import json
 
 import pytest
 
-import main
-import undetectable
+from vk import main
+from core import undetectable
 
 
 def _write_accounts(tmp_path, data):
@@ -159,7 +159,7 @@ def test_login_restarts_a_hung_profile_before_login(monkeypatch):
 
 
 def test_interactive_does_not_restart_open_profile(monkeypatch):
-    """`python main.py` цепляется к уже открытому окну — гасить его не должны."""
+    """`python -m vk.main` цепляется к уже открытому окну — гасить его не должны."""
     stop_calls = []
     _patch_login(monkeypatch, stop_calls)
     monkeypatch.setattr(main.undetectable, "is_started", lambda pid: True)
@@ -187,7 +187,7 @@ def test_login_releases_cloud_profile_after_stop(monkeypatch):
 def test_login_leaves_a_profile_open_elsewhere_alone(monkeypatch):
     """Профиль открыт у сотрудника: замок не снимаем и не запускаем — иначе его сессия
     не сохранится («The profile status must be Locked»)."""
-    import worker
+    from service import worker
     _patch_login(monkeypatch, [])
     monkeypatch.setattr(main.undetectable, "wait_unlocked", lambda pid: "locked")
     monkeypatch.setattr(main.undetectable, "start_profile", lambda pid: pytest.fail("запустили"))

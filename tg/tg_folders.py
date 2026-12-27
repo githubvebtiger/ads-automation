@@ -13,8 +13,7 @@ from __future__ import annotations
 import json
 import re
 
-import db
-import undetectable
+from core import db, undetectable
 
 SETTING = "tg_antik_folders"
 _HINT = re.compile(r"telegram|телеграм|(?<![^\W\d_])(?:тг|tg)(?![^\W\d_])", re.IGNORECASE)

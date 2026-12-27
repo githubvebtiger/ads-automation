@@ -9,8 +9,8 @@ import sqlite3
 
 import pytest
 
-import db
-import tg_store
+from core import db
+from tg import tg_store
 
 
 # Конфиг, с которым аккаунт считается готовым (правила — в tg_config).
@@ -210,10 +210,10 @@ def test_scan_group_reports_what_is_on_disk(storage):
 fastapi = pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient          # noqa: E402
 
-import bot                                          # noqa: E402
-import undetectable                                 # noqa: E402
-import webapp                                       # noqa: E402
-import webauth                                      # noqa: E402
+from service import bot                                          # noqa: E402
+from core import undetectable                                 # noqa: E402
+from panel import webapp                                       # noqa: E402
+from panel import webauth                                      # noqa: E402
 
 TOKEN = "123456:TEST_TOKEN_abcDEF"
 
@@ -317,7 +317,7 @@ def test_employee_sees_only_own_accounts(client):
 
 def test_code_endpoint_calls_the_script_and_returns_the_code(client, monkeypatch):
     """Эндпоинт связывает аккаунт со скриптом: путь к сессии он обязан собрать сам."""
-    import tg_code
+    from tg import tg_code
     gid = client.post("/api/tg/groups", json={"number": 2, "owner": "рилликс", "title": "Рилликс"},
                       headers=_hdr(999)).json()["id"]
     client.post("/api/tg/upload", data={"group_id": gid},
@@ -338,7 +338,7 @@ def test_code_endpoint_calls_the_script_and_returns_the_code(client, monkeypatch
 
 
 def test_code_failure_is_shown_as_text(client, monkeypatch):
-    import tg_code
+    from tg import tg_code
     gid = client.post("/api/tg/groups", json={"number": 2, "owner": "рилликс"},
                       headers=_hdr(999)).json()["id"]
     client.post("/api/tg/upload", data={"group_id": gid},
@@ -356,7 +356,7 @@ def test_code_failure_is_shown_as_text(client, monkeypatch):
 
 def test_code_request_is_logged_without_the_code(client, monkeypatch):
     """Кто и когда брал код — разбирать придётся; сам код одноразовый и не хранится."""
-    import tg_code
+    from tg import tg_code
     gid = client.post("/api/tg/groups", json={"number": 2, "owner": "рилликс"},
                       headers=_hdr(999)).json()["id"]
     client.post("/api/tg/upload", data={"group_id": gid},
@@ -372,7 +372,7 @@ def test_code_request_is_logged_without_the_code(client, monkeypatch):
 
 
 def test_employee_cannot_ask_code_for_foreign_account(client, monkeypatch):
-    import tg_code
+    from tg import tg_code
     monkeypatch.setattr(tg_code, "request_code", lambda *a, **k: "01234")
     gid = client.post("/api/tg/groups", json={"number": 3, "owner": "эссенс"},
                       headers=_hdr(999)).json()["id"]
@@ -596,7 +596,7 @@ def test_upload_writes_the_missing_field_name_into_the_json(client):
 
 def test_upload_flags_json_without_system_language(client, monkeypatch):
     """Языка нет ни под одним названием: не подставляем, а сразу говорим об этом."""
-    import tg_code
+    from tg import tg_code
     answer, item = _upload(client, _seller_json(system_lang_code="<нет>"))
     assert item["status"] == "error" and "язык системы" in item["error"]
     assert any("язык системы" in e for e in answer["errors"])
@@ -685,7 +685,7 @@ def test_audit_only_counts_until_told_to_apply(client):
 
 
 def test_audit_apply_reports_what_it_could_not_write_and_skips_busy(client, monkeypatch):
-    import tg_config
+    from tg import tg_config
     audit = _audit_module()
     with db.connect() as conn:
         gid = db.tg_add_group(conn, 2, "рилликс")

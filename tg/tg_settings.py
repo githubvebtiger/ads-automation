@@ -15,8 +15,8 @@ import sys
 import time
 from pathlib import Path
 
-import db
-import tg_config
+from core import db
+from tg import tg_config
 
 KEY = "tg_settings"
 BASE_TIMEOUT = 45.0           # под этот таймаут подключения рассчитаны запасы задач

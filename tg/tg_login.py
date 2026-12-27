@@ -30,10 +30,11 @@ import time
 import uuid
 from pathlib import Path
 
-import db
-import tg_store
+from core import db
+from tg import tg_store
+from core.paths import ROOT
 
-SCRIPT = Path(__file__).parent / "ops" / "tg_create.py"
+SCRIPT = ROOT / "ops" / "tg_create.py"
 MARK = "authorized"           # то же имя, что в скрипте
 START_WAIT = 150.0            # подключение и запрос кода: два шага по 45 с и запас
 ANSWER_WAIT = 420.0           # вход, пауза новой сессии на связи, запись на диск:
