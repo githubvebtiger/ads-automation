@@ -3744,6 +3744,8 @@ function drawTgBody(){
       title:!none?"Войти в аккаунт заново и завершить прежнюю сессию":"Здесь нет аккаунтов, которым можно пересоздать сессию", onClick:()=>tgRenewMany(target())},
     {label:(sel?"Войти в антике выбранными":"Войти в антике"), icon:"login", disabled:none,
       title:!none?"Открыть Telegram Web в профиле антика и войти по QR — без кода":"Здесь нет аккаунтов, которыми можно войти", onClick:()=>tgAntikMany(target())},
+    {label:(sel?"Рассылка выбранным":"Рассылка"), icon:"send", disabled:none,
+      title:!none?"Отправить заранее заготовленные тексты ботам (с рандомом {a|b|c})":"Здесь нет аккаунтов", onClick:()=>tgSendModal(target())},
     {sep:true},
     ...(isF?[
       {label:sel?"Перенести выбранные в папку…":"Перенести в папку…", icon:"folder", disabled:!selIds.length, title:"Перенести профили в другую папку антика",
@@ -3944,6 +3946,47 @@ async function tgAntikMany(ids){
     if(skip) m+=" · пропущено "+skip;
     toast(m,4000); TGSEL.clear(); TGCLSIG=""; await tgJobWatch();
   }catch(e){ toast(e.message); }
+}
+// Рассылка заранее заготовленных текстов ботам. Поддерживает рандом {a|b|c} и веса {a:3|b:1}.
+async function tgSendModal(ids){
+  const n=ids.length; if(!n) return toast("Нет аккаунтов");
+  const html=`
+    <div style="font-size:16px;font-weight:600;margin-bottom:6px">Рассылка</div>
+    <div style="font-size:13px;color:var(--muted);margin-bottom:12px;line-height:1.45">
+      Аккаунтов: <b>${n}</b>. Каждому по очереди будут отправлены сообщения.<br>
+      Текст может быть обычным или с рандомом:<br>
+      <code style="background:var(--soft);padding:1px 4px;border-radius:4px">{привет|здарова|хай}</code> — равновероятно<br>
+      <code style="background:var(--soft);padding:1px 4px;border-radius:4px">{привет:3|здарова:1}</code> — с весами
+    </div>
+    <label style="display:block;font-weight:500;margin-bottom:6px">Боты и тексты</label>
+    <textarea id="sendTasks" rows="7" style="width:100%;font-family:ui-monospace,monospace;font-size:13px;padding:8px;border:1px solid var(--line);border-radius:8px" placeholder="@SpamBot|/start
+@mybot|{Привет:3|Здарова:1}, это тест"></textarea>
+    <div style="margin-top:14px;text-align:right;display:flex;gap:8px;justify-content:flex-end">
+      <button class="btn" id="sendCancel">Отмена</button>
+      <button class="btn pri" id="sendGo">Запустить</button>
+    </div>`;
+  const m=modal(html);
+  m.querySelector("#sendCancel").onclick=()=>m.close();
+  m.querySelector("#sendGo").onclick=async()=>{
+    const raw=m.querySelector("#sendTasks").value.trim();
+    const tasks=[];
+    for(const line of raw.split("\n")){
+      const parts=line.split("|");
+      if(parts.length<2) continue;
+      const bot=parts[0].trim();
+      const text=parts.slice(1).join("|").trim();
+      if(bot&&text) tasks.push({bot, text});
+    }
+    if(!tasks.length) return toast("Добавьте хотя бы одно сообщение в формате бот|текст");
+    try{
+      const d=await api("/api/tg/jobs/send",{method:"POST",body:JSON.stringify({client_ids:ids,tasks})});
+      let msg="Рассылка поставлена: "+d.total+" "+plural(d.total,"аккаунт","аккаунта","аккаунтов");
+      const skip=(d.skipped_not_ready||0)+(d.skipped_busy||0);
+      if(skip) msg+=" · пропущено "+skip;
+      toast(msg,4000);
+      m.close(); TGSEL.clear(); TGCLSIG=""; await tgJobWatch();
+    }catch(e){ toast(e.message); }
+  };
 }
 // Пересоздание сессии: сайт входит в аккаунт заново (код берёт из прежней сессии),
 // и прежнюю завершает только после того, как новая показала, что работает.

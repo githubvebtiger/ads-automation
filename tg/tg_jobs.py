@@ -80,6 +80,7 @@ KINDS: dict[str, Kind] = {
     # скрипт аккаунт не теряет (см. tg_store.finish_swap), но вход мог уже пройти.
     "renew": Kind("Пересоздание сессий", OPS / "tg_renew.py", (40.0, 70.0), 600.0,
                   changing=True),
+    "send": Kind("Рассылка", OPS / "tg_send.py", (8.0, 20.0), 180.0),
     # Вход в Telegram Web в профиле антика: обычно минута-две. Худший случай: связь
     # с Telegram 2×45 с, антик (список, создание, запуск) по 90 с, браузер — не дольше
     # tg_antik.BROWSER_BUDGET (360 с), остановка с проверкой до ~4 мин. Скрипт, убитый
@@ -331,7 +332,16 @@ def _setup_learn(ctx: dict, payload: dict, data: dict) -> None:
     ctx["spare"] = [u for u in spare if u.lower() not in gone]
 
 
-PAYLOAD = {"setup": _setup_payload}
+def _send_payload(job: dict, item: dict, ctx: dict) -> dict:
+    """Задание скрипту рассылки: список ботов и текстов одинаков для всех аккаунтов."""
+    params = job.get("params") or {}
+    tasks = params.get("tasks") or []
+    if not tasks:
+        raise ValueError("список сообщений пуст")
+    return {"tasks": tasks}
+
+
+PAYLOAD = {"setup": _setup_payload, "send": _send_payload}
 LEARN = {"setup": _setup_learn}
 
 

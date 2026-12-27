@@ -3618,6 +3618,50 @@ async def api_tg_job_setup(plan: str = Form(...), avatars: list[UploadFile] = Fi
     return await run_in_threadpool(_tg_job_setup, plan, blobs, u)
 
 
+class TgSendBody(BaseModel):
+    client_ids: list[int]
+    tasks: list[dict]
+
+
+@app.post("/api/tg/jobs/send")
+def api_tg_job_send(body: TgSendBody, u: dict = Depends(require("admin", "issuer"))):
+    """Ставит задачу рассылки. tasks — список {"bot": "...", "text": "..."}."""
+    if not body.client_ids:
+        raise HTTPException(status_code=400, detail="Не выбраны аккаунты")
+    clean = []
+    for t in body.tasks:
+        if not isinstance(t, dict):
+            continue
+        bot = str(t.get("bot") or "").strip().lstrip("@")
+        text = str(t.get("text") or "").strip()
+        if bot and text:
+            clean.append({"bot": bot, "text": text})
+    if not clean:
+        raise HTTPException(status_code=400, detail="Список сообщений пуст")
+
+    with db.connect() as conn:
+        found = [db.tg_get_client(conn, i) for i in dict.fromkeys(body.client_ids)]
+        clients = [c for c in found if c]
+        busy = db.tg_busy_clients(conn)
+        not_ready = [c for c in clients if c.get("status") != "ready"]
+        in_work = [c for c in clients if c.get("status") == "ready" and c["id"] in busy]
+        take = [c for c in clients if c.get("status") == "ready" and c["id"] not in busy]
+        if not take:
+            why = ("все выбранные аккаунты уже в очереди" if in_work else
+                   "у выбранных аккаунтов не готовы файлы" if not_ready else "аккаунтов нет")
+            raise HTTPException(status_code=400, detail="Нечего запускать: " + why)
+        if len(take) > TG_JOB_MAX:
+            raise HTTPException(status_code=400,
+                                detail=f"Слишком много аккаунтов в одной задаче (больше {TG_JOB_MAX})")
+        job_id = db.tg_job_create(conn, "send",
+                                  [(c["id"], c["name"]) for c in take],
+                                  params={"tasks": clean},
+                                  by=str(u["chat_id"]))
+    tg_jobs.runner.wake()
+    return {"ok": True, "id": job_id, "total": len(take),
+            "skipped_not_ready": len(not_ready), "skipped_busy": len(in_work)}
+
+
 def _tg_job_setup(plan: str, blobs: list[tuple[str, bytes]], u: dict) -> dict:
     spec = _tg_setup_plan(plan, len(blobs))
     if spec["password"] and not tg_jobs.runner.owns:
