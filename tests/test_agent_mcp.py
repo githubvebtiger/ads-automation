@@ -370,7 +370,11 @@ def test_agent_creates_request_on_default_employee_and_fulfills_it(client):
     assert r["employee"] == "Рикардо Мартинес" and r["requested"] == ["2.1.1 Анна", "2.1.2 Вера"]
     with db.connect() as c:
         a = db.get_account(c, "2.1.1 Анна")
-    assert a["request"] == "requested" and a["requested_chat"] == "901" and a["reason"] == "ban_hook"
+    assert a["request"] == "requested" and a["requested_chat"] == "901"
+    assert a["reason"] == "other:бан за хук"                 # готовых причин нет: что написал, то и стоит
+    tool = next(t for t in _rpc(client, key, "tools/list").json()["result"]["tools"] if t["name"] == "create_request")
+    hint = tool["inputSchema"]["properties"]["reason"]
+    assert "enum" not in hint and "хук" not in json.dumps(tool, ensure_ascii=False)
     # на другого — по имени; своя причина
     r = _tool(client, key, "create_request", {"accounts": [{"name": "2.1.3 Ия"}], "reason": "плановая",
                                               "employee": "олег"})

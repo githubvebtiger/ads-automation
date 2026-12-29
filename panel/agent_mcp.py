@@ -260,9 +260,6 @@ _MADE = "оформил заявку на"     # отметка в журнал�
 def _own_tag(agent, ticket) -> str:
     return f"[{ticket or ''}|{agent['chat_id']}]"
 
-_REASONS = {"ban_hook": "ban_hook", "бан": "ban_hook", "бан за хук": "ban_hook",
-            "suspicious": "suspicious", "подозрительный": "suspicious", "подозрение": "suspicious"}
-
 
 def t_create_request(agent, args):
     raw = args.get("accounts") or []
@@ -280,8 +277,8 @@ def t_create_request(agent, args):
         return bad
     why = " ".join(str(args.get("reason") or "").split())
     if not why:
-        return {"error": "нужна причина замены: бан за хук, подозрительный или своя"}
-    reason = _REASONS.get(why.casefold()) or ("other:" + why)
+        return {"error": "нужна причина замены своими словами — уточни у человека"}
+    reason = "other:" + why     # только своими словами, как в форме на сайте (2026-12)
     with db.connect() as conn:
         who = str(args.get("employee") or "").strip() or \
             (db.get_setting(conn, "agent_employee", DEFAULT_EMPLOYEE) or "")
@@ -1467,7 +1464,9 @@ TOOLS = {
                                    "proxy": {"type": "string", "description": "необязательно: host:port:login:pass"}},
                                "required": ["name"]}},
                            "reason": {"type": "string",
-                                      "description": "бан за хук | подозрительный | своя причина текстом"},
+                                      "maxLength": bot.REASON_TEXT_MAX,
+                                      "description": "причина замены своими словами, как её назвал "
+                                                     "человек; не назвал — спроси, не придумывай"},
                            "employee": {"type": "string",
                                         "description": "на кого: имя, @ник или ник в антике; пусто — по умолчанию"}},
                         "required": ["accounts", "reason"]}),
