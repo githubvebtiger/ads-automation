@@ -494,13 +494,14 @@ def stop_profile_verified(profile_id: str, retries: int = 1) -> bool:
     return False
 
 
-def get_profile_info(profile_id: str) -> dict:
+def get_profile_info(profile_id: str, timeout: float | None = None) -> dict:
     """Полная инфа о профиле через /profile/getinfo/{id}.
 
     В отличие от /list, содержит proxy (строкой type://host:port:login:pass),
     useragent, os и т.д.
     """
-    return _get(f"/profile/getinfo/{profile_id}").get("data", {})
+    path = f"/profile/getinfo/{profile_id}"
+    return (_get(path, timeout=timeout) if timeout else _get(path)).get("data", {})
 
 
 def get_profile_proxy(profile_id: str) -> str | None:

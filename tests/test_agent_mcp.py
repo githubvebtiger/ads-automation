@@ -100,7 +100,7 @@ def test_handshake_and_tool_list(client):
                        headers={"Authorization": f"Bearer {key}"})
     assert note.status_code == 202
     names = {t["name"] for t in _rpc(client, key, "tools/list").json()["result"]["tools"]}
-    assert names == {"vk_profile_edit", "vk_profile_edit_status", "employees", "create_request", "waiting_requests", "problems", "account_info", "fulfill_requests",
+    assert names == {"vk_profile_edit", "vk_profile_edit_status", "employees", "create_request", "waiting_requests", "problems", "account_info", "account_data", "fulfill_requests",
                      "replace_credentials", "set_proxy", "set_vk_id", "take_antik_names", "retry_login",
                      "folders", "folder_profiles", "move_to_folder",
                      "vk_check_results", "find_accounts", "recent_events", "summary",
@@ -112,7 +112,7 @@ def test_handshake_and_tool_list(client):
     assert client.get("/mcp", headers={"Authorization": f"Bearer {key}"}).status_code == 405
 
 
-def test_agent_fulfills_request_and_never_sees_passwords(client):
+def test_agent_fulfills_request_and_account_info_has_no_passwords(client):
     with db.connect() as c:
         db.request_replacement(c, "1.1.3 Иван", requested_by="@ivan", requested_chat="900")
     key = _key(client)
@@ -130,6 +130,83 @@ def test_agent_fulfills_request_and_never_sees_passwords(client):
     info = _tool(client, key, "account_info", {"name": "1.1.3 Иван"})
     blob = json.dumps(info, ensure_ascii=False)
     assert info["has_credentials"] and "Секрет-1" not in blob and "79990001122" not in blob
+
+
+def _data(client, key, *names, **kw):
+    r = _tool(client, key, "account_data", {"names": list(names), **kw})
+    return r, {i["name"]: i for i in r.get("items", [])}
+
+
+def test_account_data_shows_everything_and_finds_mistakes(client, monkeypatch):
+    good = "1.2.3.4:8000:usr:pwd"
+    with db.connect() as c:
+        for name, login, pwd, proxy in (("1.1.1 Иван", "+79990000001", "Пароль-1", good),
+                                        ("1.1.2 Пётр", "79990000002", "p2", "5.6.7.8:8000:a:b"),
+                                        ("1.1.3 Олег", "", "", ""),
+                                        ("1.1.4 Лев", "+7 999 000-00-01", "p4", "мусор"),
+                                        ("1.1.5 Глеб", "g@mail.ru", "p5", "9.9.9.9:1:a:b")):
+            db.upsert_account(c, {"name": name, "vk_login": login, "vk_password": pwd, "proxy": proxy})
+            db.set_folder(c, name, "Альва 1")
+    monkeypatch.setattr(webapp.undetectable, "list_profiles", lambda timeout=None: [
+        {"id": "p1", "name": "1.1.1  Иван", "folder": "Альва 1"},
+        {"id": "p2", "name": "1.1.2 Пётр", "folder": "Альва 2"},
+        {"id": "p5", "name": "1.1.5 Глеб", "folder": "Альва 1"}])
+    infos = {"p1": {"proxy": "http://" + good}, "p2": {"proxy": "http://5.6.7.8:8000:a:OLD"}, "p5": {}}
+    monkeypatch.setattr(webapp.undetectable, "get_profile_info", lambda pid, timeout=None: infos[pid])
+    key = _key(client)
+    r, by = _data(client, key, "1.1.1 иван", "1.1.2 Пётр", "1.1.3 Олег", "1.1.4 Лев", "1.1.5 Глеб", "нет")
+    ivan = by["1.1.1 Иван"]
+    assert (ivan["login"], ivan["password"], ivan["proxy"]) == ("+79990000001", "Пароль-1", good)
+    assert ivan["antik"] == {"exists": True, "folder": "Альва 1", "proxy": good}
+    assert ivan["problems"] == ["этот же логин записан у: 1.1.4 Лев"]
+    assert by["1.1.2 Пётр"]["problems"] == ["на профиле в антике другой прокси, чем в панели",
+                                            "папка в антике другая, чем в панели"]
+    assert by["1.1.3 Олег"]["problems"] == ["нет логина", "нет пароля", "в панели нет прокси",
+                                            "профиля нет в антике"]
+    assert "прокси в панели в неверном формате" in by["1.1.4 Лев"]["problems"]
+    assert by["1.1.5 Глеб"]["problems"] == ["на профиле в антике нет прокси"]
+    assert r["not_in_panel"] == ["нет"] and not r["antik_not_answering"]
+    # в замечаниях — слова, без самих данных
+    assert not any(s in json.dumps([i["problems"] for i in r["items"]]) for s in ("pwd", "OLD", "7999"))
+    with db.connect() as c:                                    # кто и когда смотрел — видно
+        log = db.account_log(c, "1.1.1 Иван")
+    seen = [e["detail"] for e in log if e["kind"] == "agent"]
+    assert len(seen) == 1 and "посмотрел логин" in seen[0] and "Пароль-1" not in json.dumps(log)
+    # остальные инструменты данных по-прежнему не отдают
+    blob = json.dumps([_tool(client, key, "account_info", {"name": "1.1.1 Иван"}),
+                       _tool(client, key, "find_accounts", {}), _tool(client, key, "recent_events", {})],
+                      ensure_ascii=False)
+    assert not any(s in blob for s in ("Пароль-1", "79990000001", "usr", "pwd"))
+
+
+def test_account_data_without_mistakes_and_when_antik_is_slow_or_down(client, monkeypatch):
+    proxy = "1.2.3.4:8000:usr:pwd"
+    with db.connect() as c:
+        for i in (1, 2):
+            db.upsert_account(c, {"name": f"2.1.{i} Аня", "vk_login": f"+7999000001{i}",
+                                  "vk_password": "p", "proxy": proxy})
+    names = ("2.1.1 Аня", "2.1.2 Аня")
+    monkeypatch.setattr(webapp.undetectable, "list_profiles", lambda timeout=None: [
+        {"id": n, "name": n, "folder": "Альва 1"} for n in names])
+    monkeypatch.setattr(webapp.undetectable, "get_profile_info",
+                        lambda pid, timeout=None: {"proxy": "socks5://" + proxy})
+    key = _key(client)
+    r, by = _data(client, key, *names)
+    assert r["with_problems"] == [] and all(i["ok"] for i in r["items"])
+    assert by[names[0]]["same_proxy_as"] == [names[1]]          # общий прокси — не ошибка
+    monkeypatch.setattr(agent_mcp, "DATA_WAIT", -1)             # время вышло
+    r, by = _data(client, key, *names)
+    assert r["not_compared_with_antik"] == list(names) and by[names[0]]["antik"] is None
+    assert by[names[0]]["ok"] is None                           # не сверили — не «всё верно»
+
+    def down(timeout=None):
+        raise webapp.undetectable.UndetectableError("нет связи")
+    monkeypatch.setattr(webapp.undetectable, "list_profiles", down)
+    r, by = _data(client, key, *names)
+    assert r["antik_not_answering"] and by[names[0]]["password"] == "p"
+    r, _ = _data(client, key, *names, antik=False)              # не просили — антик не трогаем
+    assert not r["antik_not_answering"] and r["not_compared_with_antik"] == []
+    assert "не больше" in _data(client, key, *[f"n{i}" for i in range(81)])[0]["error"]
 
 
 PNG = b"\x89PNG\r\n\x1a\n%s\x00\x00\x00\x00IEND\xaeB`\x82"
