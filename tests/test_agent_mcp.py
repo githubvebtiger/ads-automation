@@ -101,7 +101,7 @@ def test_handshake_and_tool_list(client):
     assert note.status_code == 202
     names = {t["name"] for t in _rpc(client, key, "tools/list").json()["result"]["tools"]}
     assert names == {"vk_profile_edit", "vk_profile_edit_status", "employees", "create_request", "waiting_requests", "problems", "account_info", "account_data", "fulfill_requests",
-                     "replace_credentials", "set_proxy", "set_vk_id", "take_antik_names", "retry_login",
+                     "replace_credentials", "set_proxy", "set_vk_id", "take_antik_names", "retry_login", "restart_request",
                      "folders", "folder_profiles", "move_to_folder",
                      "vk_check_results", "find_accounts", "recent_events", "summary",
                      "vk_check_start", "vk_check_status", "vk_check_stop", "screenshots",
@@ -562,6 +562,100 @@ def test_agent_cancels_only_its_own_open_requests(client):
     client.post("/api/request", json={"names": "3.1.4 Ада", "target": "901", "reason": "ban_hook"},
                 headers=_admin())
     assert "не ты" in _tool(client, key, "cancel_my_requests", {"names": ["3.1.4 Ада"]})["refused"]["3.1.4 Ада"]
+
+
+def _repl(c, name):
+    return [(r["ticket"], r["result"], bool(r["finished_at"])) for r in db.replacements_for(c, name)]
+
+
+def test_agent_returns_the_request_its_new_one_displaced(client):
+    with db.connect() as c:
+        for chat, who in (("901", "Рикардо"), ("902", "Олег")):
+            db.set_role(c, chat, "user")
+            db.set_name(c, chat, who)
+        for i, n in enumerate(("5.1.1 Ия", "5.1.2 Яна", "5.1.3 Ира", "5.1.4 Ада")):
+            db.request_replacement(c, n, "Олег", "902", reason="other:старая", ticket="OLD", pos=i)
+            db.set_proxy(c, n, "1.1.1.1:80:u:p")
+            db.fulfill_request(c, n, f"7999000100{i}", "Pw-1")
+            c.execute("UPDATE accounts SET action=NULL WHERE name=?", (n,))
+            db.set_status(c, n, "captcha")
+    key = _key(client)
+    names = ["5.1.1 Ия", "5.1.2 Яна", "5.1.3 Ира"]
+    made = _tool(client, key, "create_request", {"accounts": [{"name": n} for n in names], "reason": "бан"})
+    assert made["replaced_unfinished_request"] == names
+    client.post("/api/request", json={"names": "5.1.4 Ада", "target": "901", "reason": "ban_hook"},
+                headers=_admin())
+    _tool(client, key, "cancel_my_requests", {"names": ["5.1.2 Яна"]})      # сначала снял свою сам
+    with db.connect() as c:
+        db.save_draft(c, "5.1.3 Ира", "79990009999", "New-9")               # новые данные уже вписаны
+    r = _tool(client, key, "restart_request", {"names": [*names, "5.1.4 Ада", "нет"]})
+    assert r["restarted"] == ["5.1.1 Ия", "5.1.2 Яна"] and r["my_new_request_removed"] == ["5.1.1 Ия"]
+    assert "fulfill_requests" in r["refused"]["5.1.3 Ира"] and "не ты" in r["refused"]["5.1.4 Ада"]
+    assert "нет" in r["refused"]["нет"] and set(r["stopped_before_because"]) == {"5.1.1 Ия", "5.1.2 Яна"}
+    assert "Pw-1" not in json.dumps(r) and "7999000" not in json.dumps(r)
+    with db.connect() as c:
+        for i, n in enumerate(names[:2]):
+            a = db.get_account(c, n)
+            assert (a["action"], a["request"], a["status"]) == ("replace", None, "fulfilled")
+            assert (a["vk_login"], a["vk_password"]) == (f"7999000100{i}", "Pw-1")
+            assert (a["requested_chat"], a["reason"]) == ("902", "other:старая")
+            rows = _repl(c, n)
+            assert rows[0][1] == "cancelled" and rows[1] == ("OLD", None, False)   # активна одна
+            assert db.latest_requests(c)[n]["ticket"] == "OLD"
+        states = {m["ticket"]: {x["name"]: bot._ticket_state(x) for x in m["rows"]}
+                  for m in db.ticket_msgs_open(c)}
+        assert states["OLD"]["5.1.1 Ия"] == "work" and states["OLD"]["5.1.3 Ира"] == "moved"
+        db.set_status(c, "5.1.1 Ия", "logged_in")
+        assert _repl(c, "5.1.1 Ия")[1] == ("OLD", "logged_in", True)
+    again = _tool(client, key, "restart_request", {"names": names[:2]})["refused"]
+    assert set(again) == {"5.1.1 Ия", "5.1.2 Яна"}                         # повтор ничего не портит
+
+
+def test_agent_restarts_stopped_and_reopens_cancelled_request(client):
+    with db.connect() as c:
+        db.set_role(c, "902", "user")
+        db.set_name(c, "902", "Олег")
+        for n in ("6.1.1 Ия", "6.1.2 Яна"):
+            db.request_replacement(c, n, "Олег", "902", reason="other:старая", ticket="T6")
+        db.fulfill_request(c, "6.1.1 Ия", "79990002001", "Pw-1")
+        c.execute("UPDATE accounts SET action=NULL, held_action='replace' WHERE name='6.1.1 Ия'")
+        db.set_status(c, "6.1.1 Ия", "paused")
+        db.cancel_request(c, "6.1.2 Яна")
+        db.upsert_account(c, {"name": "6.1.3 Ира", "vk_login": "79990002003", "vk_password": "q"})
+        db.set_status(c, "6.1.3 Ира", "error: X")
+        c.execute("UPDATE accounts SET held_action='delete' WHERE name='6.1.3 Ира'")
+    key = _key(client)
+    r = _tool(client, key, "restart_request", {"names": ["6.1.1 Ия", "6.1.2 Яна", "6.1.3 Ира"]})
+    assert r["restarted"] == ["6.1.1 Ия"] and r["reopened_waiting_for_credentials"] == ["6.1.2 Яна"]
+    assert "удаление" in r["refused"]["6.1.3 Ира"] and r["my_new_request_removed"] == []
+    with db.connect() as c:
+        assert db.get_account(c, "6.1.1 Ия")["action"] == "replace"
+        a = db.get_account(c, "6.1.2 Яна")
+        assert (a["request"], a["status"], a["requested_chat"]) == ("requested", "requested", "902")
+        assert _repl(c, "6.1.2 Яна") == [("T6", None, False)]              # та же заявка, не вторая
+    # открыл агент — он же может и снова отменить
+    assert _tool(client, key, "cancel_my_requests", {"names": ["6.1.2 Яна"]})["cancelled"] == ["6.1.2 Яна"]
+
+
+def test_restart_refuses_when_the_old_login_went_to_another_account(client):
+    with db.connect() as c:
+        db.set_role(c, "901", "user")
+        db.set_name(c, "901", "Рикардо")
+        db.request_replacement(c, "7.1.1 Ия", "Рикардо", "901", ticket="T7")
+        db.fulfill_request(c, "7.1.1 Ия", "79990003001", "Pw-1")
+        c.execute("UPDATE accounts SET action=NULL WHERE name='7.1.1 Ия'")
+        db.set_status(c, "7.1.1 Ия", "captcha")
+    key = _key(client)
+    _tool(client, key, "create_request", {"accounts": [{"name": "7.1.1 Ия"}], "reason": "бан"})
+    with db.connect() as c:
+        db.set_proxy(c, "7.1.1 Ия", "1.1.1.1:80:u:p")
+        db.upsert_account(c, {"name": "7.1.2 Яна", "vk_login": "79990003001", "vk_password": "Pw-1"})
+        db.set_status(c, "7.1.2 Яна", "logged_in")
+    r = _tool(client, key, "restart_request", {"names": ["7.1.1 Ия"]})
+    assert "другому" in r["refused"]["7.1.1 Ия"] and r["restarted"] == []
+    with db.connect() as c:                                                 # новая заявка цела
+        assert db.get_account(c, "7.1.1 Ия")["request"] == "requested"
+        assert [x[1] for x in _repl(c, "7.1.1 Ия")] == [None, "superseded"]
 
 
 def test_agent_review_fixes_for_overview(client, monkeypatch, tmp_path):

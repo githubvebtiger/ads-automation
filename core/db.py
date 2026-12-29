@@ -1593,6 +1593,64 @@ def repl_finish(conn, name: str, result: str, now: str | None = None) -> None:
         (now, result, now, r["id"]))
 
 
+def displaced_request(conn, name: str) -> dict | None:
+    """Выданная, но не законченная заявка, которую вытеснила новая (ещё не выданная или уже
+    отменённая), — если её логин и пароль до сих пор в строке аккаунта. None — вернуть нечего."""
+    for r in conn.execute("SELECT * FROM replacements WHERE name=? ORDER BY id DESC", (name,)):
+        if not r["fulfilled_at"] and (not r["finished_at"] or r["result"] == "cancelled"):
+            continue                            # новые заявки поверх старой
+        if r["result"] != "superseded":
+            return None
+        a = get_account(conn, name) or {}
+        login, pwd = (a.get("vk_login") or "").strip(), (a.get("vk_password") or "").strip()
+        same = login and pwd and login == (a.get("old_login") or "").strip() and \
+            (a.get("old_pw_hash") or "") in ("", pw_print(name, pwd))
+        return dict(r) if same else None        # вписали другие данные — это уже новая выдача
+    return None
+
+
+def restart_displaced(conn, name: str, now: str | None = None,
+                      idx: "LoginIndex | None" = None) -> bool:
+    """Вернуть заявку из displaced_request вместо новой: новая закрывается отменой, прежняя
+    снова открыта, и замена идёт с её логином и паролем. Активной остаётся одна."""
+    old = displaced_request(conn, name)
+    if not old:
+        return False
+    now = now or _now()
+    a = get_account(conn, name)
+    _ensure_login_free(conn, name, a["vk_login"], idx)      # отказ — до любых записей
+    repl_finish(conn, name, "cancelled", now)
+    # время заявки — новое: последней у аккаунта считается заявка с самым поздним (время в
+    # базе — до секунды, поэтому строго позже новой, даже если её оформили только что)
+    top = conn.execute("SELECT MAX(requested_at) FROM replacements WHERE name=?", (name,)).fetchone()[0]
+    at = max(now, (datetime.fromisoformat(top) + timedelta(seconds=1)).isoformat(timespec="seconds"))
+    conn.execute("UPDATE replacements SET requested_at=?, fulfilled_at=?, finished_at=NULL, "
+                 "result=NULL, updated_at=? WHERE id=?", (at, now, now, old["id"]))
+    conn.execute("UPDATE accounts SET requested_by=?, requested_chat=?, reason=?, held_action=NULL "
+                 "WHERE name=?", (old["requested_by"], old["requested_chat"], old["reason"], name))
+    ticket_msg_watch(conn, old["ticket"], old["requested_chat"], now)
+    return queue_replacement(conn, name, a["vk_login"], a["vk_password"], now, idx)
+
+
+def reopen_cancelled(conn, name: str, now: str | None = None) -> dict | None:
+    """Отменённую заявку — снова в ожидание выдачи: тот же сотрудник, причина и номер заявки.
+    Возвращает её запись; None — последняя заявка аккаунта не отменённая."""
+    r = conn.execute("SELECT * FROM replacements WHERE name=? ORDER BY id DESC LIMIT 1",
+                     (name,)).fetchone()
+    a = get_account(conn, name) or {}
+    if not r or r["result"] != "cancelled" or a.get("status") != "cancelled":
+        return None
+    now = now or _now()
+    conn.execute("UPDATE replacements SET requested_at=?, finished_at=NULL, result=NULL, "
+                 "updated_at=? WHERE id=?", (now, now, r["id"]))
+    conn.execute("UPDATE accounts SET request='requested', status='requested', action=NULL, "
+                 "held_action=NULL, requested_by=?, requested_chat=?, reason=?, updated_at=? "
+                 "WHERE name=?", (r["requested_by"], r["requested_chat"], r["reason"], now, name))
+    ticket_msg_watch(conn, r["ticket"], r["requested_chat"], now)
+    log_event(conn, name, "request", r["requested_by"] or "", now)
+    return dict(r)
+
+
 def replacements_for(conn, name: str) -> list[dict]:
     """История замен профиля, свежие сверху (по одной записи на замену)."""
     return [dict(r) for r in conn.execute(

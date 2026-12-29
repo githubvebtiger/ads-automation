@@ -36,7 +36,7 @@ from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from profiles import antik_names
-from service import bot
+from service import bot, worker
 from core import db
 from profiles import folder_check
 from core import redact, undetectable
@@ -83,6 +83,9 @@ INSTRUCTIONS = (
     "и сотрудникам — summary. "
     "За один вызов — не больше 80 аккаунтов. Отменить можно только свои заявки, пока их "
     "не выдали (cancel_my_requests); удалять и отменять чужие нельзя: попроси человека. "
+    "Перезапустить прежнюю заявку (остановилась, отменена или её вытеснила твоя новая) — "
+    "restart_request, на сайт для этого идти не нужно. У аккаунта активна только одна заявка: "
+    "новая вытесняет прежнюю, двух сразу не бывает. "
     "Всё время в ответах — местное время сервера.")
 
 
@@ -297,6 +300,9 @@ def t_create_request(agent, args):
             a = db.get_account(conn, n) or {}
             return (a.get("request") or "") == "requested" or bool((a.get("action") or "").strip())
         skip = {n for n in asked if busy(n)}
+        # выданные, но не законченные замены: новая заявка их вытеснит
+        left = {n for n in asked if (r := db.replacements_for(conn, n)[:1])
+                and r[0]["fulfilled_at"] and not r[0]["finished_at"]}
     lines = [ln for ln, n in zip(lines, asked) if n not in skip]
     r = W.api_request(W.RequestBody(names="\n".join(lines), target=emp["chat"], reason=reason),
                       agent) if lines else {"created": 0, "names": [], "unknown": []}
@@ -305,6 +311,7 @@ def t_create_request(agent, args):
     _mark(agent, made, f"{_MADE} {emp['name']} {_own_tag(agent, r.get('ticket'))}")
     return {"employee": emp["name"], "created": r["created"], "requested": made,
             "already_open_or_in_work": [n for n in asked if n not in made],
+            "replaced_unfinished_request": [n for n in made if n in left],
             "not_found_in_antik_check_spelling": r.get("unknown") or []}
 
 
@@ -1060,6 +1067,82 @@ def t_retry_login(agent, args):
             "refused_deletion_pending_ask_human": sorted(held)}
 
 
+def t_restart_request(agent, args):
+    """Перезапустить прежнюю заявку: остановленную продолжить, вытесненную новой заявкой
+    агента — вернуть (новая снимается), отменённую — снова в ожидание выдачи."""
+    names = _names(args)
+    if (bad := _too_many(len(names))):
+        return bad
+    W = _w()
+    antik = worker.antik_snapshot()             # сеть — до транзакции
+    resumed, reopened, dropped, refused, stopped, was = [], [], [], {}, [], {}
+    with db.connect() as conn:
+        db.lock_writes(conn)
+        blocked = W._need_proxy(conn, names, antik.profiles)
+        idx, req = db.LoginIndex(conn, antik), db.latest_requests(conn)
+        for n in names:
+            a = db.get_account(conn, n)
+            st, is_open = (a or {}).get("status") or "", ((a or {}).get("request") or "") == "requested"
+            if not a:
+                refused[n] = "нет в панели"
+            elif (a.get("action") or "").strip():
+                refused[n] = "бот уже работает с этим аккаунтом"
+            elif is_open or st == "cancelled":
+                if not db.displaced_request(conn, n):
+                    if is_open:
+                        refused[n] = "заявка уже открыта и ждёт выдачи — fulfill_requests"
+                    elif (r := db.reopen_cancelled(conn, n)):
+                        reopened.append(n)
+                        # номер заявки прежний, но открыл её агент — он же может и отменить
+                        db.log_event(conn, n, "agent", f"{agent['name']}: снова открыл отменённую "
+                                                       f"заявку {_own_tag(agent, r['ticket'])}")
+                    else:
+                        refused[n] = "прежней заявки не нашёл — нужна новая (create_request)"
+                elif is_open and not _made_by_agent(conn, n, agent, req):
+                    refused[n] = "новую заявку оформлял не ты — решает человек на сайте"
+                elif n in blocked:
+                    refused[n] = "профиля в антике нет и прокси не задан — сначала set_proxy"
+                else:
+                    last = conn.execute("SELECT detail FROM account_log WHERE name=? AND kind='status' "
+                                        "ORDER BY id DESC LIMIT 1", (n,)).fetchone()
+                    try:
+                        db.restart_displaced(conn, n, idx=idx)
+                    except db.LoginTakenError:
+                        refused[n] = "логин прежней заявки уже выдан другому аккаунту"
+                        continue
+                    resumed.append(n)
+                    if is_open:
+                        dropped.append(n)
+                    if last:
+                        was[n] = bot.status_label(_status(last[0]))
+                    db.log_event(conn, n, "agent", f"{agent['name']}: перезапустил прежнюю заявку"
+                                 + (", свою новую снял" if is_open else ""))
+            elif bot._status_class(st) == "problem":
+                stopped.append(n)
+            elif bot._status_class(st) == "ok":
+                refused[n] = "аккаунт вошёл, прежняя заявка выполнена — для замены нужна новая (create_request)"
+            else:
+                refused[n] = "перезапускать нечего: " + bot.status_label(st)
+    if stopped:                                 # остановилась сама — то же, что «Повторить» на сайте
+        was.update({n: bot.status_label(_status((a or {}).get("status")))
+                    for n, a in _rows(stopped).items()})
+        r = t_retry_login(agent, {"names": stopped})
+        resumed += r["retried"]
+        refused.update({n: "профиля в антике нет — replace_credentials"
+                        for n in r["no_profile_use_replace_credentials"]})
+        refused.update({n: "аккаунт ставили на удаление — решает человек"
+                        for n in r["refused_deletion_pending_ask_human"]})
+        refused.update({n: "состояние сменилось — посмотри account_info" for n in r["skipped_not_in_error"]})
+    return {"restarted": resumed, "my_new_request_removed": dropped,
+            "reopened_waiting_for_credentials": reopened, "refused": refused,
+            "stopped_before_because": {n: w for n, w in was.items() if n in resumed}}
+
+
+def _rows(names) -> dict:
+    with db.connect() as conn:
+        return {n: db.get_account(conn, n) for n in names}
+
+
 # --- обзор: проверка аккаунтов, поиск, лента, сводка ---------------------------------
 
 CHECK_CSV = ROOT / "data" / "vk_check.csv"   # пишет ops/check_vk.py
@@ -1456,7 +1539,9 @@ TOOLS = {
                   {"type": "object", "properties": {}}),
     "create_request": (t_create_request, True,
                        f"Создать заявку на замену (до {MAX_ITEMS} аккаунтов). Без employee — на "
-                       f"сотрудника по умолчанию. Потом её можно сразу выдать fulfill_requests.",
+                       f"сотрудника по умолчанию. Потом её можно сразу выдать fulfill_requests. "
+                       "replaced_unfinished_request — у кого новая вытеснила прежнюю, выданную, но не "
+                       "законченную: скажи об этом человеку, вернуть её — restart_request.",
                        {"type": "object", "properties": {
                            "accounts": {"type": "array", "maxItems": MAX_ITEMS, "items": {
                                "type": "object", "properties": {
@@ -1661,8 +1746,19 @@ TOOLS = {
                            {"type": "object", "properties": {"names": {
                                "type": "array", "items": {"type": "string"}, "maxItems": MAX_ITEMS}},
                             "required": ["names"]}),
+    "restart_request": (t_restart_request, True,
+                        "Перезапустить прежнюю заявку. Остановилась с ошибкой — продолжится с того же "
+                        "места. Поверх неё ты оформил новую — новая снимется, прежняя пойдёт дальше со "
+                        "своим логином и паролем (профиль пересоздастся). Отменена — снова откроется и "
+                        "будет ждать выдачи. stopped_before_because — на чём стояла: при неверном "
+                        "пароле или блокировке перезапуск не поможет, нужны новые данные. Вызывай, "
+                        "когда человек попросил вернуть прежнюю заявку.",
+                        {"type": "object", "properties": {"names": {
+                            "type": "array", "items": {"type": "string"}, "maxItems": MAX_ITEMS}},
+                         "required": ["names"]}),
     "retry_login": (t_retry_login, True,
-                    "Повторить вход аккаунтам с ошибкой (после замены прокси или если VK сбоил).",
+                    "Повторить вход аккаунтам с ошибкой (после замены прокси или если VK сбоил); "
+                    "остановленную замену продолжает.",
                     {"type": "object", "properties": {"names": {
                         "type": "array", "items": {"type": "string"}, "maxItems": MAX_ITEMS}},
                      "required": ["names"]}),
