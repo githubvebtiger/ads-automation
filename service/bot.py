@@ -1113,6 +1113,8 @@ async def on_callback(update, context):
     # --- подтверждение запроса замены ---
     if data == "req_cancel":
         context.user_data.pop("request_names", None)
+        if context.user_data.get("awaiting") == "request_reason":   # причину больше не ждём
+            context.user_data["awaiting"] = None
         await q.message.reply_text("Запрос отменён.")
         return
     if data == "req_reason_other":       # «Другое» — просим текст причины отдельным сообщением
@@ -1704,15 +1706,12 @@ async def on_text(update, context):
         preview = "Запросить замену:\n" + "\n".join(lines)
         if missing:
             preview += "\n\n⚠️ Профили с пометкой не найдены в Undetectable — проверьте имя."
-        preview += "\n\nУкажите причину замены:"
+        # Причина обязательна (как на сайте) и пока только своими словами: готовые варианты
+        # с кнопок сняты (2026-12), их нажатия в старых сообщениях ещё работают
+        context.user_data["awaiting"] = "request_reason"
+        preview += "\n\nНапишите причину замены одной строкой:"
         from telegram import InlineKeyboardButton, InlineKeyboardMarkup
-        # причина обязательна (как на сайте) — иначе статистика банов считает «без причины»
-        kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton(REASON_LABELS["ban_hook"], callback_data="req_confirm:ban_hook")],
-            [InlineKeyboardButton(REASON_LABELS["suspicious"], callback_data="req_confirm:suspicious")],
-            [InlineKeyboardButton(REASON_LABELS["other"], callback_data="req_reason_other"),
-             InlineKeyboardButton("Отмена", callback_data="req_cancel")],
-        ])
+        kb = InlineKeyboardMarkup([[InlineKeyboardButton("Отмена", callback_data="req_cancel")]])
         await update.message.reply_text(preview, reply_markup=kb)
         return
 

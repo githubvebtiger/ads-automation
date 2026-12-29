@@ -1033,3 +1033,50 @@ def test_disk_ok_does_nothing(monkeypatch):
     monkeypatch.setattr(bot, "_housekeep", fake_housekeep)
     asyncio.run(bot._job_disk(None))
     assert called == []
+
+
+def test_request_reason_is_typed_right_after_the_names(monkeypatch, tmp_path):
+    """Готовых причин в боте нет: после имён сразу ждём текст; «Отмена» ожидание снимает."""
+    import asyncio
+    import types
+    monkeypatch.setattr(bot.db, "DB_PATH", tmp_path / "t.db")
+    monkeypatch.setattr(bot, "_role", lambda *a: "user")
+    monkeypatch.setattr(bot, "_unknown_profiles", lambda names: set())
+    monkeypatch.setattr(bot, "_staff_ids", lambda: [])
+
+    async def nothing(*a, **k):
+        return None
+    monkeypatch.setattr(bot, "_notify", nothing)
+    monkeypatch.setattr(bot, "_sync_tickets", nothing)
+    sent = []
+
+    async def reply(text, **kw):
+        sent.append((text, kw.get("reply_markup")))
+    who = types.SimpleNamespace(id=5, username="ivan", full_name="Иван")
+    ctx = types.SimpleNamespace(user_data={"awaiting": "request"}, bot=None)
+
+    def say(text):
+        msg = types.SimpleNamespace(text=text, reply_text=reply)
+        asyncio.run(bot.on_text(types.SimpleNamespace(
+            message=msg, effective_chat=types.SimpleNamespace(id=5), effective_user=who), ctx))
+    say("1.1.1 Иван")
+    text, kb = sent[-1]
+    assert "Напишите причину" in text
+    assert [b.callback_data for row in kb.inline_keyboard for b in row] == ["req_cancel"]
+    say("слетел \n номер")
+    with bot.db.connect() as c:
+        a = bot.db.get_account(c, "1.1.1 Иван")
+    assert a["request"] == "requested" and a["reason"] == "other:слетел номер"
+
+    ctx.user_data["awaiting"] = "request"
+    say("1.1.2 Пётр")
+
+    async def answer(*a, **k):
+        return None
+    q = types.SimpleNamespace(data="req_cancel", from_user=who, answer=answer,
+                              message=types.SimpleNamespace(chat_id=5, reply_text=reply))
+    asyncio.run(bot.on_callback(types.SimpleNamespace(
+        callback_query=q, effective_chat=types.SimpleNamespace(id=5), effective_user=who), ctx))
+    assert ctx.user_data["awaiting"] is None and "request_names" not in ctx.user_data
+    with bot.db.connect() as c:
+        assert bot.db.get_account(c, "1.1.2 Пётр") is None

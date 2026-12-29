@@ -883,9 +883,6 @@ function statusCell(a,b){
 function stChip(a,lg){ const c=stStyle(a), live=bucket(a)==="progress"?" live":"";
   return '<span class="chip'+(lg?" lg":"")+'" style="background:'+c.bg+';color:'+c.fg+';max-width:100%;white-space:normal;text-align:left"><span class="dot'+live+'" style="flex:none;background:'+c.dot+'"></span>'+esc(stText(a.label)||GRP[bucket(a)])+'</span>'; }
 
-// причины замены (для формы заявки и статистики). Подпись на показ берём с сервера
-// (a.reason_label), а этот список — для выпадашки при создании заявки.
-const REASONS=[["ban_hook","Бан за хук"],["suspicious","Подозрительная активность"],["other","Другое (свой текст)"]];
 // «Новый профиль»: в антике его нет, при выдаче создастся с нуля. У замены прокси
 // и папка снимаются со старого профиля, тут снимать не с чего — подсказываем, чего
 // не хватает, пока оба поля не заполнены.
@@ -900,18 +897,12 @@ function newChip(a){
 }
 function reasonChip(label){ label=stText(label); if(!label) return "";
   return '<span class="chip" style="background:var(--wash);color:var(--sub)" title="Причина замены">'+esc(label)+'</span>'; }
-// разметка выбора причины (селект + поле «своё»); readReason() собирает код/other:текст
-function reasonPickHtml(){
-  return '<select class="f" id="rreason" style="width:100%;cursor:pointer">'+
-      '<option value="">— причина замены —</option>'+
-      REASONS.map(r=>'<option value="'+r[0]+'">'+esc(r[1])+'</option>').join("")+'</select>'+
-      '<input class="f" id="rother" placeholder="Опишите причину" aria-label="Причина замены своими словами" style="display:none;width:100%;margin-top:8px">'; }
-function wireReasonPick(root){ const sel=root.querySelector("#rreason"), oth=root.querySelector("#rother");
-  if(sel&&oth) sel.onchange=()=>{ oth.style.display=sel.value==="other"?"block":"none"; if(sel.value==="other") oth.focus(); }; }
-function readReason(root){ const sel=root.querySelector("#rreason"), oth=root.querySelector("#rother");
-  const v=sel?sel.value:""; if(!v) return {ok:false,reason:""};
-  if(v==="other"){ const t=(oth&&oth.value||"").trim(); return t?{ok:true,reason:"other:"+t}:{ok:false,reason:"",need:"текст причины"}; }
-  return {ok:true,reason:v}; }
+// Причина замены — своими словами. Готовые варианты («Бан за хук», «Подозрительная
+// активность») из формы пока убраны (2026-12); сервер их коды по-прежнему понимает.
+function reasonHtml(){
+  return '<input class="f" id="rother" maxlength="200" autocomplete="off" placeholder="Опишите причину" style="width:100%">'; }
+function readReason(root){ const t=root.querySelector("#rother").value.trim();
+  return t?"other:"+t:""; }
 
 // --- данные ------------------------------------------------------------------
 // ACC_REQ/ACC_GOT — номера запросов: ответ, обогнанный более новым, не возвращает старые статусы.
@@ -2867,19 +2858,18 @@ function openRequest(person, prefill){
     '<div style="padding:18px 22px;border-bottom:1px solid var(--line)"><div style="font-size:16px;font-weight:600;letter-spacing:-.01em">Запросить замену</div><div style="font-size:13px;color:var(--muted);margin-top:3px">Строка: <b style="color:var(--sub)">имя_профиля прокси</b> — прокси необязателен (host:port:логин:пароль). Профиль создастся с ним.</div></div>'+
     '<div style="padding:18px 22px"><div style="font-size:13px;font-weight:500;color:var(--sub);margin-bottom:6px">Для кого</div>'+
       '<select class="f" id="rtarget" style="width:100%;padding:10px 12px;border-color:var(--line);cursor:pointer;margin-bottom:12px">'+opts+'</select>'+
-      '<div style="font-size:13px;font-weight:500;color:var(--sub);margin-bottom:6px">Причина замены</div>'+
-      reasonPickHtml()+
+      '<label for="rother" style="display:block;font-size:13px;font-weight:500;color:var(--sub);margin-bottom:6px">Причина замены</label>'+
+      reasonHtml()+
       '<textarea id="rta" placeholder="1.1.2 Виктор Дмитриевич 1.2.3.4:8000:user:pass&#10;vk-79990000000 5.6.7.8:8000:user:pass&#10;…" style="width:100%;height:130px;resize:vertical;margin-top:12px;padding:12px 14px;border:1px solid var(--line);border-radius:10px;font-family:var(--mono);font-size:13px;line-height:1.6;background:var(--soft)"></textarea></div>'+
     '<div style="padding:14px 22px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:10px"><button class="btn" id="rcancel" style="color:var(--sub);font-weight:500">Отмена</button><button class="btn pri" id="rapply">Запросить</button></div></div>';
   o.onclick=e=>{ if(e.target===o) o.remove(); };
   o.querySelector("#rcancel").onclick=()=>o.remove();
-  wireReasonPick(o);
   o.querySelector("#rapply").onclick=async ev=>{ const names=o.querySelector("#rta").value, target=o.querySelector("#rtarget").value;
     if(!names.trim()) return toast("Впишите имена аккаунтов");
-    const rr=readReason(o); if(!rr.ok) return toast(rr.need?("Впишите "+rr.need):"Выберите причину замены");
+    const reason=readReason(o); if(!reason){ o.querySelector("#rother").focus(); return toast("Впишите причину замены"); }
     ev.target.disabled=true;
     try{ if(!(await confirmRequestProxies(names,target,t=>{ o.querySelector("#rta").value=t; }))){ ev.target.disabled=false; return; }
-      const r=await api("/api/request",{method:"POST",body:JSON.stringify({names,target,reason:rr.reason})}); o.remove();
+      const r=await api("/api/request",{method:"POST",body:JSON.stringify({names,target,reason})}); o.remove();
       // сразу открываем созданную заявку — у того, на кого она оформлена; искать её в списке не нужно
       if(r.ticket){ PERSON=String(r.chat); SELTICKET="t:"+r.ticket; ITAB="all"; IQ=""; _detScroll=0; }
       await requestResultModal(r, nms=>openRequest(person, nms)); refresh(); }catch(e){ toast(e.message); ev.target.disabled=false; } };
@@ -4981,7 +4971,7 @@ async function userHome(){
       '<div class="cab-tabs"><div class="seg">'+
         tab("list",'Мои заявки <span class="n" id="uscnt"></span>')+tab("new","Новая заявка")+tab("tg","Телеграм")+'</div></div>'+
       '<section id="uform"'+(USCREEN==="new"?"":' style="display:none"')+'>'+
-        '<label class="lb" for="rreason">Причина замены</label>'+reasonPickHtml()+
+        '<label class="lb" for="rother">Причина замены</label>'+reasonHtml()+
         '<label class="lb" for="uta">Имена профилей <span>— по одному в строке</span></label>'+
         '<textarea id="uta" class="f mono" placeholder="1.1.2 Виктор Дмитриевич&#10;vk-79990000000&#10;…"></textarea>'+
         '<button class="b1" id="usend">Отправить заявку</button>'+
@@ -4990,30 +4980,30 @@ async function userHome(){
       '<div id="mytg"'+(USCREEN==="tg"?"":' style="display:none"')+'><div class="empty">Загрузка…</div></div>'+
     '</div>';
   const root=document.getElementById("root");
-  wireReasonPick(root);
   const dout=root.querySelector("#demoOut");
   if(dout) dout.onclick=()=>{ DEMO=false; history.replaceState(null,"","/"); go(); };
   root.querySelectorAll("[data-uscr]").forEach(b=>b.onclick=()=>userScreen(b.dataset.uscr));
   root.querySelector("#usend").onclick=async ev=>{
     const names=root.querySelector("#uta").value;
     if(!names.trim()) return toast("Впишите имена профилей");
-    const rr=readReason(root); if(!rr.ok) return toast(rr.need?("Впишите "+rr.need):"Выберите причину замены");
+    const reason=readReason(root); if(!reason){ root.querySelector("#rother").focus(); return toast("Впишите причину замены"); }
     ev.target.disabled=true;
     if(DEMO){                                       // демо: ничего не отправляем
-      const tk="demo-"+(DEMO_BOARD.items.length+1), lab=REASONS.filter(x=>x[0]===rr.reason.split(":")[0])[0];
+      const tk="demo-"+(DEMO_BOARD.items.length+1);
       const at=new Date().toISOString();
       names.split("\n").map(x=>x.trim()).filter(Boolean).forEach(nm=>{
         DEMO_BOARD.items.unshift({name:nm, status:"requested", label:"⏳ ждёт выдачи", cls:"wait",
-          ticket:tk, requested_at:at, updated_at:at, reason:rr.reason,
-          reason_label:lab?lab[1]:""});
+          ticket:tk, requested_at:at, updated_at:at, reason,
+          reason_label:reason.slice(6)});
         DEMO_BOARD.counts.waiting++; DEMO_BOARD.counts.total++; });
       root.querySelector("#uta").value="";
       userScreen("list"); await drawMyRequests();
       toast("Демо: заявка добавлена только на экран"); ev.target.disabled=false; return; }
     try{ if(!(await confirmRequestProxies(names,"",t=>{ root.querySelector("#uta").value=t; }))) return;   // кнопку вернёт finally
-      const r=await api("/api/request",{method:"POST",body:JSON.stringify({names,reason:rr.reason})});
-      root.querySelector("#uta").value="";
-      await requestResultModal(r, nms=>{ root.querySelector("#uta").value=nms.join("\n"); userScreen("new"); });
+      const r=await api("/api/request",{method:"POST",body:JSON.stringify({names,reason})});
+      const uta=root.querySelector("#uta"), oth=root.querySelector("#rother"), said=oth.value;
+      uta.value=oth.value="";              // причина — к этой заявке, в следующую сама не попадёт
+      await requestResultModal(r, nms=>{ uta.value=nms.join("\n"); oth.value=said; userScreen("new"); });
       if(USCREEN!=="new") userScreen("list");   // заявка ушла — сразу показываем её в списке
       await drawMyRequests(); }
     catch(e){ toast(e.message); } finally{ ev.target.disabled=false; } };
