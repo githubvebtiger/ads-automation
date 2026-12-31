@@ -21,8 +21,9 @@ def _refuse(*args, **kwargs):
 
 
 @pytest.fixture(autouse=True)
-def _no_live_undetectable(monkeypatch):
+def _no_live_undetectable(monkeypatch, tmp_path):
     monkeypatch.setattr(undetectable, "BASE_URL", "http://127.0.0.1:1")
+    monkeypatch.setenv("UNDETECTABLE_OPEN_DIR", str(tmp_path / "antik-open"))
     # Отказ — сразу, без сетевой попытки: на Windows отказ закрытого порта приходит
     # только через ~2с, и каждый тест с проверкой «есть ли профиль» ждал бы их зря.
     # Тесты, которым нужен ответ HTTP-слоя, подменяют requests.request своей заглушкой.
@@ -64,5 +65,8 @@ def _tg_locks_in_tmp(monkeypatch, tmp_path):
 
 @pytest.fixture(autouse=True)
 def _profile_slots_in_tmp(monkeypatch, tmp_path):
-    """Общий счёт открытых профилей (profile_slots) — у каждого теста свой."""
+    """Общий счёт открытых профилей (profile_slots) — у каждого теста свой, и настоящий
+    антик на машине разработчика о его окнах не спрашиваем."""
+    from profiles import profile_slots
     monkeypatch.setenv("VK_SLOTS_DIR", str(tmp_path / "antik-slots"))
+    monkeypatch.setattr(profile_slots, "_started", lambda: [])

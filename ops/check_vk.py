@@ -304,7 +304,8 @@ def check(profile: dict, inspect=None, hold_min: int = 15) -> tuple[str, str]:
     pid, name = str(profile["id"]), profile.get("name") or ""
     if undetectable.norm_name(name) in {undetectable.norm_name(n) for n in manual_hold.held()}:
         return BUSY, "занят вручную"
-    if str(undetectable.get_profile(pid).get("status")).lower() in ("started", "locked"):
+    if str(undetectable.get_profile(pid).get("status")).lower() in ("started", "locked") \
+            or undetectable.lost_browser(pid):
         return BUSY, "профиль открыт или залочен"
     with _LOCK:                             # бронь — один файл на все потоки
         manual_hold.hold(name, hold_min)    # метёлка бота не закроет профиль посреди проверки
@@ -314,6 +315,7 @@ def check(profile: dict, inspect=None, hold_min: int = 15) -> tuple[str, str]:
             # не undetectable.start_profile: та к уже открытому окну подключается
             data = undetectable._get(f"/profile/start/{pid}").get("data", {})
             sure = True
+            undetectable.remember_browser(pid, data, name)
         except undetectable.UndetectableTransportError as exc:
             ours = not exc.not_sent         # запрос ушёл — профиль мог и открыться
             raise
@@ -408,12 +410,12 @@ def _stop_asked() -> bool:
     return True
 
 
-def _place(stop: threading.Event | None = None):
+def _place(stop: threading.Event | None = None, who=None):
     """Ждёт место в общем счёте открытых профилей (profile_slots); входы и правки идут
     раньше проверки. None — ждать больше незачем: останавливают."""
     slots, said = profile_slots.Slots(profile_slots.CHECK), False
     while not (stop and stop.is_set()):
-        place = slots.take(claim=False)
+        place = slots.take(claim=False, who=who)
         if place:
             return place
         with _LOCK:
@@ -490,7 +492,7 @@ def run(todo, res: dict, out: Path = OUT, check_one=check, sleep=time.sleep,
     for i, p in enumerate(todo, 1):
         if _disk_low() or _stop_asked():
             break
-        place = _place()
+        place = _place(who=p)
         if not place:
             break
         try:
@@ -533,6 +535,7 @@ def _run_parallel(todo, res, out, check_one, sleep, pause, n: int) -> None:
                     i, p = jobs.get_nowait()
                 except queue.Empty:
                     return
+                place.mark(p)
                 verdict, detail, why, antik = _one(p, check_one)
             finally:
                 place.release()

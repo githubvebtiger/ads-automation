@@ -554,6 +554,42 @@ def test_websockets_without_proxy_param(monkeypatch):
     assert u.close_browser("P") is True
 
 
+# --- антик упал, а наше окно осталось ------------------------------------------------------
+
+START = {"debug_port": "9222", "websocket_link": "ws://127.0.0.1:9222/devtools/browser/abc-1"}
+
+
+def _antik_down(*_a, **_k):
+    raise u.UndetectableTransportError("refused", not_sent=True)
+
+
+@pytest.mark.parametrize("info", [_antik_down, lambda pid: {"status": "Available"}])
+def test_window_lost_by_antik_is_closed_directly(monkeypatch, info):
+    _closing(monkeypatch)
+    monkeypatch.setattr(u, "get_profile", info)      # упал или запустился и окна не помнит
+    assert u.close_browser("P") is False and _FakeWs.sent == []     # адреса не знаем
+    u.remember_browser("P", START, "1.1.1 А")
+    assert [b["name"] for b in u.open_browsers()] == ["1.1.1 А"]
+    assert u.close_browser("P") is True and len(_FakeWs.sent) == 1
+    assert u.open_browsers() == [] and not list(u._open_dir().glob("*.json"))
+
+
+def test_only_our_browser_is_closed_by_the_note(monkeypatch):
+    _closing(monkeypatch, on_port="ws://127.0.0.1:9222/devtools/browser/other")
+    monkeypatch.setattr(u, "get_profile", _antik_down)
+    u.remember_browser("P", START)
+    assert u.close_browser("P") is False and _FakeWs.sent == []
+    assert u.open_browsers() == []                   # порт уже у другого — наше закрылось
+
+
+def test_note_without_port_or_address(monkeypatch):
+    u.remember_browser("A", {"debug_port": "9222"})
+    u.remember_browser("B", {})
+    assert not u._open_dir().exists()
+    u.remember_browser("C", {"websocket_link": START["websocket_link"]})
+    assert u._remembered("C")["port"] == 9222
+
+
 # --- замок облачного профиля ----------------------------------------------------
 
 def _lock(monkeypatch, *statuses):

@@ -515,7 +515,7 @@ class Runner:
             halt = self._halt(job["id"])
             place = None
             if not halt and job["kind"] == "antik":      # откроет профиль — нужно место
-                halt, place = self._place(job["id"])
+                halt, place = self._place(job["id"], item["name"])
             if halt:
                 return halt, ""
             try:
@@ -562,13 +562,13 @@ class Runner:
         with db.connect() as conn:
             return "cancelled" if db.tg_job_cancel_requested(conn, job_id) else ""
 
-    def _place(self, job_id: int) -> tuple[str, ProcessLock | None]:
+    def _place(self, job_id: int, name: str = "") -> tuple[str, ProcessLock | None]:
         """Ждёт место в общем счёте открытых профилей (profile_slots): (причина
         остановки, место)."""
         slots = profile_slots.Slots(profile_slots.WORK)
         try:
             while True:
-                place = slots.take()
+                place = slots.take(who=name)
                 if place:
                     return "", place
                 self._stop.wait(SLOT_POLL)

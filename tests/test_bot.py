@@ -451,6 +451,31 @@ def test_sweep_started_profiles_only_managed(monkeypatch, tmp_path):
     assert stopped_ids == ["P1"]          # чужое окно не закрыто
 
 
+def test_sweep_closes_windows_the_antik_lost(monkeypatch, tmp_path):
+    import time
+    from core import undetectable
+    from profiles import manual_hold, profile_slots
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db")
+    monkeypatch.setattr(manual_hold, "held", lambda: {"1.1.2 Б": "2099"})
+    with db.connect() as c:
+        for n in ("1.1.1 А", "1.1.2 Б", "1.1.3 В"):
+            db.upsert_account(c, {"name": n})
+
+    def down():
+        raise undetectable.UndetectableTransportError("лежит")
+    now, closed = time.time(), []
+    monkeypatch.setattr(undetectable, "started_profiles", down)
+    monkeypatch.setattr(undetectable, "open_browsers", lambda: [
+        {"id": "a", "name": "1.1.1 А", "at": now}, {"id": "b", "name": "1.1.2 Б", "at": now},
+        {"id": "c", "name": "1.1.3 В", "at": now}, {"id": "t1", "name": "tg", "at": now},
+        {"id": "t2", "name": "tg2", "at": now - 5000}])
+    monkeypatch.setattr(undetectable, "close_browser", lambda pid: closed.append(pid) or True)
+    monkeypatch.setattr(undetectable, "release_lock", lambda pid: down())
+    place = profile_slots.Slots(profile_slots.WORK).take(who="1.1.3 В")      # с ним работают
+    assert bot._sweep_started_profiles() == ["1.1.1 А", "tg2"] and closed == ["a", "t2"]
+    place.release()
+
+
 def test_single_instance_lock(monkeypatch):
     monkeypatch.setenv("VK_BOT_LOCK_PORT", "50573")
     bot._LOCK_SOCKET = None

@@ -62,6 +62,7 @@ def test_limit_holds_between_processes(base, tmp_path, monkeypatch):
     log = tmp_path / "log.txt"
     code = ("import sys,time\nfrom pathlib import Path\n"
             "from profiles import profile_slots as ps\n"
+            "ps._started=lambda: []\n"
             "s=ps.Slots(int(sys.argv[2]))\n"
             "for _ in range(3):\n"
             "    while not (p:=s.take()): time.sleep(0.01)\n"
@@ -79,7 +80,7 @@ def test_limit_holds_between_processes(base, tmp_path, monkeypatch):
 
 
 def test_dead_process_leaves_no_place_taken(base, tmp_path, monkeypatch):
-    code = ("import os\nfrom profiles import profile_slots as ps\n"
+    code = ("import os\nfrom profiles import profile_slots as ps\nps._started=lambda: []\n"
             "keep=[ps.Slots(0).take(), ps.Slots(0).take()]\nw=ps.Slots(0)\nw.take()\n"
             "assert all(keep) and w.waiting\nos._exit(0)\n")
     monkeypatch.setenv("VK_DB_PATH", str(tmp_path / "s.db"))
@@ -180,6 +181,134 @@ def test_check_shares_places_with_logins(base, tmp_path, monkeypatch, parallel):
     second.release()
 
 
+# --- окна, которые в антике открыты, а места за ними нет --------------------------------
+
+@pytest.fixture
+def antik(base, monkeypatch):
+    """Открытые в антике окна; спрашивать его можно сразу, без паузы."""
+    windows = []
+    monkeypatch.setattr(ps, "_started", lambda: list(windows))
+    monkeypatch.setattr(ps, "AGAIN", (0.0, 0.0))
+    return windows
+
+
+def _win(name, pid=None):
+    return {"id": pid or f"id-{name}", "name": name, "status": "Started"}
+
+
+def test_restart_leaves_windows_and_they_count(antik, caplog):
+    """Как вышло четыре: процесс с двумя окнами убит, места свободны, окна висят."""
+    antik += [_win("1.1.1 А"), _win("1.1.2 Б")]
+    slots = ps.Slots(ps.LOGIN)
+    with caplog.at_level("WARNING", "vkbot.slots"):
+        assert slots.take(who="1.1.3 В") is None and slots.waiting
+        assert slots.take(who="1.1.3 В") is None
+    assert caplog.text.count("1.1.1 А, 1.1.2 Б") == 1       # в лог — один раз
+    antik.pop()                                             # закрыли одно
+    a = slots.take(who="1.1.3 В")
+    assert a and ps.Slots(ps.WORK).take(who="1.1.4 Г") is None      # место + чужое окно = два
+    antik[:] = [_win("1.1.3 В")]                            # чужого нет, своё открылось
+    b = ps.Slots(ps.WORK).take(who="1.1.4 Г")
+    assert b
+    a.release()                                             # отдали, а окно не закрылось
+    assert ps.Slots(ps.CHECK).take(who="1.1.5 Д", claim=False) is None
+    b.release()
+
+
+def test_window_is_recognised_by_id_and_by_loose_name(antik):
+    a = ps.Slots(ps.WORK).take()
+    a.mark({"name": "7.5.2 Игорь", "profile_id": "p1", "cloud_id": "c1"})
+    for w in (_win("другое имя", "p1"), {**_win("другое", "p9"), "cloud_id": "c1"},
+              _win("7.5.2Игорь ", "p8")):
+        antik[:] = [w]
+        b = ps.Slots(ps.WORK).take(who="X")
+        assert b, w
+        b.release()
+    antik[:] = [_win("X")]                                  # своё окно с прошлого раза — не помеха
+    b = ps.Slots(ps.LOGIN).take(who="X")
+    assert b
+    b.release()
+    a.release()
+
+
+def test_new_owner_erases_the_old_note(antik):
+    ps.Slots(ps.LOGIN).take(who="А").release()
+    antik.append(_win("А"))                                 # окно А не закрылось
+    b = ps.Slots(ps.LOGIN).take(who="Б")
+    assert b and ps.Slots(ps.WORK).take(who="В") is None
+    b.release()
+
+
+def test_silent_antik_blocks_only_for_a_while(antik, monkeypatch):
+    def dead():
+        raise undetectable.UndetectableTransportError("таймаут")
+    monkeypatch.setattr(ps, "_started", dead)
+    slots = ps.Slots(ps.WORK)
+    assert slots.take() is None
+    monkeypatch.setattr(ps, "UNKNOWN_SEC", 0.0)
+    place = slots.take()                                    # дальше разберётся сам запуск
+    assert place
+    place.release()
+
+
+def test_started_reads_the_list(monkeypatch):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("ps_fresh", ps.__file__)
+    fresh = importlib.util.module_from_spec(spec)           # без подмены из conftest
+    spec.loader.exec_module(fresh)
+    monkeypatch.setattr(undetectable, "list_profiles", lambda timeout=None: [
+        _win("А"), {"id": "2", "status": "Available"}, {"id": "3", "status": "Locked"}])
+    assert [p["name"] for p in fresh._started()] == ["А"]
+
+    def fail(not_sent):
+        def f(timeout=None):
+            raise undetectable.UndetectableTransportError("нет", not_sent=not_sent)
+        return f
+    monkeypatch.setattr(undetectable, "list_profiles", fail(True))
+    assert fresh._started() == []                           # антик не запущен — окон нет
+    lost = {"id": "9", "name": "потерянное"}
+    monkeypatch.setattr(undetectable, "open_browsers", lambda: [lost, {"id": "id-А"}])
+    assert lost in fresh._started()                         # упал, а окно осталось
+    monkeypatch.setattr(undetectable, "list_profiles", lambda timeout=None: [_win("А")])
+    assert [p["id"] for p in fresh._started()] == ["id-А", "9"]     # одно окно — один раз
+    monkeypatch.setattr(undetectable, "list_profiles", fail(False))
+    with pytest.raises(undetectable.UndetectableTransportError):
+        fresh._started()
+
+
+def test_command_shows_what_is_open(antik, capsys):
+    a = ps.Slots(ps.LOGIN).take(who="1.1.1 А")
+    antik += [_win("1.1.1 А"), _win("1.1.2 Б")]
+    assert ps.main([]) == 0
+    out = capsys.readouterr().out
+    assert "Открыто сейчас: 2, занято мест: 1" in out
+    assert "1.1.1 А — вход" in out and "1.1.2 Б — вне очереди" in out
+    a.release()
+
+
+def test_callers_sign_their_places(antik, monkeypatch):
+    """Каждый подписывает место: иначе своё же окно считалось бы лишним."""
+    seen = []
+
+    def note(*_a, **_k):
+        seen.append([sorted(o["keys"]) for i in range(ps.TOP) for o in [ps.Place(i).owner()] if o])
+    with db.connect() as c:
+        db.upsert_account(c, {"name": "A"})
+        c.execute("UPDATE accounts SET profile_id='pA' WHERE name='A'")
+        db.vk_edit_add(c, "b1", [("A", {"city": "X"})])
+    r = vk_edit.Runner(pause=lambda: 0)
+    monkeypatch.setattr(r, "_item", lambda *a: note() or {"status": "ok", "stage": "steps"})
+    assert r.run_next()
+    monkeypatch.setattr(db, "accounts_needing_login",
+                        lambda conn: [{"name": "B", "vk_login": "b", "vk_password": "p"}])
+    with db.connect() as c:
+        worker.login_batch(c, lambda a: note() or "logged_in", slots=ps.Slots(ps.LOGIN))
+    _, place = tg_jobs.Runner(pause=lambda k: 0)._place(1, "C")
+    note()
+    place.release()
+    assert "pA" in seen[0][0] and seen[1] == [["имя:b"]] and seen[2] == [["имя:c"]]
+
+
 # --- антик не ответил на запуск, а окно открылось -----------------------------------
 
 def _late(monkeypatch, exc, opens_after):
@@ -225,6 +354,29 @@ def test_window_opened_after_a_failed_start_is_closed(monkeypatch, exc, opens_af
     assert seen["stopped"] == stopped and seen["t"] <= main.LATE_START_SEC + 3
 
 
+@pytest.mark.parametrize("closes", [True, False])
+def test_login_never_opens_a_second_window_of_one_profile(monkeypatch, closes):
+    """Антик упал и окна не помнит: сперва закрываем прежнее, не вышло — не открываем."""
+    alive, calls = [True], []
+    u = main.undetectable
+    monkeypatch.setattr(u, "is_started", lambda pid: False)
+    monkeypatch.setattr(u, "lost_browser", lambda pid: alive[0])
+    monkeypatch.setattr(u, "wait_unlocked", lambda pid: "available")
+
+    def close(pid):
+        calls.append("close")
+        alive[0] = not closes
+
+    def start(pid):
+        calls.append("start")
+        raise u.UndetectableTransportError("дальше не нужно", not_sent=True)
+    monkeypatch.setattr(u, "close_browser", close)
+    monkeypatch.setattr(u, "start_profile", start)
+    with pytest.raises(u.UndetectableError):
+        main.login_account(dict(ACC), profile_id="PID", close_after=True)
+    assert calls == (["close", "start"] if closes else ["close"])
+
+
 def test_telegram_closes_a_late_window_too(monkeypatch):
     sys.path.insert(0, str(ROOT / "ops"))
     import tg_antik
@@ -233,7 +385,7 @@ def test_telegram_closes_a_late_window_too(monkeypatch):
         ProfileStartedError=undetectable.ProfileStartedError,
         ProfileLockedError=undetectable.ProfileLockedError,
         UndetectableTransportError=undetectable.UndetectableTransportError,
-        is_started=lambda pid: True,
+        is_started=lambda pid: True, lost_browser=lambda pid: False,
         stop_profile_verified=lambda pid: calls.append(pid) or True, release_lock=lambda pid: True)
 
     def start(pid, **kw):

@@ -317,8 +317,8 @@ def login_batch(conn, login_fn, concurrency: int = 1, now=None,
         return []
     held = []
     if slots:
-        for _ in candidates:
-            slot = slots.take(claim=not held)
+        for acc in candidates:
+            slot = slots.take(claim=not held, who=acc)
             if not slot:
                 break
             held.append(slot)

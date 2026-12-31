@@ -54,6 +54,7 @@ python -m vk.batch_login  # все аккаунты с profile_id из accounts.
 | `VK_FLOOD_RETRIES` | сколько раз повторять при flood | `1` |
 | `VK_RESULTS_FILE` | файл со статусами (JSONL) | `logs/results.jsonl` |
 | `UNDETECTABLE_BASE_URL` | адрес Local API | `http://127.0.0.1:25325` |
+| `UNDETECTABLE_OPEN_DIR` | где записаны открытые системой окна: по ним закрываются окна, которые остались после падения антика | `data/antik-open` |
 | `UNDETECTABLE_TIMEOUT` | таймаут обращения к Undetectable (старт профиля бывает долгим) | `90` |
 | `VK_SOURCE` | источник аккаунтов: `json`, `sheet` или `db` | `json` |
 | `VK_RECREATE_INTERVAL` | частота пересоздания профилей воркером (с) | `120` |

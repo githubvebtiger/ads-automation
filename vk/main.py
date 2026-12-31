@@ -166,6 +166,11 @@ def login_account(account: dict, verbose: bool = False, profile_id: str | None =
     if close_after and undetectable.is_started(profile_id):
         log("→ Профиль был запущен — останавливаю перед входом (свежий старт).")
         undetectable.stop_profile_verified(profile_id)
+    elif close_after and undetectable.lost_browser(profile_id):
+        undetectable.close_browser(profile_id)      # антик падал и окна не помнит
+        if undetectable.lost_browser(profile_id):
+            raise undetectable.UndetectableError(
+                "прежнее окно профиля не закрылось — закройте его на сервере")
     if close_after:
         # Замок (Locked) — профиль открыт на другом компьютере или ещё пишется в облако.
         # Ждём, но сами не снимаем: у того, кто в нём работает, сессия не сохранилась бы
@@ -204,6 +209,8 @@ def login_account(account: dict, verbose: bool = False, profile_id: str | None =
         if close_after and not (no_answer and exc.not_sent):
             _close_late(profile_id, LATE_START_SEC if no_answer else 0)
         raise
+    if close_after:                         # иначе окно оставляют человеку
+        undetectable.remember_browser(profile_id, start_data, account.get("name") or "")
     endpoint = undetectable.cdp_endpoint(start_data)
     t_start = time.perf_counter() - t0
     log(f"→ Браузер поднят за {t_start:.1f}s, подключаюсь по CDP: {endpoint}")

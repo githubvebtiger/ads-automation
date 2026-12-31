@@ -9,12 +9,16 @@
 Формат ответа: {"code": ..., "status": "...", "data": ...}
 """
 
+import json
 import logging
 import os
 import re
 import time
+from pathlib import Path
 
 import requests
+
+from core.paths import ROOT
 
 log = logging.getLogger("vkbot.undetectable")
 
@@ -375,6 +379,74 @@ def _settled(profile_id: str, wait: float) -> bool:
         time.sleep(1)
 
 
+# --- окна, которые открыли мы -----------------------------------------------------------
+# Антик, бывает, падает посреди работы: окна браузера остаются, а он после запуска их своими
+# не считает — ни в /list не покажет, ни по /profile/stop не закроет. Поэтому адрес
+# управления каждого открытого нами окна храним в файле: так его узнаёт и закрывает
+# любой процесс, и без антика.
+
+def _open_dir() -> Path:
+    explicit = os.environ.get("UNDETECTABLE_OPEN_DIR")
+    if explicit:
+        return Path(explicit)
+    return Path(os.environ.get("VK_DB_PATH") or ROOT / "data" / "ads.db").parent / "antik-open"
+
+
+def _open_file(profile_id) -> Path:
+    return _open_dir() / (re.sub(r"[^\w-]", "_", str(profile_id)) + ".json")
+
+
+def remember_browser(profile_id: str, start_data: dict, name: str = "") -> None:
+    """Запомнить окно, которое только что открыли. Не бросает: это подстраховка."""
+    ws = str((start_data or {}).get("websocket_link") or "")
+    m = re.search(r":(\d+)/", ws)
+    port = (start_data or {}).get("debug_port") or (m and m.group(1))
+    if not port or not _ws_path(ws):
+        return
+    try:
+        path = _open_file(profile_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"id": str(profile_id), "name": str(name or ""),
+                                    "port": int(port), "ws": _ws_path(ws),
+                                    "at": time.time()}, ensure_ascii=False), encoding="utf-8")
+    except (OSError, ValueError) as exc:
+        log.warning("окно профиля %s не записано: %s", profile_id, type(exc).__name__)
+
+
+def _remembered(profile_id) -> dict:
+    try:
+        data = json.loads(_open_file(profile_id).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) and data.get("port") and data.get("ws") else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def lost_browser(profile_id: str) -> bool:
+    """Наше окно этого профиля ещё живо (спрашивают, когда антик его запущенным не
+    считает: открыли бы второе окно того же профиля)."""
+    entry = _remembered(profile_id)
+    return bool(entry) and _same_browser(entry["port"], entry["ws"]) is not False
+
+
+def open_browsers() -> list[dict]:
+    """Открытые нами окна, которые ещё живы: {id, name, port, ws, at}. Закрытые забываем."""
+    out = []
+    try:
+        files = sorted(_open_dir().glob("*.json"))
+    except OSError:
+        return out
+    for path in files:
+        entry = _remembered(path.stem)
+        if entry and _same_browser(entry["port"], entry["ws"]) is not False:
+            out.append(entry)
+        elif entry and _remembered(path.stem) == entry:     # за это время не открыли заново
+            try:
+                path.unlink()
+            except OSError:
+                pass
+    return out
+
+
 def close_browser(profile_id: str, wait: float | None = None) -> bool:
     """Закрывает браузер профиля, как человек крестиком (CDP Browser.close). Так
     Chromium пишет в профиль нормальный выход, и при следующем открытии нет окна
@@ -382,12 +454,19 @@ def close_browser(profile_id: str, wait: float | None = None) -> bool:
     тот убивает процесс). True — команда дошла и браузер ушёл с порта; дальше ждём,
     пока антик заметит выход процесса (порт закрывается раньше, чем процесс допишет
     профиль). Закрываем, только если на порту именно браузер этого профиля: адрес
-    управления совпал с тем, что антик даёт в /list. Не бросает."""
+    управления совпал с тем, что антик даёт в /list, а если антик упал или окна уже не
+    помнит — с тем, что записали при запуске (remember_browser). Не бросает."""
     try:
-        info = get_profile(profile_id)
+        try:
+            info = get_profile(profile_id)
+        except UndetectableTransportError:
+            info = {}
         port, want = info.get("debug_port"), _ws_path(info.get("websocket_link"))
-        if str(info.get("status")).lower() != "started" or not port or not want \
-                or _same_browser(port, want) is not True:
+        ours = str(info.get("status")).lower() != "started" or not port or not want
+        if ours:
+            entry = _remembered(profile_id)
+            port, want = entry.get("port"), entry.get("ws")
+        if not port or not want or _same_browser(port, want) is not True:
             return False                    # не запущен, не знаем адреса или на порту чужой
         from websockets.sync.client import connect
         kw = {"open_timeout": 3, "close_timeout": 1, "max_size": None}
@@ -407,7 +486,10 @@ def close_browser(profile_id: str, wait: float | None = None) -> bool:
                 log.warning("профиль %s не закрылся штатно вовремя — закроет антик", profile_id)
                 return False
             time.sleep(0.25)
-        _settled(profile_id, SETTLE_WAIT)   # процесс дописывает профиль и выходит
+        if ours:
+            log.warning("профиль %s: антик потерял его окно — закрыто напрямую", profile_id)
+        else:
+            _settled(profile_id, SETTLE_WAIT)   # процесс дописывает профиль и выходит
         return True
     except Exception as exc:                # в том числе не установлен websockets
         log.warning("профиль %s не закрылся штатно: %s", profile_id, type(exc).__name__)

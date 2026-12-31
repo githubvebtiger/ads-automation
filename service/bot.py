@@ -121,6 +121,7 @@ RECREATE_INTERVAL = int(os.environ.get("VK_RECREATE_INTERVAL", "120"))   # пе�
 # в login_schedule (меняются из панели без рестарта), здесь только частота опроса.
 LOGIN_TICK = int(os.environ.get("VK_LOGIN_TICK", "10"))
 RETRY_INTERVAL = int(os.environ.get("VK_RETRY_INTERVAL", "600"))         # авто-ретрай failed/flood
+LEFTOVER_AGE = 1200      # окно не из нашей базы метёлка закрывает не раньше (сек)
 SWEEP_INTERVAL = int(os.environ.get("VK_SWEEP_INTERVAL", "600"))         # метёлка зависших профилей (0=выкл)
 NOTIFY_INTERVAL = int(os.environ.get("VK_NOTIFY_INTERVAL", "20"))        # разгребание очереди уведомлений
 ORPHAN_INTERVAL = int(os.environ.get("VK_ORPHAN_INTERVAL", "21600"))     # сверка осколков (профиль удалён в антике), 6ч (0=выкл)
@@ -1958,7 +1959,7 @@ async def _job_login(context):
         _login_last_start = t0      # упавший вход тоже вход: темп держим
         return
     if _login_slots.waiting and not was_waiting:
-        log.info("вход ждёт: открыто максимум профилей (правки, проверка или Telegram)")
+        log.info("вход ждёт: открыто максимум профилей")
     if results:                     # пустая очередь не сдвигает темп
         # темп — на каждый вход: после волны из двух пауза двойная, входов в час не больше
         _login_last_start = t0 + (len(results) - 1) * sched["interval_sec"]
@@ -2082,7 +2083,12 @@ def _sweep_started_profiles() -> list[str]:
         log.info("метёлка: пропускаю занятые вручную: %s", ", ".join(sorted(busy & managed)))
     managed -= busy
     stopped = []
-    for p in undetectable.started_profiles():
+    try:
+        started = undetectable.started_profiles()
+    except undetectable.UndetectableError as exc:       # лежит — потерянные окна всё равно закроем
+        log.warning("метёлка: антик не ответил (%s)", type(exc).__name__)
+        started = []
+    for p in started:
         if undetectable.norm_name(p.get("name")) in managed:
             try:
                 undetectable.stop_profile(str(p.get("id")))
@@ -2093,6 +2099,19 @@ def _sweep_started_profiles() -> list[str]:
                 stopped.append(str(p.get("name")))
             except Exception:
                 log.warning("метёлка: не смог остановить %s", p.get("name"))
+    # Наши окна, которые антик потерял, когда падал, и окна Telegram: в списке выше их нет.
+    # Не из нашей базы — только старые: скрипт входа в Telegram мог пережить перезапуск сайта
+    for b in profile_slots.leftovers():
+        name = undetectable.norm_name(b.get("name"))
+        if name in busy or (name not in managed
+                            and time.time() - float(b.get("at") or 0) < LEFTOVER_AGE):
+            continue
+        if undetectable.close_browser(b["id"]):
+            stopped.append(str(b.get("name") or b["id"]))
+            try:
+                undetectable.release_lock(b["id"])
+            except Exception:               # антик лежит — замок снимет он сам или человек
+                pass
     return stopped
 
 
@@ -2458,7 +2477,9 @@ def main() -> None:
         app.job_queue.run_repeating(_job_retry, interval=RETRY_INTERVAL, first=RETRY_INTERVAL)
         app.job_queue.run_repeating(_job_notify, interval=NOTIFY_INTERVAL, first=15)
         if SWEEP_INTERVAL > 0:
-            app.job_queue.run_repeating(_job_sweep, interval=SWEEP_INTERVAL, first=SWEEP_INTERVAL)
+            # первый раз — вскоре: окна, оставшиеся от прежнего запуска, занимают места входов
+            app.job_queue.run_repeating(_job_sweep, interval=SWEEP_INTERVAL,
+                                        first=min(60, SWEEP_INTERVAL))
         if ORPHAN_INTERVAL > 0:
             app.job_queue.run_repeating(_job_orphan, interval=ORPHAN_INTERVAL, first=120)
         if DUP_INTERVAL > 0:

@@ -617,7 +617,7 @@ class Runner:
             left = self._last_start + START_GAP - time.monotonic() \
                 if self._active and self._last_start is not None else 0
             if left <= 0:                    # ту же строку или строку с тем же прокси
-                place = self._slots[slot].take()
+                place = self._slots[slot].take(who=row["name"])
                 if not place:
                     left = SLOT_POLL
             if place:
@@ -632,6 +632,7 @@ class Runner:
                 if not started:
                     place.release()
                     return bool(row)         # успели отменить
+                place.mark(acc or row["name"])
                 self._active[slot] = {"name": row["name"],
                                       "proxy": proxy_key((acc or {}).get("proxy"))}
                 self._last_start = time.monotonic()

@@ -271,7 +271,7 @@ def _open_profile(undetectable, name: str, cfg: dict) -> tuple[str, bool, dict]:
                                            "proxy": antik_proxy(cfg)})
     else:
         pid = str(found.get("id"))
-        if str(found.get("status") or "").lower() == "started":
+        if str(found.get("status") or "").lower() == "started" or undetectable.lost_browser(pid):
             raise _busy()
     try:
         start = undetectable.start_profile(pid, start_pages="", reuse_started=False)
@@ -289,6 +289,7 @@ def _open_profile(undetectable, name: str, cfg: dict) -> tuple[str, bool, dict]:
             if undetectable.is_started(pid):
                 _close_profile(undetectable, pid)
         raise
+    undetectable.remember_browser(pid, start, name)
     return pid, created, start
 
 

@@ -473,6 +473,9 @@ def test_site_accepts_the_antik_job(env):
 
 class _Antik:
     """Подставной антик: помнит, что с профилем делали."""
+    remember_browser = staticmethod(lambda *a: None)
+    lost_browser = staticmethod(lambda pid: False)
+
     ProfileStartedError = type("ProfileStartedError", (Exception,), {})
     ProfileLockedError = type("ProfileLockedError", (Exception,), {})
     norm_name = staticmethod(lambda s: " ".join(s.split()).lower())
