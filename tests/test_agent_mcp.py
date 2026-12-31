@@ -100,7 +100,7 @@ def test_handshake_and_tool_list(client):
                        headers={"Authorization": f"Bearer {key}"})
     assert note.status_code == 202
     names = {t["name"] for t in _rpc(client, key, "tools/list").json()["result"]["tools"]}
-    assert names == {"vk_profile_edit", "vk_profile_edit_status", "employees", "create_request", "waiting_requests", "problems", "account_info", "account_data", "fulfill_requests",
+    assert names == {"vk_profile_edit", "vk_profile_edit_retry", "vk_profile_edit_status", "employees", "create_request", "waiting_requests", "problems", "account_info", "account_data", "fulfill_requests",
                      "replace_credentials", "set_proxy", "set_vk_id", "take_antik_names", "retry_login", "restart_request",
                      "folders", "folder_profiles", "move_to_folder",
                      "vk_check_results", "find_accounts", "recent_events", "summary",
@@ -714,6 +714,93 @@ def test_namesakes_in_a_batch_share_one_photo(client, monkeypatch, tmp_path):
     assert sorted(r["queued"]) == sorted(names) and not r["notes"]
     assert {w["photo"] for w in r["what"].values()} == {"Нокс (Альва) — 1. Илья.jpg"}
     assert sorted(r["same_photo"]["Нокс (Альва) — 1. Илья.jpg"]) == sorted(names)
+
+
+def test_agent_repeats_a_vk_edit_that_did_not_finish(client, monkeypatch, tmp_path):
+    from vk import vk_edit
+    from test_vk_edit import JPG, _photos
+    monkeypatch.setattr(vk_edit.runner, "wake", lambda: None)
+    root = _photos(tmp_path)
+    ilya, names = "1.1.2 Илья Васильев", ["5.1.%d Ия Ким" % i for i in range(1, 8)]
+    part, whole, broke, busy, out, never, moved = names
+    with db.connect() as c:
+        db.set_setting(c, vk_edit.PHOTOS_SETTING, str(root))
+        for n in (ilya, *names):
+            db.upsert_account(c, {"name": n, "vk_login": "l" + n[:5], "vk_password": "p"})
+            db.set_vk_id(c, n, "123456789")
+            db.set_folder(c, n, "[Нокс] Альва 1")
+            db.set_status(c, n, "logged_in")
+    key = _key(client)
+    fields = {"fio": "Ия Ким", "sex": "ж", "bday": "05.06.1993", "city": "Омск"}
+
+    def finish(n, status, result):
+        with db.connect() as c:
+            e = db.vk_edit_latest(c)[n]
+            db.vk_edit_finish(c, e["id"], status, result, now="2026-12-30T10:00:00+00:00")
+        return e
+    _tool(client, key, "vk_profile_edit", {"items": [
+        {"name": ilya, "fio": "auto", "bday": "auto", "photo": "auto"},
+        *({"name": n, **fields} for n in names if n != never)]})
+    # фото и дата не вышли: их и повторяем, имя (на проверке) и закрытие — нет
+    old = finish(ilya, "partial", {"stage": "steps", "done": ["private"], "pending": ["name"],
+                                   "failed": {"bday": "x", "photo": "y"}, "message": "VK не дал сохранить"})
+    finish(part, "partial", {"stage": "steps", "done": ["name", "sex", "bday", "private"], "pending": [],
+                             "failed": {"city": "z"}, "message": "город: z"})
+    finish(whole, "ok", {"stage": "steps", "done": ["name", "sex", "bday", "city", "private"]})
+    finish(broke, "failed", {"stage": "steps", "message": "оборвалась"})
+    finish(out, "skipped", {"stage": "preflight", "done": [], "message": "разлогинен"})
+    finish(moved, "ok", {"stage": "steps", "done": ["name", "sex", "bday", "city", "private"]})
+    with db.connect() as c:
+        db.set_status(c, out, "wrong_password")
+        c.execute("INSERT INTO replacements(name, requested_at, finished_at, result) VALUES(?,?,?,?)",
+                  (moved, "2026-12-30T11:00:00+00:00", "2026-12-30T12:00:00+00:00", "logged_in"))
+    r = _tool(client, key, "vk_profile_edit_retry", {"names": [ilya, *names, "нет такого"]})
+    assert sorted(r["queued"]) == sorted([ilya, part, broke, moved])
+    assert r["what"][part] == {"city": "Омск"}
+    assert sorted(r["what"][ilya]) == ["bday", "photo"]
+    assert r["what"][broke]["fio"] == "Ия Ким" and r["what"][broke]["private"]
+    assert r["what"][moved]["city"] == "Омск" and r["what"][moved]["fio"] == "Ия Ким"   # страница другая
+    assert sorted(r["already_done_not_repeated"][ilya]) == ["name", "private"]
+    assert r["failed_before_because"][part] == "город: z"
+    assert "сделана" in r["refused"][whole] and "уже в очереди" in r["refused"][busy]
+    assert "не вошёл" in r["refused"][out] and "прошлой правки нет" in r["refused"][never]
+    assert r["refused"]["нет такого"] == "нет в панели"
+    with db.connect() as c:
+        row = db.vk_edit_latest(c)[ilya]
+        assert any("повторил" in (e.get("detail") or "") for e in db.account_log(c, ilya))
+    p = row["params"]
+    assert row["batch"] != old["batch"] and vk_edit.steps_of(p) == ["bday", "photo"]
+    assert p["bday"] == old["params"]["bday"] and p["bday_keep_year"]      # та же дата, не новая
+    assert (vk_edit.files_root() / row["batch"] / p["photo"]).read_bytes() == JPG
+    # уже сделанное — только по просьбе
+    r = _tool(client, key, "vk_profile_edit_retry", {"names": [whole], "all_fields": True})
+    assert r["queued"] == [whole] and len(r["what"][whole]) == 5
+
+
+def test_repeated_vk_edit_never_doubles_or_swaps_the_photo(client, monkeypatch, tmp_path):
+    from vk import vk_edit
+    from test_vk_edit import _photos
+    monkeypatch.setattr(vk_edit.runner, "wake", lambda: None)
+    root = _photos(tmp_path)
+    cut, swapped, both = "1.1.2 Илья Васильев", "1.1.3 Илья Котов", "1.1.4 Илья Жуков"
+    with db.connect() as c:
+        db.set_setting(c, vk_edit.PHOTOS_SETTING, str(root))
+        for n in (cut, swapped, both):
+            db.upsert_account(c, {"name": n, "vk_login": "l" + n[:5], "vk_password": "p"})
+            db.set_vk_id(c, n, "123456789")
+            db.set_folder(c, n, "[Нокс] Альва 1")
+            db.set_status(c, n, "logged_in")
+        base = {"photo": "001.jpg", "photo_label": "Нокс (Альва) — 1. Илья.jpg"}
+        for n, params, res in (
+                (cut, {**base, "city": "Омск"}, {"stage": "steps", "message": "не ответил вовремя"}),
+                (swapped, {**base, "photo_label": "своё.jpg"}, {"stage": "preflight", "message": "занят"}),
+                (both, {**base, "photo_label": "своё.jpg", "city": "Омск"},
+                 {"stage": "preflight", "message": "занят"})):
+            db.vk_edit_finish(c, db.vk_edit_add(c, "b", [(n, params)])[0], "failed", res)
+    r = _tool(client, _key(client), "vk_profile_edit_retry", {"names": [cut, swapped, both]})
+    assert r["what"] == {cut: {"city": "Омск"}, both: {"city": "Омск"}}
+    assert "могло уже встать" in r["notes"][cut][0] and "прежнего фото" in r["notes"][both][0]
+    assert "прежнего фото" in r["refused"][swapped]
 
 
 def test_agent_replaces_its_own_queued_vk_edit(client, monkeypatch):
