@@ -60,3 +60,9 @@ def _tg_locks_in_tmp(monkeypatch, tmp_path):
     """Замки Telegram-аккаунтов (tg_lock) — в папку теста, а не в общую системную:
     иначе параллельный прогон или живой сайт на этой машине мешали бы тестам."""
     monkeypatch.setenv("VK_TG_LOCK_DIR", str(tmp_path / "tg-locks"))
+
+
+@pytest.fixture(autouse=True)
+def _profile_slots_in_tmp(monkeypatch, tmp_path):
+    """Общий счёт открытых профилей (profile_slots) — у каждого теста свой."""
+    monkeypatch.setenv("VK_SLOTS_DIR", str(tmp_path / "antik-slots"))

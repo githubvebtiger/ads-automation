@@ -746,7 +746,7 @@ def test_job_login_respects_window_and_pace(monkeypatch, tmp_path):
     queue = {"items": [{"name": "a", "result": "logged_in", "seconds": 1.0}]}
     calls = []
 
-    def fake_batch(conn, login_fn, concurrency):
+    def fake_batch(conn, login_fn, concurrency, slots=None):
         calls.append(clock["mono"])
         return list(queue["items"])
     monkeypatch.setattr(worker, "login_batch", fake_batch)

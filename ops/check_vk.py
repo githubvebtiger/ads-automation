@@ -40,6 +40,7 @@ sys.path.insert(0, str(ROOT))
 
 from core import db             # noqa: E402
 from profiles import manual_hold    # noqa: E402
+from profiles import profile_slots  # noqa: E402
 from core import redact         # noqa: E402
 from core import undetectable   # noqa: E402
 from vk import vk_check       # noqa: E402
@@ -407,6 +408,26 @@ def _stop_asked() -> bool:
     return True
 
 
+def _place(stop: threading.Event | None = None):
+    """Ждёт место в общем счёте открытых профилей (profile_slots); входы и правки идут
+    раньше проверки. None — ждать больше незачем: останавливают."""
+    slots, said = profile_slots.Slots(profile_slots.CHECK), False
+    while not (stop and stop.is_set()):
+        place = slots.take(claim=False)
+        if place:
+            return place
+        with _LOCK:
+            if not (stop and stop.is_set()) and _stop_asked():
+                if stop:
+                    stop.set()
+                return None
+        if not said:
+            said = True
+            print("  жду: открыто максимум профилей (входы или правки)…", flush=True)
+        time.sleep(1)
+    return None
+
+
 def _record(i: int, total: int, p: dict, verdict: str, detail: str, res: dict, out: Path) -> None:
     name, folder = p.get("name") or "", undetectable._folder_of(p)
     with _LOCK:
@@ -469,7 +490,13 @@ def run(todo, res: dict, out: Path = OUT, check_one=check, sleep=time.sleep,
     for i, p in enumerate(todo, 1):
         if _disk_low() or _stop_asked():
             break
-        verdict, detail, why, antik = _one(p, check_one)
+        place = _place()
+        if not place:
+            break
+        try:
+            verdict, detail, why, antik = _one(p, check_one)
+        finally:
+            place.release()
         fails = fails + 1 if antik else 0
         _record(i, len(todo), p, verdict, detail, res, out)
         if _antik_hangs(fails) or _same_error(streak, verdict, detail, undetectable._folder_of(p)):
@@ -491,17 +518,24 @@ def _run_parallel(todo, res, out, check_one, sleep, pause, n: int) -> None:
     state, streak = {"fails": 0}, {"n": 0}
 
     def worker():
-        while not stop.is_set():
+        while not stop.is_set() and not jobs.empty():
+            place = _place(stop)
+            if not place:
+                return
             try:
-                i, p = jobs.get_nowait()
-            except queue.Empty:
-                return
-            with _LOCK:
-                low = not stop.is_set() and (_disk_low() or _stop_asked())
-            if low:
-                stop.set()
-                return
-            verdict, detail, why, antik = _one(p, check_one)
+                with _LOCK:
+                    low = not stop.is_set() and (_disk_low() or _stop_asked())
+                if low:
+                    stop.set()
+                if stop.is_set():
+                    return
+                try:
+                    i, p = jobs.get_nowait()
+                except queue.Empty:
+                    return
+                verdict, detail, why, antik = _one(p, check_one)
+            finally:
+                place.release()
             _record(i, len(todo), p, verdict, detail, res, out)
             with _LOCK:
                 state["fails"] = state["fails"] + 1 if antik else 0
@@ -558,6 +592,7 @@ def main() -> None:
     ap.add_argument("--stop", action="store_true", help="остановить идущую проверку")
     ap.add_argument("--job", action="store_true", help=argparse.SUPPRESS)   # запуск с сайта
     a = ap.parse_args()
+    a.parallel = min(a.parallel, profile_slots.limit())     # больше общего предела не откроет
     if a.stop:
         if not vk_check.running():
             sys.exit("Проверка сейчас не идёт.")

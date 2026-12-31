@@ -34,6 +34,7 @@ from datetime import date
 from pathlib import Path
 
 from core import db, redact
+from profiles import profile_slots
 from tg import tg_code
 from tg.tg_lock import ProcessLock
 from core.paths import ROOT
@@ -53,6 +54,7 @@ POLL = 5.0
 # даём: рядом бот со своими входами, антик и сервер не вытянут.
 PARALLEL_SETTING = "vk_edit_parallel"
 PARALLEL_MAX = 2
+SLOT_POLL = 2.0                   # все места заняты (profile_slots) — спросим снова через
 START_GAP = 15.0                  # второй профиль открываем не одновременно с первым
 # скрипту — своё время на правки (меньше TIMEOUT): вышло — он сам закрывает профиль,
 # а не ждёт, пока сайт убьёт его вместе с открытым окном
@@ -503,6 +505,8 @@ class Runner:
         #                                      VK; пауза после неё (выбирается один раз)]
         self._active: dict[int, dict] = {}   # место → аккаунт, который сейчас правят
         self._last_start = None      # когда открывали последний профиль
+        # места в общем счёте открытых профилей — вместе с входами бота и проверкой
+        self._slots = [profile_slots.Slots(profile_slots.WORK) for _ in range(PARALLEL_MAX)]
 
     def start(self) -> None:
         if any(t.is_alive() for t in self._threads):
@@ -564,6 +568,7 @@ class Runner:
             if not worked:
                 self._wake.wait(POLL)
                 self._wake.clear()
+        self._slots[slot].drop()
 
     def _sleep(self, left: float) -> bool:
         """Ждать left секунд. False — сайт останавливают."""
@@ -596,6 +601,7 @@ class Runner:
         with self._lock, db.connect() as conn:
             row = self._pick(conn, slot)
         if not row:
+            self._slots[slot].drop()
             return False
         # пауза считается от последней настоящей правки — и когда очередь на миг
         # опустела, и когда следующую строку сняли, пока ждали
@@ -606,15 +612,26 @@ class Runner:
             left = rest[0] + rest[1] - time.monotonic()
             if left > 0:
                 return self._sleep(left)     # потом перечитаем очередь
+        place = None
         with self._lock:                     # выбор и начало — разом: место рядом не возьмёт
             left = self._last_start + START_GAP - time.monotonic() \
                 if self._active and self._last_start is not None else 0
             if left <= 0:                    # ту же строку или строку с тем же прокси
-                with db.connect() as conn:
-                    row = self._pick(conn, slot)
-                    if not row or not db.vk_edit_start(conn, row["id"]):
-                        return bool(row)     # успели отменить
-                    acc = db.get_account(conn, row["name"])
+                place = self._slots[slot].take()
+                if not place:
+                    left = SLOT_POLL
+            if place:
+                try:
+                    with db.connect() as conn:
+                        row = self._pick(conn, slot)
+                        started = bool(row) and db.vk_edit_start(conn, row["id"])
+                        acc = db.get_account(conn, row["name"]) if started else None
+                except BaseException:
+                    place.release()
+                    raise
+                if not started:
+                    place.release()
+                    return bool(row)         # успели отменить
                 self._active[slot] = {"name": row["name"],
                                       "proxy": proxy_key((acc or {}).get("proxy"))}
                 self._last_start = time.monotonic()
@@ -631,6 +648,7 @@ class Runner:
                 db.vk_edit_finish(conn, row["id"], _answer_status(data), data)
                 self._after(conn, row, data)
         finally:
+            place.release()
             with self._lock:
                 self._active.pop(slot, None)
         try:

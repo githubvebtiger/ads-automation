@@ -11,6 +11,7 @@
 """
 
 import json
+import logging
 import os
 import sys
 import time
@@ -30,10 +31,15 @@ from vk.vk_login import VkLoginResult, ensure_logged_in
 from core.paths import ROOT
 
 ACCOUNTS_FILE = ROOT / "accounts.json"
+_log = logging.getLogger("vkbot.login")     # logs\\bot.log: вывод print у службы пропадает
 
 # Таймаут подключения к браузеру профиля по CDP (сек). Зависший/битый профиль
 # не должен держать слот волны 3 минуты (дефолт Playwright = 180с) — отсекаем раньше.
 CDP_TIMEOUT_SEC = int(os.environ.get("VK_CDP_TIMEOUT_SEC", "60"))
+
+# Антик не ответил на запуск вовремя, но мог его выполнить: столько ждём окно, чтобы
+# закрыть. Иначе оно висело бы до метёлки рядом со следующими входами.
+LATE_START_SEC = 60
 
 # Закрывать профиль после входа (сессия хранится в профиле). Включено по умолчанию,
 # чтобы открытые браузеры не копились на сервере. Отключить: VK_CLOSE_AFTER_LOGIN=0.
@@ -104,6 +110,24 @@ def resolve_account_profile_id(account: dict) -> str | None:
     return None
 
 
+def _close_late(profile_id: str, wait: float) -> None:
+    """Запуск кончился ошибкой, а окно могло открыться — тогда закрываем: оно наше (перед
+    запуском профиль был закрыт). Не бросает."""
+    until = time.monotonic() + wait
+    while not undetectable.is_started(profile_id):
+        if time.monotonic() >= until:
+            return
+        time.sleep(3)
+    try:
+        if undetectable.stop_profile_verified(profile_id):
+            _log.warning("профиль %s открылся с опозданием — закрыт", profile_id)
+            undetectable.release_lock(profile_id)
+        else:
+            _log.warning("профиль %s открылся с опозданием и не закрылся", profile_id)
+    except Exception as exc:
+        _log.warning("профиль %s после сбоя запуска: %s", profile_id, type(exc).__name__)
+
+
 def login_account(account: dict, verbose: bool = False, profile_id: str | None = None,
                   close_after: bool | None = None) -> str:
     """Запускает профиль аккаунта и логинит его в VK. Возвращает VkLoginResult.*
@@ -171,7 +195,15 @@ def login_account(account: dict, verbose: bool = False, profile_id: str | None =
             log(f"→ Не удалось положить куки в профиль: {exc}")
     log("→ Запускаю профиль в Undetectable...")
     t0 = time.perf_counter()
-    start_data = undetectable.start_profile(profile_id)
+    try:
+        start_data = undetectable.start_profile(profile_id)
+    except undetectable.ProfileLockedError:
+        raise                               # открыт не у нас
+    except undetectable.UndetectableError as exc:
+        no_answer = isinstance(exc, undetectable.UndetectableTransportError)
+        if close_after and not (no_answer and exc.not_sent):
+            _close_late(profile_id, LATE_START_SEC if no_answer else 0)
+        raise
     endpoint = undetectable.cdp_endpoint(start_data)
     t_start = time.perf_counter() - t0
     log(f"→ Браузер поднят за {t_start:.1f}s, подключаюсь по CDP: {endpoint}")
@@ -210,11 +242,11 @@ def login_account(account: dict, verbose: bool = False, profile_id: str | None =
                 if undetectable.stop_profile_verified(profile_id):
                     log("→ Профиль закрыт (сессия сохранена в профиле).")
                 else:
-                    # печатаем всегда (не только verbose) — это риск утечки браузера
-                    print(f"⚠️  Профиль {profile_id} не остановился — возможна утечка "
-                          f"браузера (проверьте Undetectable).")
+                    # пишем всегда (не только verbose) — это риск утечки браузера
+                    _log.warning("профиль %s не остановился — окно могло остаться открытым",
+                                 profile_id)
             except Exception as exc:
-                print(f"⚠️  Ошибка при остановке профиля {profile_id}: {exc}")
+                _log.warning("профиль %s: сбой остановки: %s", profile_id, type(exc).__name__)
             # Замок после остановки: ждём, пока антик допишет профиль в облако и снимет
             # его сам, зависший снимаем — иначе профиль никто не откроет. best-effort.
             try:

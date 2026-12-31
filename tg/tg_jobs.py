@@ -40,6 +40,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from core import db
+from profiles import profile_slots
 from tg import tg_code, tg_config, tg_settings, tg_store
 from tg.tg_lock import ProcessLock      # замок исполнителя: один на базу
 from core.paths import ROOT
@@ -53,6 +54,7 @@ LOCK_WAIT = float(os.environ.get("VK_TG_JOB_LOCK_WAIT", "180"))
 CODE_REQUEST_BASE = 165.0
 # Как часто простаивающий исполнитель заглядывает в очередь, если его не разбудили.
 POLL = 5.0
+SLOT_POLL = 2.0                  # открыто максимум профилей — спросим снова через
 
 
 @dataclass(frozen=True)
@@ -511,15 +513,22 @@ class Runner:
         ctx: dict = {}                   # что задача помнит от аккаунта к аккаунту
         for n, item in enumerate(items):
             halt = self._halt(job["id"])
+            place = None
+            if not halt and job["kind"] == "antik":      # откроет профиль — нужно место
+                halt, place = self._place(job["id"])
             if halt:
                 return halt, ""
-            with db.connect() as conn:
-                db.tg_job_item_start(conn, item["id"])
             try:
-                status, result, touched = self._run_item(job, kind, item, ctx)
-            except Exception as exc:             # итог аккаунта обязан быть записан
-                status, touched = "failed", True
-                result = {"state": "error", "message": f"{type(exc).__name__}: {exc}"}
+                with db.connect() as conn:
+                    db.tg_job_item_start(conn, item["id"])
+                try:
+                    status, result, touched = self._run_item(job, kind, item, ctx)
+                except Exception as exc:         # итог аккаунта обязан быть записан
+                    status, touched = "failed", True
+                    result = {"state": "error", "message": f"{type(exc).__name__}: {exc}"}
+            finally:
+                if place:
+                    place.release()
             if job["kind"] == "antik" and status != "ok" and not touched:
                 result = {**result, "stage": "preflight"}     # до Telegram не дошли
             with db.connect() as conn:
@@ -552,6 +561,22 @@ class Runner:
             return "interrupted"
         with db.connect() as conn:
             return "cancelled" if db.tg_job_cancel_requested(conn, job_id) else ""
+
+    def _place(self, job_id: int) -> tuple[str, ProcessLock | None]:
+        """Ждёт место в общем счёте открытых профилей (profile_slots): (причина
+        остановки, место)."""
+        slots = profile_slots.Slots(profile_slots.WORK)
+        try:
+            while True:
+                place = slots.take()
+                if place:
+                    return "", place
+                self._stop.wait(SLOT_POLL)
+                halt = self._halt(job_id)
+                if halt:
+                    return halt, None
+        finally:
+            slots.drop()
 
     def _rest(self, job_id: int, kind: Kind) -> str:
         """Пауза перед следующим аккаунтом. Вернёт причину остановки, если за это

@@ -298,7 +298,7 @@ def _wave(queue: list[dict], n: int) -> list[dict]:
 
 
 def login_batch(conn, login_fn, concurrency: int = 1, now=None,
-                clock=time.perf_counter, proxy_alive=None) -> list[dict]:
+                clock=time.perf_counter, proxy_alive=None, slots=None) -> list[dict]:
     """Логинит до `concurrency` профилей из очереди ОДНОЙ волной (параллельно).
 
     Профили независимы (свой аккаунт + прокси + отпечаток), поэтому общего лимита
@@ -306,11 +306,25 @@ def login_batch(conn, login_fn, concurrency: int = 1, now=None,
     login_fn(account) -> строка результата (VkLoginResult.*). Статусы пишет в БД
     (в этом потоке; сами входы — в пуле потоков). Каждый элемент результата —
     {name, result, notify, seconds} (seconds — время входа этого аккаунта).
+    slots (profile_slots.Slots) — общий на сервер счёт открытых профилей: входит столько,
+    сколько досталось мест; ни одного — никто, ждём следующего раза (slots.waiting).
     """
     n = max(1, concurrency)
     candidates = _wave(db.accounts_needing_login(conn), n)
     if not candidates:
+        if slots:
+            slots.drop()
         return []
+    held = []
+    if slots:
+        for _ in candidates:
+            slot = slots.take(claim=not held)
+            if not slot:
+                break
+            held.append(slot)
+        candidates = candidates[:len(held)]
+        if not candidates:
+            return []
 
     def _one(acc):
         t0 = clock()
@@ -321,8 +335,12 @@ def login_batch(conn, login_fn, concurrency: int = 1, now=None,
         result = _classify_proxy(acc, result, proxy_alive)   # мёртвый прокси → bad_proxy
         return acc, result, clock() - t0
 
-    with ThreadPoolExecutor(max_workers=n) as ex:
-        pairs = list(ex.map(_one, candidates))
+    try:
+        with ThreadPoolExecutor(max_workers=n) as ex:
+            pairs = list(ex.map(_one, candidates))
+    finally:
+        for slot in held:
+            slot.release()
 
     results = []
     for acc, result, seconds in pairs:

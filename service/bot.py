@@ -111,6 +111,7 @@ from profiles import antik_names
 from core import db
 from vk import login_schedule
 from profiles import manual_hold
+from profiles import profile_slots
 from panel import webauth
 from service import worker
 
@@ -1912,6 +1913,7 @@ async def _job_recreate(context):
 # на прошлом тике — чтобы писать в лог только смену, а не каждые 10 секунд.
 _login_last_start: float | None = None
 _login_window_was_open: bool | None = None
+_login_slots = profile_slots.Slots(profile_slots.LOGIN)     # общий счёт открытых профилей
 
 
 async def _job_login(context):
@@ -1938,12 +1940,15 @@ async def _job_login(context):
     _login_window_was_open = is_open
     ok, _why = login_schedule.gate(sched, now, _login_last_start, time.monotonic())
     if not ok:
+        _login_slots.drop()
         return
+    was_waiting = _login_slots.waiting
 
     def run():
         with db.connect() as conn:
             return worker.login_batch(conn, login_fn=main.login_account,
-                                      concurrency=login_schedule.parallel(conn))
+                                      concurrency=login_schedule.parallel(conn),
+                                      slots=_login_slots)
     t0 = time.monotonic()
     try:
         async with _worker_lock:
@@ -1952,6 +1957,8 @@ async def _job_login(context):
         log.exception("job login error")
         _login_last_start = t0      # упавший вход тоже вход: темп держим
         return
+    if _login_slots.waiting and not was_waiting:
+        log.info("вход ждёт: открыто максимум профилей (правки, проверка или Telegram)")
     if results:                     # пустая очередь не сдвигает темп
         # темп — на каждый вход: после волны из двух пауза двойная, входов в час не больше
         _login_last_start = t0 + (len(results) - 1) * sched["interval_sec"]

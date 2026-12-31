@@ -38,7 +38,7 @@ from starlette.concurrency import run_in_threadpool
 from profiles import antik_names
 from service import bot, worker
 from core import db
-from profiles import folder_check
+from profiles import folder_check, profile_slots
 from core import redact, undetectable
 from vk import vk_check, vk_edit
 from core.paths import ROOT
@@ -1266,7 +1266,7 @@ def t_vk_check_start(agent, args):
     # названных поимённо проверяем заново, папку — без проверенных за сутки
     hours = _num(args, "skip_checked_hours", 0 if names else 24, 0, 24 * 30)
     limit = int(_num(args, "limit", 0, 0, CHECK_MAX))
-    parallel = int(_num(args, "parallel", 2, 1, CHECK_PARALLEL))
+    parallel = min(int(_num(args, "parallel", 2, 1, CHECK_PARALLEL)), profile_slots.limit())
     show = args.get("only_show") is True
     if not show:
         if vk_check.running():
@@ -1687,7 +1687,8 @@ TOOLS = {
                            "only_show": {"type": "boolean", "description": "не запускать, только показать"},
                            "limit": {"type": "integer", "description": "проверить не больше стольких"},
                            "parallel": {"type": "integer", "maximum": CHECK_PARALLEL,
-                                        "description": "профилей одновременно (по умолчанию 2)"},
+                                        "description": "профилей одновременно (по умолчанию 2); "
+                                                       "не больше общего предела сервера"},
                            "skip_checked_hours": {
                                "type": "number",
                                "description": "пропустить проверенных за столько часов (по умолчанию 24, "

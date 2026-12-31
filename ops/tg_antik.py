@@ -46,6 +46,7 @@ QR_TRIES = 3                # QR живёт ~30 с: просрочился — �
 # (tg_jobs.KINDS["antik"]), и профиль останется открытым. До неё — подключение к
 # Telegram и запуск профиля, после — его остановка; на всё вместе задача даёт больше.
 BROWSER_BUDGET = 360.0
+LATE_START = 60.0           # антик не ответил на запуск — столько ждём окно, чтобы закрыть
 
 # Кто вошёл в Telegram Web этого профиля (tweb хранит это в localStorage).
 _WEB_USER = """() => { for (const k of ["account1", "user_auth"]) { try {
@@ -279,6 +280,15 @@ def _open_profile(undetectable, name: str, cfg: dict) -> tuple[str, bool, dict]:
     except undetectable.ProfileLockedError:
         raise ScriptError("профиль в антике заблокирован — он открыт где-то ещё",
                           "busy", stage="preflight") from None
+    except undetectable.UndetectableTransportError as exc:
+        # ответа нет, а окно могло открыться: оно наше — закрываем, иначе осталось бы висеть
+        if not exc.not_sent:
+            until = time.monotonic() + LATE_START
+            while not undetectable.is_started(pid) and time.monotonic() < until:
+                time.sleep(3)
+            if undetectable.is_started(pid):
+                _close_profile(undetectable, pid)
+        raise
     return pid, created, start
 
 
