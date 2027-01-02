@@ -1,4 +1,2 @@
-ssh-keygen -t ed25519 -C ads -f $env:USERPROFILE\.ssh\ads_server
-Get-Content $env:USERPROFILE\.ssh\ads_server.pub | Set-Clipboard
-ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKDlH2Zc72F3wRhqgWfQry43pzrGyLG7mKpYEaXeICoE ads
-ssh -i $env:USERPROFILE\.ssh\ads_server -o IdentitiesOnly=yes Administrator@185.237.206.129
+ssh-keygen -lf "C:\ProgramData\ssh\administrators_authorized_keys"
+findstr /i "AuthorizedKeysFile Match" "C:\ProgramData\ssh\sshd_config"
