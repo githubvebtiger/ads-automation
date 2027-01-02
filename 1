@@ -1,2 +1,1 @@
-powershell -Command "(Get-Acl 'C:\ProgramData\ssh\administrators_authorized_keys').AccessToString"
-icacls "C:\ProgramData\ssh\administrators_authorized_keys" /inheritance:r /grant "Administrators:F" /grant "SYSTEM:F"
+icacls "C:\ProgramData\ssh\administrators_authorized_keys" /inheritance:r /remove "NT AUTHORITY\Authenticated Users" /grant "Administrators:F" /grant "SYSTEM:F"
