@@ -1,2 +1,10 @@
-ssh-keygen -lf "C:\ProgramData\ssh\administrators_authorized_keys"
-findstr /i "AuthorizedKeysFile Match" "C:\ProgramData\ssh\sshd_config"
+processed file: C:\ProgramData\ssh\administrators_authorized_keys
+Successfully processed 1 files; Failed processing 0 files
+PS C:\ads-automation> ssh-keygen -lf "C:\ProgramData\ssh\administrators_authorized_keys"
+256 SHA256:bauW2qvBf0+tMlwfdwcCwdb6m/0fbKmCxHHmV+d3Byg ads (ED25519)
+PS C:\ads-automation> findstr /i "AuthorizedKeysFile Match" "C:\ProgramData\ssh\sshd_config"
+AuthorizedKeysFile      .ssh/authorized_keys
+#Match User anoncvs
+Match Group administrators
+       AuthorizedKeysFile __PROGRAMDATA__/ssh/administrators_authorized_keys
+PS C:\ads-automation>
