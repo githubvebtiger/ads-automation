@@ -1,1 +1,2 @@
 ssh-keygen -t ed25519 -C ads -f $env:USERPROFILE\.ssh\ads_server
+Get-Content $env:USERPROFILE\.ssh\ads_server.pub | Set-Clipboard
